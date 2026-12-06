@@ -4,7 +4,7 @@
 
 Arisa32 is a C++17 reimplementation of the CIRCUS adv32 visual novel runtime for the Da Capo and Dal Segno series. It runs on Windows with SDL2 and on Android with NativeActivity + JNI, reading MES scripts, CRX/CRM artwork, and XPCM audio directly from an installed game.
 
-Arisa32 **v0.7.7** can load Dal Segno saves after you switch between the official English script and the Indonesian patch. The Back button in the CG viewer returns you to the gallery. On Android, all six games tested now reach their first frame sooner. [Latest release](https://github.com/SakuraSymphonyReTranslation/arisa32/releases/tag/v0.7.7) · [Release notes](docs/releases/v0.7.7/en.md) · [Version history](CHANGELOG.md)
+Arisa32 **v0.7.8** fixes missing opening track titles and playback in D.C. II Dearest Marriage Music Mode, hardens Android save imports with atomic file replacement across direct folders, SAF, and ZIP archives, and unifies game library preset detection. [Latest release](https://github.com/SakuraSymphonyReTranslation/arisa32/releases/tag/v0.7.8) · [Release notes](docs/releases/v0.7.8/en.md) · [Version history](CHANGELOG.md)
 
 > [!IMPORTANT]
 > Large Language Models (LLMs) generated all source code, system architecture, adv32 MES opcode reverse engineering, asset decoders, Android/JNI interfaces, and documentation in this repository.
@@ -148,10 +148,10 @@ The build produces a universal APK containing ARM64 and ARMv7. In PowerShell, us
 
 Prebuilt APKs are available on [GitHub Releases](https://github.com/SakuraSymphonyReTranslation/arisa32/releases):
 
-| v0.7.7 APK | Minimum Android | Use |
+| v0.7.8 APK | Minimum Android | Use |
 | --- | --- | --- |
-| `Arisa32-v0.7.7.apk` | 5.0 / API 21 | Release build for normal use |
-| `Arisa32-v0.7.7-debug.apk` | 5.0 / API 21 | Debug build for testing and diagnosis |
+| `Arisa32-v0.7.8.apk` | 5.0 / API 21 | Release build for normal use |
+| `Arisa32-v0.7.8-debug.apk` | 5.0 / API 21 | Debug build for testing and diagnosis |
 
 Both APKs are universal, each containing ARM64 and ARMv7. `SHA256SUMS.txt` contains checksums for both APKs.
 

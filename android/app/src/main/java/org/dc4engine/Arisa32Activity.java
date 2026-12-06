@@ -88,6 +88,8 @@ import org.dc4engine.profile.SaveMetadata;
 import org.dc4engine.profile.GameProfileRegistry;
 import org.dc4engine.profile.GameFonts;
 
+import static org.dc4engine.GameLibrary.probeDir;
+
 /** Android presentation/input shell; scene execution stays in arisa32core. */
 public class Arisa32Activity extends Activity implements SurfaceHolder.Callback {
     private static final String TAG = "arisa32";
@@ -465,7 +467,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         File targetSaveDir = org.dc4engine.profile.GameSaveDirectory.resolve(gameRoot, gamePath, advData);
 
         if (targetSaveDir != null && targetSaveDir.isDirectory() && isDirectoryWritable(targetSaveDir)) {
-            if ("dc2pc".equals(GameProfileRegistry.resolveProfile(advData, game.title).getId())) {
+            if ("dc2pc".equals(game.profile().getId())) {
                 try {
                     org.dc4engine.profile.GameSaveDirectory.migrateDc2pcSnapshots(advData, targetSaveDir);
                 } catch (IOException error) { Log.w(TAG, "DC2PC save migration failed", error); }
@@ -536,8 +538,6 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     private File pickerLatestFile, pickerLatestCopy;
     private File[] pickerSaveFiles;
     private File pickerSaveDir;
-    private GameLibrary.Entry profileGame;
-    private GameProfile cachedProfile;
     private Paint badgePaint, badgeBgPaint;
     private Paint fpsPaint, fpsBgPaint;
     private volatile boolean showFps = true;
@@ -634,7 +634,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     private String effectiveFont(GameLibrary.Entry game) {
         if (game == null) return "";
         File data = new File(game.path);
-        GameProfile profile = game == selected ? currentProfile() : GameProfileRegistry.resolveProfile(data, game.title);
+        GameProfile profile = game.profile();
         File fallback = new File(getFilesDir(), "fonts/MSGOTHIC.TTC");
         String path = GameFonts.resolve(profile, data, game.font, fallback);
         if (!path.equals(fallback.getAbsolutePath())) return path;
@@ -961,113 +961,81 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
 
     private File resolveUriToDirectPath(Uri uri) {
         if (uri == null) return null;
-        if ("file".equalsIgnoreCase(uri.getScheme())) {
-            return new File(uri.getPath());
-        }
+        if ("file".equalsIgnoreCase(uri.getScheme())) return new File(uri.getPath());
         if (!"content".equalsIgnoreCase(uri.getScheme())) return null;
+        if (!"com.android.externalstorage.documents".equals(uri.getAuthority())) return null;
 
-        String auth = uri.getAuthority();
-        if ("com.android.externalstorage.documents".equals(auth)) {
-            String docId = null;
-            if (DocumentsContract.isTreeUri(uri)) {
-                docId = DocumentsContract.getTreeDocumentId(uri);
-            } else {
-                docId = DocumentsContract.getDocumentId(uri);
-            }
-            if (docId != null) {
-                String[] parts = docId.split(":", 2);
-                String type = parts[0];
-                String relative = parts.length > 1 ? parts[1] : "";
-                if ("primary".equalsIgnoreCase(type)) {
-                    return new File(Environment.getExternalStorageDirectory(), relative);
-                } else {
-                    File candidate = new File("/storage/" + type, relative);
-                    if (candidate.exists()) return candidate;
-                    File candidateMnt = new File("/mnt/media_rw/" + type, relative);
-                    if (candidateMnt.exists()) return candidateMnt;
-                    for (StorageLocation loc : getStorageLocations()) {
-                        if (loc.root.getName().equalsIgnoreCase(type)) {
-                            return new File(loc.root, relative);
-                        }
-                    }
-                    return candidate;
-                }
-            }
-        }
-        return null;
-    }
+        String docId = DocumentsContract.isTreeUri(uri)
+                ? DocumentsContract.getTreeDocumentId(uri)
+                : DocumentsContract.getDocumentId(uri);
+        if (docId == null) return null;
 
-    private static File probeDir(File dir) {
-        if (dir == null || !dir.isDirectory()) return null;
-        File target = dir;
-        File mesDir = new File(target, "MES");
-        if (!mesDir.isDirectory()) {
-            File adv = new File(target, "AdvData");
-            if (!adv.isDirectory()) adv = new File(target, "Advdata");
-            if (adv.isDirectory() && new File(adv, "MES").isDirectory()) {
-                target = adv;
-                mesDir = new File(adv, "MES");
-            }
+        String[] parts = docId.split(":", 2);
+        String volume = parts[0];
+        String relative = parts.length > 1 ? parts[1] : "";
+        if ("primary".equalsIgnoreCase(volume)) {
+            return new File(Environment.getExternalStorageDirectory(), relative);
         }
-        if (!mesDir.isDirectory() || GameLibrary.kirikiriGame(target) != null ||
-                GameLibrary.baseDataError(target) != null) return null;
-        File startMes = new File(mesDir, "start.mes");
-        if (startMes.isFile()) {
-            try (InputStream in = new FileInputStream(startMes)) {
-                if (in.read() >= 0) return target;
-            } catch (IOException ignored) {}
+        File candidate = new File("/storage/" + volume, relative);
+        if (candidate.exists()) return candidate;
+        File candidateMnt = new File("/mnt/media_rw/" + volume, relative);
+        if (candidateMnt.exists()) return candidateMnt;
+        for (StorageLocation loc : getStorageLocations()) {
+            if (loc.root.getName().equalsIgnoreCase(volume)) return new File(loc.root, relative);
         }
-        File dc4StartMes = new File(mesDir, "dc4_start.mes");
-        if (dc4StartMes.isFile()) {
-            try (InputStream in = new FileInputStream(dc4StartMes)) {
-                if (in.read() >= 0) return target;
-            } catch (IOException ignored) {}
-        }
-        File[] mesList = mesDir.listFiles();
-        if (mesList != null) {
-            for (File f : mesList) {
-                if (f.getName().toLowerCase(Locale.ROOT).endsWith(".mes") && f.isFile()) {
-                    try (InputStream in = new FileInputStream(f)) {
-                        if (in.read() >= 0) return target;
-                    } catch (IOException ignored) {}
-                }
-            }
-        }
-        return null;
+        return candidate;
     }
 
     private File findSharedDataDir() {
         for (StorageLocation loc : getStorageLocations()) {
-            File root = loc.root;
-            File[] entries = root == null ? null : root.listFiles();
-            if (entries != null) {
-                for (File entry : entries) {
-                    if (!entry.isDirectory()) continue;
-                    String name = entry.getName().toLowerCase(Locale.ROOT);
-                    if (name.contains("dc4") || name.contains("plus harmony") || name.contains("dc3") || name.contains("dc2") || name.contains("dal segno") || name.equalsIgnoreCase("circus") || name.equalsIgnoreCase("games") || name.equalsIgnoreCase("gamehub")) {
-                        File hit = probeDir(new File(entry, "AdvData"));
-                        if (hit == null) hit = probeDir(new File(entry, "Advdata"));
-                        if (hit != null) return hit;
-                        if (GameLibrary.kirikiriGame(entry) != null) continue;
-                        File[] inner = entry.listFiles();
-                        if (inner != null) {
-                            for (File i : inner) {
-                                if (i.isDirectory()) {
-                                    String iname = i.getName().toLowerCase(Locale.ROOT);
-                                    if (iname.equalsIgnoreCase("AdvData") || iname.equalsIgnoreCase("Advdata") || iname.contains("dc4") || iname.contains("plus harmony") || iname.contains("dc3") || iname.contains("dc2") || iname.contains("ds")) {
-                                        File subHit = probeDir(i);
-                                        if (subHit == null) subHit = probeDir(new File(i, "AdvData"));
-                                        if (subHit == null) subHit = probeDir(new File(i, "Advdata"));
-                                        if (subHit != null) return subHit;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            File hit = findSharedDataInRoot(loc.root);
+            if (hit != null) return hit;
         }
         return null;
+    }
+
+    private File findSharedDataInRoot(File root) {
+        File[] entries = root == null ? null : root.listFiles();
+        if (entries == null) return null;
+        for (File entry : entries) {
+            File hit = probeSharedEntry(entry);
+            if (hit != null) return hit;
+        }
+        return null;
+    }
+
+    private File probeSharedEntry(File entry) {
+        if (!entry.isDirectory() || !isSharedContainerName(entry.getName())) return null;
+        File hit = probeAdvData(entry);
+        if (hit != null) return hit;
+        if (GameLibrary.kirikiriGame(entry) != null) return null;
+        File[] inner = entry.listFiles();
+        if (inner == null) return null;
+        for (File child : inner) {
+            if (!child.isDirectory() || !isSharedChildName(child.getName())) continue;
+            File subHit = probeDir(child);
+            if (subHit == null) subHit = probeAdvData(child);
+            if (subHit != null) return subHit;
+        }
+        return null;
+    }
+
+    private File probeAdvData(File dir) {
+        File hit = probeDir(new File(dir, "AdvData"));
+        return hit != null ? hit : probeDir(new File(dir, "Advdata"));
+    }
+
+    private static boolean isSharedContainerName(String raw) {
+        String name = raw.toLowerCase(Locale.ROOT);
+        return name.contains("dc4") || name.contains("plus harmony") || name.contains("dc3")
+                || name.contains("dc2") || name.contains("dal segno") || name.equals("circus")
+                || name.equals("games") || name.equals("gamehub");
+    }
+
+    private static boolean isSharedChildName(String raw) {
+        String name = raw.toLowerCase(Locale.ROOT);
+        return name.equals("advdata") || name.contains("dc4") || name.contains("plus harmony")
+                || name.contains("dc3") || name.contains("dc2") || name.contains("ds");
     }
 
     private File resolveDataDir() {
@@ -1572,11 +1540,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     // ------------------------------------------------------------ save / load
 
     private GameProfile currentProfile() {
-        if (cachedProfile == null || profileGame != selected) {
-            cachedProfile = GameProfileRegistry.resolveProfile(selected != null && selected.path != null ? new File(selected.path) : null, selected != null ? selected.title : null);
-            profileGame = selected;
-        }
-        return cachedProfile;
+        return selected == null ? GameProfileRegistry.getProfileById(null) : selected.profile();
     }
 
     private boolean hasNativeSidebar() {
@@ -2682,162 +2646,11 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         }, () -> {});
     }
 
-    private File probePresetCandidate(File f, String presetId) {
-        if (f == null || !f.isDirectory()) return null;
-        if ("ds".equals(presetId) || "dal_segno".equals(presetId)) {
-            File data = probeDir(f);
-            return data != null && GameProfileRegistry.getProfileById("dal_segno").matches(data, null) ? data : null;
-        }
-        String name = f.getName().toLowerCase(Locale.ROOT);
-        boolean match = false;
-        if ("dc4ph".equals(presetId) && (name.contains("plus harmony") || name.contains("dc4ph"))) match = true;
-        else if ("dc4".equals(presetId) && (name.contains("dc4") || name.contains("da capo 4")) && !name.contains("harmony")) match = true;
-        else if ("dc3r".equals(presetId) && (name.contains("dc3r") || name.contains("iii r"))) match = true;
-        else if ("dc3pp".equals(presetId) && (name.contains("dc3pp") || name.contains("platinum partner"))) match = true;
-        else if ("dc3wy".equals(presetId) && (name.contains("dc3wy") || name.contains("with you"))) match = true;
-        else if ("dc3dd".equals(presetId) && (name.contains("dc3dd") || name.contains("dream days"))) match = true;
-        else if ("dc3".equals(presetId) && (name.contains("dc3") || name.contains("da capo 3") || name.contains("da capo iii")) && !name.contains("r") && !name.contains("partner") && !name.contains("you") && !name.contains("day")) match = true;
-        else if ("dc2sc".equals(presetId) && (name.contains("dc2sc") || name.contains("spring celebration"))) match = true;
-        else if ("dc2pc".equals(presetId) && (name.contains("dc2pc") || (name.contains("plus communication") && (name.contains("2") || name.contains("ii"))))) match = true;
-        else if ("dc2ty".equals(presetId) && (name.contains("dc2ty") || name.contains("to you"))) match = true;
-        else if ("dc2fl".equals(presetId) && (name.contains("dc2fl") || name.contains("fall in love"))) match = true;
-        else if ("dc2dm".equals(presetId) && (name.contains("dc2dm") || name.contains("dearest marriage"))) match = true;
-        else if ("dc2".equals(presetId) && (name.contains("dc2") || name.contains("da capo 2") || name.contains("da capo ii")) && !name.contains("spring") && !name.contains("communication") && !name.contains("you") && !name.contains("love") && !name.contains("marriage")) match = true;
-        else if ("dcpc".equals(presetId) && (name.contains("dcpc") || (name.contains("plus communication") && !name.contains("ii") && !name.contains("2")))) match = true;
-        else if ("dcws".equals(presetId) && (name.contains("dcws") || name.contains("white season"))) match = true;
-        else if ("dcsv".equals(presetId) && (name.contains("dcsv") || name.contains("summer vacation"))) match = true;
-        else if ("dcas".equals(presetId) && (name.contains("dcas") || name.contains("after seasons"))) match = true;
-        else if ("dcdx".equals(presetId) && (name.contains("dcdx") || name.contains("dream x'mas") || name.contains("dream xmas"))) match = true;
-        else if ("dc".equals(presetId) && (name.contains("da capo") || name.equalsIgnoreCase("dc")) && !name.contains("2") && !name.contains("3") && !name.contains("4") && !name.contains("ii") && !name.contains("iii") && !name.contains("season") && !name.contains("vacation") && !name.contains("christmas") && !name.contains("xmas") && !name.contains("communication")) match = true;
-        else if ("dsif".equals(presetId) && (name.contains("dsif") || name.contains("in future"))) match = true;
-        else if (("ds".equals(presetId) || "dal_segno".equals(presetId)) &&
-                 (name.contains("dal segno") || name.equalsIgnoreCase("ds") || name.contains("dsao") || name.contains("[mangagamer] d.s.")) &&
-                 !name.contains("future") && !name.contains("if")) match = true;
-        if (match) {
-            File hit = probeDir(f);
-            if (hit == null) hit = probeDir(new File(f, "AdvData"));
-            if (hit == null) hit = probeDir(new File(f, "Advdata"));
-            if (hit != null) return hit;
-        }
-        return null;
-    }
-
     private void scanForSpecificGame(String presetId, String defaultTitle) {
         runFileTask(tr("Searching for " + defaultTitle + "…", "Mencari " + defaultTitle + "…", "検索中…"), () -> {
             File hit = null;
-            List<StorageLocation> locations = getStorageLocations();
-            for (StorageLocation loc : locations) {
-                File root = loc.root;
-                if (root == null || !root.isDirectory()) continue;
-                ArrayList<String> pathsToTry = new ArrayList<>();
-                if ("dc4ph".equals(presetId)) {
-                    pathsToTry.addAll(GameProfileRegistry.getProfileById("dc4ph").getStandardScanPaths());
-                } else if ("dc4".equals(presetId)) {
-                    pathsToTry.addAll(GameProfileRegistry.getProfileById("dc4").getStandardScanPaths());
-                } else if ("dc3r".equals(presetId)) {
-                    pathsToTry.add("DC3R/AdvData");
-                    pathsToTry.add("DC3R/Advdata");
-                    pathsToTry.add("D.C. III R/AdvData");
-                    pathsToTry.add("Games/DC3R/AdvData");
-                } else if ("dc3pp".equals(presetId)) {
-                    pathsToTry.add("DC3PP/AdvData");
-                    pathsToTry.add("DC3PP/Advdata");
-                    pathsToTry.add("Games/DC3PP/AdvData");
-                } else if ("dc3wy".equals(presetId)) {
-                    pathsToTry.add("DC3WY/AdvData");
-                    pathsToTry.add("DC3WY/Advdata");
-                    pathsToTry.add("Games/DC3WY/AdvData");
-                } else if ("dc3dd".equals(presetId)) {
-                    pathsToTry.add("DC3DD/AdvData");
-                    pathsToTry.add("DC3DD/Advdata");
-                    pathsToTry.add("Games/DC3DD/AdvData");
-                } else if ("dc3".equals(presetId)) {
-                    pathsToTry.add("DC3/AdvData");
-                    pathsToTry.add("DC3/Advdata");
-                    pathsToTry.add("D.C. III/AdvData");
-                    pathsToTry.add("Games/DC3/AdvData");
-                } else if ("dc2sc".equals(presetId)) {
-                    pathsToTry.add("DC2SC/AdvData");
-                    pathsToTry.add("DC2SC/Advdata");
-                } else if ("dc2pc".equals(presetId)) {
-                    pathsToTry.add("DC2PC/AdvData");
-                    pathsToTry.add("DC2PC/Advdata");
-                } else if ("dc2ty".equals(presetId)) {
-                    pathsToTry.add("DC2TY/AdvData");
-                    pathsToTry.add("DC2TY/Advdata");
-                } else if ("dc2fl".equals(presetId)) {
-                    pathsToTry.add("DC2FL/AdvData");
-                    pathsToTry.add("DC2FL/Advdata");
-                } else if ("dc2dm".equals(presetId)) {
-                    pathsToTry.add("DC2DM/AdvData");
-                    pathsToTry.add("DC2DM/Advdata");
-                } else if ("dc2".equals(presetId)) {
-                    pathsToTry.add("DC2/AdvData");
-                    pathsToTry.add("DC2/Advdata");
-                    pathsToTry.add("D.C. II/AdvData");
-                    pathsToTry.add("Games/DC2/AdvData");
-                } else if ("dcpc".equals(presetId)) {
-                    pathsToTry.add("DCPC/AdvData");
-                    pathsToTry.add("DCPC/Advdata");
-                } else if ("dcws".equals(presetId)) {
-                    pathsToTry.add("DCWS/AdvData");
-                    pathsToTry.add("DCWS/Advdata");
-                } else if ("dcsv".equals(presetId)) {
-                    pathsToTry.add("DCSV/AdvData");
-                    pathsToTry.add("DCSV/Advdata");
-                } else if ("dcas".equals(presetId)) {
-                    pathsToTry.add("DCAS/AdvData");
-                    pathsToTry.add("DCAS/Advdata");
-                } else if ("dcdx".equals(presetId)) {
-                    pathsToTry.add("DCDX/AdvData");
-                    pathsToTry.add("DCDX/Advdata");
-                } else if ("dc".equals(presetId)) {
-                    pathsToTry.add("DC/AdvData");
-                    pathsToTry.add("DC/Advdata");
-                    pathsToTry.add("D.C./AdvData");
-                    pathsToTry.add("Games/DC/AdvData");
-                } else if ("dsif".equals(presetId)) {
-                    pathsToTry.add("DSIF/AdvData");
-                    pathsToTry.add("DSIF/Advdata");
-                    pathsToTry.add("Games/DSIF/AdvData");
-                } else if ("ds".equals(presetId) || "dal_segno".equals(presetId)) {
-                    pathsToTry.addAll(GameProfileRegistry.getProfileById("dal_segno").getStandardScanPaths());
-                } else {
-                    pathsToTry.add("AdvData");
-                    pathsToTry.add("Advdata");
-                    pathsToTry.add("Games/AdvData");
-                }
-
-                for (String p : pathsToTry) {
-                    File candidate = new File(root, p);
-                    hit = "ds".equals(presetId) || "dal_segno".equals(presetId)
-                            ? probePresetCandidate(candidate, presetId) : probeDir(candidate);
-                    if (hit != null) break;
-                }
-                if (hit != null) break;
-
-                // Match folder name heuristic (both directly in root and 1 level deeper in subfolders like Games/, Download/, VN/, etc.)
-                File[] list = root.listFiles();
-                if (list != null) {
-                    for (File f : list) {
-                        if (!f.isDirectory()) continue;
-                        String name = f.getName().toLowerCase(Locale.ROOT);
-                        if (name.startsWith(".") || name.startsWith("android")) continue;
-                        hit = probePresetCandidate(f, presetId);
-                        if (hit != null) break;
-
-                        if (GameLibrary.kirikiriGame(f) != null) continue;
-                        File[] sublist = f.listFiles();
-                        if (sublist != null) {
-                            for (File sub : sublist) {
-                                if (!sub.isDirectory() || sub.getName().startsWith(".")) continue;
-                                hit = probePresetCandidate(sub, presetId);
-                                if (hit != null) break;
-                            }
-                        }
-                        if (hit != null) break;
-                    }
-                }
+            for (StorageLocation location : getStorageLocations()) {
+                hit = GameLibrary.findPreset(location.root, presetId);
                 if (hit != null) break;
             }
             if (hit != null) {
@@ -2880,7 +2693,6 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
             Locale.setDefault(Locale.Category.DISPLAY, Locale.JAPAN);
             Locale.setDefault(Locale.Category.FORMAT, Locale.JAPAN);
         }
-        cachedProfile = null;
         selected = game; inLibrary = false; initializationFailed = false; surfaceReady = false;
         stretchToScreen = game.stretchToScreen;
         lastLineSerial = -1; wasEnded = wasRevealed = choiceNotified = false; pickerLatestFile = pickerLatestCopy = null;
@@ -3149,7 +2961,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         }
     }
     private void showGameSettings(GameLibrary.Entry game) {
-        String profileId = GameProfileRegistry.resolveProfile(new File(game.path), game.title).getId();
+        String profileId = game.profile().getId();
         boolean dc4 = isDc4DisplaySettings(profileId);
         ArrayList<String> items = new ArrayList<>(Arrays.asList(tr("Game language: ", "Bahasa game: ", "ゲーム言語：") + contentName(game.language),
                         tr("Import language pack", "Impor paket bahasa", "翻訳パックを追加"),
@@ -3341,7 +3153,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     }
     private void chooseFont(GameLibrary.Entry game) {
         File data = new File(game.path);
-        GameProfile profile = GameProfileRegistry.resolveProfile(data, game.title);
+        GameProfile profile = game.profile();
         File nativeFont = profile.resolveDefaultFont(data);
         File defaultFont = GameFonts.defaultFont(profile, data, ensureDefaultFont());
         File pretendard = ensureBundledFont("PretendardJP-Bold.ttf", "fonts/bundled");
@@ -3710,28 +3522,27 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
             }
             if (entry == null) {
                 entry = new GameLibrary.Entry(); entry.id=fingerprint;
-                String detected = GameLibrary.detectTitle(root);
+                String detected = GameLibrary.detectTitle(root, entry);
                 if (titleHint != null && !titleHint.isEmpty() && (detected.contains("CIRCUS") || detected.equalsIgnoreCase("AdvData"))) {
                     entry.title = titleHint;
                 } else {
                     entry.title = detected;
                 }
                 entry.path=root.getAbsolutePath();
-                if (GameLibrary.isNativeEnglish(entry)) {
-                    entry.language = "en";
-                }
                 library.entries.add(entry);
             } else if (owned && probeDir(new File(entry.path)) != null && !entry.path.equalsIgnoreCase(root.getAbsolutePath())) {
                 SaveArchive.removeTree(path);
             } else {
                 entry.path=root.getAbsolutePath();
-                String detected = GameLibrary.detectTitle(root);
+                String detected = GameLibrary.detectTitle(root, entry);
                 if (!detected.contains("CIRCUS") && !detected.equalsIgnoreCase("AdvData")) {
                     entry.title = detected;
                 } else if (titleHint != null && !titleHint.isEmpty()) {
                     entry.title = titleHint;
                 }
+                entry.refreshProfile();
             }
+            if (GameLibrary.isNativeEnglish(entry) && "jp".equals(entry.language)) entry.language = "en";
             GameLibrary.autoDetectOverlays(entry);
             migrateLegacySaves(entry);
         }
@@ -3766,126 +3577,197 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     @Override protected void onActivityResult(int request, int result, Intent intent) {
         super.onActivityResult(request, result, intent);
         if (result != RESULT_OK || intent == null || intent.getData() == null) return;
-        final Uri uri = intent.getData(); final GameLibrary.Entry game = documentGame;
-        if (request == PICK_WALLPAPER) {
-            runFileTask(tr("Setting wallpaper", "Menerapkan wallpaper", "壁紙を設定中"), () -> {
-                File target = ArisaUi.getCustomWallpaperFile(this);
-                try (InputStream in = getContentResolver().openInputStream(uri);
-                     FileOutputStream out = new FileOutputStream(target)) {
-                    if (in == null) throw new IOException("Cannot read selected image.");
-                    byte[] buf = new byte[65536];
-                    int n;
-                    while ((n = in.read(buf)) >= 0) {
-                        out.write(buf, 0, n);
-                    }
-                    out.getFD().sync();
-                }
-                ArisaUi.reloadWallpaper(this);
-            }, () -> {
-                notifyUser(tr("Custom wallpaper applied.", "Wallpaper baru berhasil diterapkan.", "カスタム壁紙を適用しました。"));
-                if (inLibrary) showLibrary();
-            });
+        Uri uri = intent.getData();
+        GameLibrary.Entry game = documentGame;
+        switch (request) {
+            case PICK_WALLPAPER:
+                handleWallpaperResult(uri);
+                return;
+            case PICK_GAME:
+            case PICK_OVERLAY:
+                handleGameFolderResult(uri, request == PICK_OVERLAY, game);
+                return;
+            case PICK_FONT:
+                handleFontResult(uri, game);
+                return;
+            case EXPORT_SAVES:
+            case IMPORT_SAVES:
+            case IMPORT_SAVES_TREE:
+                handleSaveTransferResult(request, uri, game);
+                return;
+            default:
+                return;
+        }
+    }
+
+    private void handleWallpaperResult(Uri uri) {
+        runFileTask(tr("Setting wallpaper", "Menerapkan wallpaper", "壁紙を設定中"), () -> {
+            File target = ArisaUi.getCustomWallpaperFile(this);
+            try (InputStream in = getContentResolver().openInputStream(uri);
+                 FileOutputStream out = new FileOutputStream(target)) {
+                if (in == null) throw new IOException("Cannot read selected image.");
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = in.read(buf)) >= 0) out.write(buf, 0, n);
+                out.getFD().sync();
+            }
+            ArisaUi.reloadWallpaper(this);
+        }, () -> {
+            notifyUser(tr("Custom wallpaper applied.", "Wallpaper baru berhasil diterapkan.", "カスタム壁紙を適用しました。"));
+            if (inLibrary) showLibrary();
+        });
+    }
+
+    private void handleGameFolderResult(Uri uri, boolean isOverlay, GameLibrary.Entry game) {
+        String overlay = isOverlay ? pendingOverlayLanguage : null;
+        if (overlay != null && game == null) {
+            notifyUser("Select the game again before importing a pack.");
             return;
         }
-        if (request == PICK_GAME || request == PICK_OVERLAY) {
-            final String overlay = request == PICK_OVERLAY ? pendingOverlayLanguage : null;
-            if (overlay != null && game == null) { notifyUser("Select the game again before importing a pack."); return; }
-            final String titleHint = pendingTitleHint;
-            pendingTitleHint = null;
+        String titleHint = pendingTitleHint;
+        pendingTitleHint = null;
 
-            File direct = resolveUriToDirectPath(uri);
-            if (direct != null) {
-                File validDirect = null;
-                try { validDirect = GameLibrary.dataRoot(direct, overlay != null); }
-                catch (GameLibrary.UnsupportedEngineException error) { showFileError(error); return; }
-                catch (IOException ignored) {}
-                validDirect = probeDir(validDirect);
-                if (validDirect != null) {
-                    final File chosenDirect = validDirect;
-                    settingsDialog = dialog().setTitle(tr("Play Directly or Copy?", "Mainkan Langsung atau Salin?", "直接起動かコピーか"))
-                            .setMessage(tr(
-                                    "Direct playback is supported! You can play instantly from storage without copying files, saving storage space.\n\nPath: " + chosenDirect.getAbsolutePath(),
-                                    "Pemutaran langsung didukung! Anda dapat langsung memainkannya dari penyimpanan tanpa perlu menyalin berkas, menghemat ruang penyimpanan.\n\nJalur: " + chosenDirect.getAbsolutePath(),
-                                    "ストレージ上のデータから直接起動できます！本体ストレージにコピーせず、すぐにプレイできます。\n\nパス: " + chosenDirect.getAbsolutePath()))
-                            .setPositiveButton(tr("Play Directly (Fast)", "Mainkan Langsung (Cepat)", "直接プレイ（高速）"), (d, w) -> {
-                                registerPath(chosenDirect, overlay, game, false, titleHint);
-                            })
-                            .setNegativeButton(tr("Copy to App Storage", "Salin ke Penyimpanan Aplikasi", "アプリ領域にコピー"), (d, w) -> {
-                                startFolderImport(uri, overlay, game, titleHint);
-                            })
-                            .setNeutralButton(tr("Cancel", "Batal", "キャンセル"), null)
-                            .show();
-                    return;
-                }
-            }
-            Runnable offerCopy = () -> settingsDialog = dialog().setTitle(tr("Copy folder to app storage?", "Salin folder ke penyimpanan aplikasi?", "アプリ領域にコピーしますか？"))
-                    .setMessage(tr(
-                            "This folder cannot currently be read directly. Copying the game or patch may use several GB. For direct playback, enable storage access and choose a local folder again.",
-                            "Folder ini belum dapat dibaca langsung. Menyalin game atau patch dapat memakai beberapa GB. Untuk pemutaran langsung, aktifkan akses penyimpanan lalu pilih kembali folder lokal.",
-                            "このフォルダーを現在直接読み取れません。ゲームやパッチのコピーには数 GB 必要な場合があります。直接起動するにはストレージ権限を許可し、ローカルフォルダーを選び直してください。"))
-                    .setPositiveButton(tr("Copy to App Storage", "Salin ke Penyimpanan Aplikasi", "アプリ領域にコピー"), (d, w) -> startFolderImport(uri, overlay, game, titleHint))
-                    .setNeutralButton(tr("Storage access", "Akses penyimpanan", "ストレージ権限"), (d, w) -> ensureStorageAccess())
-                    .setNegativeButton(tr("Cancel", "Batal", "キャンセル"), null).show();
-            if (direct == null && request == PICK_GAME && DocumentsContract.isTreeUri(uri)) {
-                runFileTask(tr("Checking game folder", "Memeriksa folder game", "ゲームフォルダーを確認中"), () -> {
-                    Uri document = DocumentsContract.buildDocumentUriUsingTree(uri, DocumentsContract.getTreeDocumentId(uri));
-                    String name;
-                    try (android.database.Cursor cursor = getContentResolver().query(document,
-                            new String[]{DocumentsContract.Document.COLUMN_DISPLAY_NAME}, null, null, null)) {
-                        name = cursor != null && cursor.moveToFirst() ? cursor.getString(0) : null;
-                    } catch (UnsupportedOperationException | IllegalArgumentException ignored) {
-                        return;
-                    }
-                    if (name != null) GameLibrary.rejectKirikiri(org.dc4engine.profile.Dc4Profile.kirikiriTitle(name));
-                }, offerCopy);
-            } else offerCopy.run();
-        } else if (game == null) { notifyUser("Select the game again before importing or exporting."); }
-        else if (request == PICK_FONT) {
-            runFileTask(tr("Importing font", "Mengimpor font", "フォントを追加中"), () -> importFont(uri, game),
-                    () -> notifyUser(tr("Font imported. Reopen the game to apply it.", "Font diimpor. Buka ulang game untuk menerapkannya.", "フォントを追加しました。ゲームを再起動すると適用されます。")), true);
-        } else if (request == EXPORT_SAVES || request == IMPORT_SAVES || request == IMPORT_SAVES_TREE) {
-            final File saves = savesDir(game, documentLanguage);
-            final String content = game.contentId();
-            final boolean includeCompanions = exportIncludeCompanions;
-            final boolean exporting = request == EXPORT_SAVES;
-            final String mode = exportModeName(includeCompanions);
-            runFileTask(exporting ? tr("Exporting saves", "Mengekspor simpanan", "セーブをエクスポート中")
-                    : tr("Transferring saves", "Memindahkan simpanan", "セーブを転送中"), () -> {
-                if (request == EXPORT_SAVES) {
-                    try (java.io.OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
-                        if (out == null) throw new IOException("Cannot create archive.");
-                        SaveArchive.write(out, saves, game.id, content, includeCompanions, (name, completed, total) -> runOnUiThread(() -> {
-                            if (destroyed || progressMessage == null || progressBar == null) return;
-                            int percent = (int) (completed * 100L / total);
-                            progressBar.setProgress(percent);
-                            progressMessage.setText(mode + "\n" + percent + "% · " + completed + "/" + total
-                                    + tr(" files", " berkas", " ファイル") + (name != null ? "\n" + name : ""));
-                        }));
-                    }
-                } else if (request == IMPORT_SAVES_TREE) {
-                    File direct = resolveUriToDirectPath(uri);
-                    int count = SaveArchive.importTree(getContentResolver(), uri, direct, saves);
-                } else {
-                    try (InputStream in = getContentResolver().openInputStream(uri)) {
-                        if (in == null) throw new IOException("Cannot read archive.");
-                        int count = SaveArchive.read(in, saves, game.id, content);
-                    }
-                }
-            }, () -> {
-                refreshSlots();
-                if (initialized && !inLibrary && selected != null) {
-                    dc4Configure(savesDir().getAbsolutePath(), selected.overlay(), selected.encoding(), effectiveFont(selected), selected.language);
-                    dc4ConfigureDisplay(selected.fontSize, selected.visualEffectsEnabled);
-                }
-                if (exporting) {
-                    settingsDialog = dialog().setTitle(tr("Export complete", "Ekspor selesai", "エクスポート完了"))
-                            .setMessage(mode + "\n\n" + tr("The save archive has been saved to the selected location.",
-                                    "Arsip simpanan sudah disimpan di lokasi yang dipilih.", "選択した場所にセーブアーカイブを保存しました。"))
-                            .setPositiveButton("OK", null).show();
-                } else notifyUser(tr("Save transfer complete.", "Pemindahan simpanan selesai.", "セーブの転送が完了しました。"));
-            }, false, exporting);
-            if (exporting && progressMessage != null) progressMessage.setText(mode + "\n" + tr("Preparing archive…", "Menyiapkan arsip…", "アーカイブを準備中…"));
+        File direct = resolveUriToDirectPath(uri);
+        File validDirect;
+        try {
+            validDirect = resolveDirectGameDir(direct, overlay != null);
+        } catch (GameLibrary.UnsupportedEngineException error) {
+            showFileError(error);
+            return;
         }
+        if (validDirect != null) {
+            showDirectOrCopyDialog(uri, validDirect, overlay, game, titleHint);
+            return;
+        }
+
+        Runnable offerCopy = () -> showCopyFolderDialog(uri, overlay, game, titleHint);
+        if (direct == null && !isOverlay && DocumentsContract.isTreeUri(uri)) {
+            runFileTask(tr("Checking game folder", "Memeriksa folder game", "ゲームフォルダーを確認中"),
+                    () -> checkTreeKirikiriName(uri), offerCopy);
+            return;
+        }
+        offerCopy.run();
+    }
+
+    private File resolveDirectGameDir(File direct, boolean allowOverlay) throws GameLibrary.UnsupportedEngineException {
+        if (direct == null) return null;
+        try {
+            return probeDir(GameLibrary.dataRoot(direct, allowOverlay));
+        } catch (GameLibrary.UnsupportedEngineException error) {
+            throw error;
+        } catch (IOException ignored) {
+            return null;
+        }
+    }
+
+    private void showDirectOrCopyDialog(Uri uri, File chosenDirect, String overlay, GameLibrary.Entry game, String titleHint) {
+        settingsDialog = dialog().setTitle(tr("Play Directly or Copy?", "Mainkan Langsung atau Salin?", "直接起動かコピーか"))
+                .setMessage(tr(
+                        "Direct playback is supported! You can play instantly from storage without copying files, saving storage space.\n\nPath: " + chosenDirect.getAbsolutePath(),
+                        "Pemutaran langsung didukung! Anda dapat langsung memainkannya dari penyimpanan tanpa perlu menyalin berkas, menghemat ruang penyimpanan.\n\nJalur: " + chosenDirect.getAbsolutePath(),
+                        "ストレージ上のデータから直接起動できます！本体ストレージにコピーせず、すぐにプレイできます。\n\nパス: " + chosenDirect.getAbsolutePath()))
+                .setPositiveButton(tr("Play Directly (Fast)", "Mainkan Langsung (Cepat)", "直接プレイ（高速）"),
+                        (d, w) -> registerPath(chosenDirect, overlay, game, false, titleHint))
+                .setNegativeButton(tr("Copy to App Storage", "Salin ke Penyimpanan Aplikasi", "アプリ領域にコピー"),
+                        (d, w) -> startFolderImport(uri, overlay, game, titleHint))
+                .setNeutralButton(tr("Cancel", "Batal", "キャンセル"), null)
+                .show();
+    }
+
+    private void showCopyFolderDialog(Uri uri, String overlay, GameLibrary.Entry game, String titleHint) {
+        settingsDialog = dialog().setTitle(tr("Copy folder to app storage?", "Salin folder ke penyimpanan aplikasi?", "アプリ領域にコピーしますか？"))
+                .setMessage(tr(
+                        "This folder cannot currently be read directly. Copying the game or patch may use several GB. For direct playback, enable storage access and choose a local folder again.",
+                        "Folder ini belum dapat dibaca langsung. Menyalin game atau patch dapat memakai beberapa GB. Untuk pemutaran langsung, aktifkan akses penyimpanan lalu pilih kembali folder lokal.",
+                        "このフォルダーを現在直接読み取れません。ゲームやパッチのコピーには数 GB 必要な場合があります。直接起動するにはストレージ権限を許可し、ローカルフォルダーを選び直してください。"))
+                .setPositiveButton(tr("Copy to App Storage", "Salin ke Penyimpanan Aplikasi", "アプリ領域にコピー"),
+                        (d, w) -> startFolderImport(uri, overlay, game, titleHint))
+                .setNeutralButton(tr("Storage access", "Akses penyimpanan", "ストレージ権限"),
+                        (d, w) -> ensureStorageAccess())
+                .setNegativeButton(tr("Cancel", "Batal", "キャンセル"), null)
+                .show();
+    }
+
+    private void checkTreeKirikiriName(Uri uri) throws GameLibrary.UnsupportedEngineException {
+        Uri document = DocumentsContract.buildDocumentUriUsingTree(uri, DocumentsContract.getTreeDocumentId(uri));
+        String name;
+        try (android.database.Cursor cursor = getContentResolver().query(document,
+                new String[]{DocumentsContract.Document.COLUMN_DISPLAY_NAME}, null, null, null)) {
+            name = cursor != null && cursor.moveToFirst() ? cursor.getString(0) : null;
+        } catch (UnsupportedOperationException | IllegalArgumentException ignored) {
+            return;
+        }
+        if (name != null) GameLibrary.rejectKirikiri(org.dc4engine.profile.Dc4Profile.kirikiriTitle(name));
+    }
+
+    private void handleFontResult(Uri uri, GameLibrary.Entry game) {
+        if (game == null) {
+            notifyUser("Select the game again before importing or exporting.");
+            return;
+        }
+        runFileTask(tr("Importing font", "Mengimpor font", "フォントを追加中"), () -> importFont(uri, game),
+                () -> notifyUser(tr("Font imported. Reopen the game to apply it.", "Font diimpor. Buka ulang game untuk menerapkannya.", "フォントを追加しました。ゲームを再起動すると適用されます。")), true);
+    }
+
+    private void handleSaveTransferResult(int request, Uri uri, GameLibrary.Entry game) {
+        if (game == null) {
+            notifyUser("Select the game again before importing or exporting.");
+            return;
+        }
+        File saves = savesDir(game, documentLanguage);
+        String content = game.contentId();
+        boolean includeCompanions = exportIncludeCompanions;
+        boolean exporting = request == EXPORT_SAVES;
+        String mode = exportModeName(includeCompanions);
+        String label = exporting
+                ? tr("Exporting saves", "Mengekspor simpanan", "セーブをエクスポート中")
+                : tr("Transferring saves", "Memindahkan simpanan", "セーブを転送中");
+        runFileTask(label, () -> executeSaveTransfer(request, uri, saves, game.id, content, includeCompanions, mode),
+                () -> finishSaveTransfer(exporting, mode), false, exporting);
+        if (exporting && progressMessage != null) {
+            progressMessage.setText(mode + "\n" + tr("Preparing archive…", "Menyiapkan arsip…", "アーカイブを準備中…"));
+        }
+    }
+
+    private void executeSaveTransfer(int request, Uri uri, File saves, String gameId, String content,
+                                     boolean includeCompanions, String mode) throws IOException {
+        if (request == EXPORT_SAVES) {
+            try (java.io.OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
+                if (out == null) throw new IOException("Cannot create archive.");
+                SaveArchive.write(out, saves, gameId, content, includeCompanions, (name, completed, total) -> runOnUiThread(() -> {
+                    if (destroyed || progressMessage == null || progressBar == null) return;
+                    int percent = (int) (completed * 100L / total);
+                    progressBar.setProgress(percent);
+                    progressMessage.setText(mode + "\n" + percent + "% · " + completed + "/" + total
+                            + tr(" files", " berkas", " ファイル") + (name != null ? "\n" + name : ""));
+                }));
+            }
+            return;
+        }
+        if (request == IMPORT_SAVES_TREE) {
+            SaveArchive.importTree(getContentResolver(), uri, resolveUriToDirectPath(uri), saves);
+            return;
+        }
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            if (in == null) throw new IOException("Cannot read archive.");
+            SaveArchive.read(in, saves, gameId, content);
+        }
+    }
+
+    private void finishSaveTransfer(boolean exporting, String mode) {
+        refreshSlots();
+        if (initialized && !inLibrary && selected != null) {
+            dc4Configure(savesDir().getAbsolutePath(), selected.overlay(), selected.encoding(), effectiveFont(selected), selected.language);
+            dc4ConfigureDisplay(selected.fontSize, selected.visualEffectsEnabled);
+        }
+        if (exporting) {
+            settingsDialog = dialog().setTitle(tr("Export complete", "Ekspor selesai", "エクスポート完了"))
+                    .setMessage(mode + "\n\n" + tr("The save archive has been saved to the selected location.",
+                            "Arsip simpanan sudah disimpan di lokasi yang dipilih.", "選択した場所にセーブアーカイブを保存しました。"))
+                    .setPositiveButton("OK", null).show();
+            return;
+        }
+        notifyUser(tr("Save transfer complete.", "Pemindahan simpanan selesai.", "セーブの転送が完了しました。"));
     }
     private void importFont(Uri uri, GameLibrary.Entry game) throws IOException {
         File root = new File(getFilesDir(), "fonts"); if (!root.isDirectory() && !root.mkdirs()) throw new IOException("Cannot create font folder.");

@@ -4,7 +4,7 @@
 
 Arisa32 adalah implementasi ulang runtime visual novel CIRCUS adv32 dalam C++17 untuk seri Da Capo dan Dal Segno. Arisa32 berjalan di Windows dengan SDL2 dan di Android dengan NativeActivity + JNI, serta membaca skrip MES, gambar CRX/CRM, dan audio XPCM langsung dari instalasi game.
 
-Arisa32 **v0.7.7** bisa memuat save Dal Segno setelah pemain berganti antara bahasa Inggris resmi dan patch Indonesia. Tombol Kembali pada tampilan CG membawa pemain ke galeri. Di Android, enam game yang diuji mencapai frame pertama lebih cepat. [Rilis terbaru](https://github.com/SakuraSymphonyReTranslation/arisa32/releases/tag/v0.7.7) · [Catatan rilis](docs/releases/v0.7.7/id.md) · [Riwayat versi](CHANGELOG.md)
+Arisa32 **v0.7.8** memperbaiki tampilan judul dan pemutaran lagu opening di Music Mode D.C. II Dearest Marriage, mengamankan impor save Android lewat penggantian berkas atomik di folder langsung, SAF, dan ZIP, serta menyatukan deteksi preset koleksi game. [Rilis terbaru](https://github.com/SakuraSymphonyReTranslation/arisa32/releases/tag/v0.7.8) · [Catatan rilis](docs/releases/v0.7.8/id.md) · [Riwayat versi](CHANGELOG.md)
 
 > [!IMPORTANT]
 > Seluruh kode sumber, arsitektur sistem, rekayasa balik opcode MES adv32, dekoder aset, antarmuka Android/JNI, dan dokumentasi repositori ini dibuat oleh Large Language Model (LLM).
@@ -148,10 +148,10 @@ Build menghasilkan APK universal yang berisi ARM64 dan ARMv7. Di PowerShell, gun
 
 APK siap pasang tersedia di [GitHub Releases](https://github.com/SakuraSymphonyReTranslation/arisa32/releases):
 
-| APK v0.7.7 | Android minimum | Kegunaan |
+| APK v0.7.8 | Android minimum | Kegunaan |
 | --- | --- | --- |
-| `Arisa32-v0.7.7.apk` | 5.0 / API 21 | Rilis untuk penggunaan biasa |
-| `Arisa32-v0.7.7-debug.apk` | 5.0 / API 21 | Debug untuk pengujian dan diagnosis |
+| `Arisa32-v0.7.8.apk` | 5.0 / API 21 | Rilis untuk penggunaan biasa |
+| `Arisa32-v0.7.8-debug.apk` | 5.0 / API 21 | Debug untuk pengujian dan diagnosis |
 
 Kedua APK bersifat universal dan masing-masing berisi ARM64 serta ARMv7. `SHA256SUMS.txt` memuat checksum kedua APK.
 

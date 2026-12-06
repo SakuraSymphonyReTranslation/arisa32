@@ -1446,6 +1446,129 @@ bool SceneRunner::dispatch_ui_chip_command(const dc4::MesCommand& c) {
     return false;
 }
 
+void SceneRunner::handle_transition_command(const dc4::MesCommand& c, bool modern_dc4) {
+    if (c.dc2dm && mes_.version == 0x9D72 && start_dc2dm_transition(c.p1, c.p2)) return;
+    if (c.dc2ty && start_dc2ty_transition(c.p1, c.p2)) return;
+    if (c.classic_dc2()) {
+        start_dc2pc_transition(c.p1);
+        return;
+    }
+    transition_type_ = c.p1;
+    if (c.ds && c.p1 == 16) {
+        start_dalsegno_break();
+        return;
+    }
+    if (c.ds && (c.p1 == 0 || c.p1 == 21)) {
+        if (c.p1 == 21) start_dalsegno_wipe(c.p2);
+        else start_transition(54 * (int(c.p2) + 1));
+        if (transition_active_) {
+            script_wait_ms_ = transition_duration_ms_;
+            script_wait_pending_ = script_wait_skippable_ = true;
+        }
+        return;
+    }
+    if (transition_pending_ && (modern_dc4 ? (c.p1 == 0 || c.p1 == 1) : (c.p1 == 0 && c.p2))) {
+        start_transition(20 * (int(c.p2) + 1));
+    }
+    if (c.p1 == 21) {
+        if (!transition_pending_ || transition_snap_.empty()) snapshot_for_transition();
+        start_transition(modern_dc4 ? int(c.p2) * 12 : (c.p2 ? std::max(24, int(c.p2) * 12) : 30), !modern_dc4);
+    }
+    if (c.p1 == 32) snapshot_for_transition();
+}
+
+void SceneRunner::handle_load_slot_command(const dc4::MesCommand& c, bool modern_dc4) {
+    std::string up;
+    up.reserve(c.str.size());
+    for (char ch : c.str) up.push_back(char(std::toupper((unsigned char)ch)));
+
+    if (c.dc2dm && mes_.version == 0x9D72 && c.p1 == 12
+            && (up.rfind("MSK\\", 0) == 0 || up.rfind("MSK/", 0) == 0 || up == "-")) {
+        dc2dm_transition_mask_ = {};
+        std::string err;
+        if (up != "-") load_grp_crx(c.str, &dc2dm_transition_mask_, &err);
+        return;
+    }
+    if (modern_dc4 && c.p1 == 21 && up.rfind("MSK\\", 0) == 0) {
+        Image img;
+        std::string err;
+        mask_ = Image{};
+        if (load_grp_crx(c.str, &img, &err)) { img.name = c.str; mask_ = std::move(img); }
+        return;
+    }
+    if (modern_dc4 && c.p1 == 22 && up.find("EFFCHANGESCREEN") != std::string::npos) {
+        Image img;
+        std::string err;
+        screen_effect_.clear();
+        screen_effect_atlas_ = Image{};
+        if (load_grp_crx(c.str, &img, &err)) { img.name = c.str; screen_effect_atlas_ = std::move(img); }
+        return;
+    }
+    if (modern_dc4 && (c.p1 == 21 || c.p1 == 22) && c.str == "-") {
+        if (c.p1 == 21) mask_ = Image{};
+        else { screen_effect_.clear(); screen_effect_atlas_ = Image{}; }
+        return;
+    }
+    if (is_dc4_or_dc4ph_ && (up.find("KTR.PCK") != std::string::npos || up.find("KTR01") != std::string::npos)) {
+        effect_movie_ = "KotoRI_uta01.mpg";
+    } else if (is_dc4_or_dc4ph_ && (up.find("KTR02.PCK") != std::string::npos || up.find("KTR02") != std::string::npos)) {
+        effect_movie_ = "KotoRI_uta02.mpg";
+    }
+    load_slot(c.p1, c.str);
+}
+
+void SceneRunner::clear_sprites_after_background(const dc4::MesCommand& c) {
+    if (c.classic_dc2()) {
+        // DC2PC raw30 dismisses native body layers 1..4 even
+        // when bodies were loaded earlier in this command batch.
+        // Layer 5 and retained assets/transforms are untouched.
+        for (size_t i = 0; i < 4; ++i) {
+            sprites_[i].visible = false;
+            if (!sprites_[i].expression.empty()) sprites_[i].img = Image{};
+            sprites_[i].expression.clear();
+            sprites_[i].fade = BstSprite::Fade{};
+        }
+        return;
+    }
+    if (preserve_scene_) return;
+    for (size_t i = 0; i < sprites_.size(); ++i) {
+        if ((c.dc2dm || dc4_message_faces()) && (i == 8 || i == 9)) continue;
+        if (c.ds && i == 13) continue;
+        if (pending_sprites_[i]) continue;
+        if (c.dc2dm) { release_dc2dm_sprite(i); continue; }
+        sprites_[i].visible = false;
+        sprites_[i].fade = BstSprite::Fade{};
+    }
+}
+
+void SceneRunner::handle_background_command(const dc4::MesCommand& c, bool modern_dc4) {
+    if (c.str == ":n") { preserve_scene_ = true; return; }
+    if (c.str == ":r") { preserve_scene_ = false; return; }
+    if (c.str.empty() || c.str[0] == ':') return;
+    const bool is_bg = c.opcode() == dc4::Opcode::BACKGROUND || c.opcode() == dc4::Opcode::LEGACY_BACKGROUND;
+    // Native background commit calls sub_425DB0, which resets the COMU timeline.
+    if (modern_dc4 && is_bg) comu_command(65535, 0, 0, 0);
+    if (c.str.find('\\') == std::string::npos && c.str.find('/') == std::string::npos) return;
+    if (is_bg) {
+        load_layer(1, c.str);
+        const auto background = layers_.find(1);
+        if (c.ds && !ds_replay_active_ && background != layers_.end() && background->second.name == c.str)
+            award_dalsegno_cg(c.str);
+        scene_chips_.clear();
+        if (c.dc2ty) dc2ty_draw_pending_ = true;
+        if (c.dc2dm) {
+            scene_chip_origin_x_ = scene_chip_origin_y_ = 0;
+            scene_chip_source_x_ = scene_chip_source_y_ = 0;
+        }
+        scene_dirty_ = true;
+        clear_sprites_after_background(c);
+        return;
+    }
+    if (c.opcode() == dc4::Opcode::LEGACY_SHEET_1) load_sheet(6, c.str);
+    else if (c.opcode() == dc4::Opcode::LEGACY_SHEET_2) load_sheet(7, c.str);
+    else if (c.opcode() == dc4::Opcode::LEGACY_SHEET_3) load_sheet(8, c.str);
+}
+
 bool SceneRunner::dispatch_layer_command(const dc4::MesCommand& c) {
     using K = dc4::CmdKind;
     const bool modern_dc4 = is_dc4_or_dc4ph_ && !c.dc2dm && !c.classic_dc2() &&
@@ -1455,71 +1578,11 @@ bool SceneRunner::dispatch_layer_command(const dc4::MesCommand& c) {
         return true;
     }
     if (c.kind == K::Param2 && c.opcode() == dc4::Opcode::TRANSITION) {
-        if (c.dc2dm && mes_.version == 0x9D72 && start_dc2dm_transition(c.p1, c.p2)) return true;
-        if (c.dc2ty && start_dc2ty_transition(c.p1, c.p2)) return true;
-        if (c.classic_dc2()) {
-            start_dc2pc_transition(c.p1);
-            return true;
-        }
-        transition_type_ = c.p1;
-        if (c.ds && c.p1 == 16) {
-            start_dalsegno_break();
-            return true;
-        }
-        if (c.ds && (c.p1 == 0 || c.p1 == 21)) {
-            if (c.p1 == 21) {
-                start_dalsegno_wipe(c.p2);
-            } else {
-                start_transition(54 * (int(c.p2) + 1));
-            }
-            if (transition_active_) {
-                script_wait_ms_ = transition_duration_ms_;
-                script_wait_pending_ = script_wait_skippable_ = true;
-            }
-            return true;
-        }
-        if (transition_pending_ && (modern_dc4 ? (c.p1 == 0 || c.p1 == 1) : (c.p1 == 0 && c.p2))) {
-            start_transition(20 * (int(c.p2) + 1));
-        }
-        if (c.p1 == 21) {
-            if (!transition_pending_ || transition_snap_.empty()) {
-                snapshot_for_transition();
-            }
-            start_transition(modern_dc4 ? int(c.p2) * 12 : (c.p2 ? std::max(24, int(c.p2) * 12) : 30), !modern_dc4);
-        }
-        if (c.p1 == 32) snapshot_for_transition();
+        handle_transition_command(c, modern_dc4);
         return true;
     }
     if (c.kind == K::ParamStr && (c.opcode() == dc4::Opcode::LOAD_SLOT || c.opcode() == dc4::Opcode::LEGACY_LOAD_SLOT)) {
-        std::string up;
-        up.reserve(c.str.size());
-        for (char ch : c.str) up.push_back(char(std::toupper((unsigned char)ch)));
-        if (c.dc2dm && mes_.version == 0x9D72 && c.p1 == 12 && (up.rfind("MSK\\", 0) == 0 || up.rfind("MSK/", 0) == 0 || up == "-")) {
-            dc2dm_transition_mask_ = {};
-            std::string err;
-            if (up != "-") load_grp_crx(c.str, &dc2dm_transition_mask_, &err);
-        } else if (modern_dc4 && c.p1 == 21 && up.rfind("MSK\\", 0) == 0) {
-            Image img;
-            std::string err;
-            mask_ = Image{};
-            if (load_grp_crx(c.str, &img, &err)) { img.name = c.str; mask_ = std::move(img); }
-        } else if (modern_dc4 && c.p1 == 22 && up.find("EFFCHANGESCREEN") != std::string::npos) {
-            Image img;
-            std::string err;
-            screen_effect_.clear();
-            screen_effect_atlas_ = Image{};
-            if (load_grp_crx(c.str, &img, &err)) { img.name = c.str; screen_effect_atlas_ = std::move(img); }
-        } else if (modern_dc4 && (c.p1 == 21 || c.p1 == 22) && c.str == "-") {
-            if (c.p1 == 21) mask_ = Image{};
-            else { screen_effect_.clear(); screen_effect_atlas_ = Image{}; }
-        } else {
-            if (is_dc4_or_dc4ph_ && (up.find("KTR.PCK") != std::string::npos || up.find("KTR01") != std::string::npos)) {
-                effect_movie_ = "KotoRI_uta01.mpg";
-            } else if (is_dc4_or_dc4ph_ && (up.find("KTR02.PCK") != std::string::npos || up.find("KTR02") != std::string::npos)) {
-                effect_movie_ = "KotoRI_uta02.mpg";
-            }
-            load_slot(c.p1, c.str);
-        }
+        handle_load_slot_command(c, modern_dc4);
         return true;
     }
     if (c.kind == K::Param2 && c.opcode() == dc4::Opcode::COMMIT_TRANSITION) {
@@ -1536,55 +1599,10 @@ bool SceneRunner::dispatch_layer_command(const dc4::MesCommand& c) {
         std::fill(pending_sprites_.begin(), pending_sprites_.end(), false);
         return true;
     }
-    if (c.kind == K::Str && (c.opcode() == dc4::Opcode::BACKGROUND || c.opcode() == dc4::Opcode::LEGACY_BACKGROUND || c.opcode() == dc4::Opcode::LEGACY_SHEET_1 || c.opcode() == dc4::Opcode::LEGACY_SHEET_2 || c.opcode() == dc4::Opcode::LEGACY_SHEET_3)) {
-        if (c.str == ":n") { preserve_scene_ = true; return true; }
-        if (c.str == ":r") { preserve_scene_ = false; return true; }
-        if (c.str.empty() || c.str[0] == ':') return true;
-        // Native background commit calls sub_425DB0, which resets the COMU timeline.
-        if (modern_dc4 && (c.opcode() == dc4::Opcode::BACKGROUND || c.opcode() == dc4::Opcode::LEGACY_BACKGROUND))
-            comu_command(65535, 0, 0, 0);
-        if (c.str.find('\\') != std::string::npos || c.str.find('/') != std::string::npos) {
-            if (c.opcode() == dc4::Opcode::LEGACY_BACKGROUND || c.opcode() == dc4::Opcode::BACKGROUND) {
-                load_layer(1, c.str);
-                const auto background = layers_.find(1);
-                if (c.ds && !ds_replay_active_ && background != layers_.end() && background->second.name == c.str)
-                    award_dalsegno_cg(c.str);
-                scene_chips_.clear();
-                if (c.dc2ty) dc2ty_draw_pending_ = true;
-                if (c.dc2dm) {
-                    scene_chip_origin_x_ = scene_chip_origin_y_ = 0;
-                    scene_chip_source_x_ = scene_chip_source_y_ = 0;
-                }
-                scene_dirty_ = true;
-                if (c.classic_dc2()) {
-                    // DC2PC raw30 dismisses native body layers 1..4 even
-                    // when bodies were loaded earlier in this command batch.
-                    // Layer 5 and retained assets/transforms are untouched.
-                    for (size_t i = 0; i < 4; ++i) {
-                        sprites_[i].visible = false;
-                        if (!sprites_[i].expression.empty()) sprites_[i].img = Image{};
-                        sprites_[i].expression.clear();
-                        sprites_[i].fade = BstSprite::Fade{};
-                    }
-                } else if (!preserve_scene_) {
-                    for (size_t i = 0; i < sprites_.size(); ++i) {
-                        if ((c.dc2dm || dc4_message_faces()) && (i == 8 || i == 9)) continue;
-                        if (c.ds && i == 13) continue;
-                        if (!pending_sprites_[i]) {
-                            if (c.dc2dm) { release_dc2dm_sprite(i); continue; }
-                            sprites_[i].visible = false;
-                            sprites_[i].fade = BstSprite::Fade{};
-                        }
-                    }
-                }
-            } else if (c.opcode() == dc4::Opcode::LEGACY_SHEET_1) {
-                load_sheet(6, c.str);
-            } else if (c.opcode() == dc4::Opcode::LEGACY_SHEET_2) {
-                load_sheet(7, c.str);
-            } else if (c.opcode() == dc4::Opcode::LEGACY_SHEET_3) {
-                load_sheet(8, c.str);
-            }
-        }
+    if (c.kind == K::Str && (c.opcode() == dc4::Opcode::BACKGROUND || c.opcode() == dc4::Opcode::LEGACY_BACKGROUND
+            || c.opcode() == dc4::Opcode::LEGACY_SHEET_1 || c.opcode() == dc4::Opcode::LEGACY_SHEET_2
+            || c.opcode() == dc4::Opcode::LEGACY_SHEET_3)) {
+        handle_background_command(c, modern_dc4);
         return true;
     }
     return false;

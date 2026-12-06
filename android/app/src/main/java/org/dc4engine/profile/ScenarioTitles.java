@@ -15,7 +15,7 @@ import java.util.Map;
 public final class ScenarioTitles {
     private ScenarioTitles() {}
 
-    static String dc4Title(String script, String language, Map<String, String> titles, Map<String, String> translations) {
+    static String standardTitle(String script, String language, Map<String, String> titles, Map<String, String> translations) {
         if (script == null || script.isEmpty()) return "";
         String key = script.toLowerCase(Locale.ROOT);
         if (key.endsWith(".mes")) key = key.substring(0, key.length() - 4);
@@ -23,10 +23,21 @@ public final class ScenarioTitles {
         if (title == null || title.isEmpty()) return script;
         if (!"id".equalsIgnoreCase(language) || translations == null) return title;
         String translation = translations.get(title);
-        if (translation == null || translation.isEmpty()) return title;
-        if ("Ｄ．Ｃ．".equals(title) && Normalizer.normalize(translation, Normalizer.Form.NFKC)
-                .matches("D\\.C\\.(?:\\s*/\\s*D\\.C\\.)+")) return "D.C.";
-        return translation;
+        return translation != null && !translation.isEmpty() ? translation : title;
+    }
+
+    static String dc4Title(String script, String language, Map<String, String> titles, Map<String, String> translations) {
+        if (script == null || script.isEmpty()) return "";
+        String key = script.toLowerCase(Locale.ROOT);
+        if (key.endsWith(".mes")) key = key.substring(0, key.length() - 4);
+        String jpTitle = titles == null ? null : titles.get(key);
+        String resolved = standardTitle(script, language, titles, translations);
+        if ("id".equalsIgnoreCase(language) && "Ｄ．Ｃ．".equals(jpTitle)
+                && Normalizer.normalize(resolved, Normalizer.Form.NFKC)
+                        .matches("D\\.C\\.(?:\\s*/\\s*D\\.C\\.)+")) {
+            return "D.C.";
+        }
+        return resolved;
     }
     private static int u32(byte[] b, int p) {
         return (b[p] & 255) | (b[p+1] & 255) << 8 | (b[p+2] & 255) << 16 | (b[p+3] & 255) << 24;

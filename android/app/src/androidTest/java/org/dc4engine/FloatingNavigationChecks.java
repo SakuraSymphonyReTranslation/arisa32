@@ -36,21 +36,24 @@ final class FloatingNavigationChecks {
     }
 
     int run() throws Exception {
-        for (GameProfile profile : GameProfileRegistry.getAllProfiles()) verify(profile.getId());
+        for (GameProfile profile : GameProfileRegistry.getAllProfiles()) verify(profile);
         settings();
         ui(() -> { navigation.dispose(); activity.finish(); });
         return checks;
     }
 
-    private void verify(String profile) throws Exception {
+    private void verify(GameProfile expectedProfile) throws Exception {
+        String profile = expectedProfile.getId();
         ui(() -> {
             if (navigation != null) navigation.dispose();
             prefs().edit().putBoolean(FloatingNavigation.PREFERENCE, false)
                     .putFloat("bubbleX", .45f).putFloat("bubbleY", .25f)
                     .remove(FloatingNavigation.EDGE_POSITION_PREFERENCE).commit();
-            GameLibrary.Entry game = new GameLibrary.Entry(); game.title = profile; game.path = "";
-            set("selected", game); set("profileGame", game);
-            set("cachedProfile", GameProfileRegistry.getProfileById(profile));
+            GameLibrary.Entry game = new GameLibrary.Entry();
+            game.title = expectedProfile.getDisplayName();
+            game.path = "";
+            check(game.profile() == expectedProfile, "navigation fixture resolves profile " + profile);
+            set("selected", game);
             set("inLibrary", false); set("uiLanguage", "en");
             set("launchOverlay", null); set("settingsDialog", null);
             FrameLayout root = new FrameLayout(activity); root.setBackgroundColor(Color.BLACK);

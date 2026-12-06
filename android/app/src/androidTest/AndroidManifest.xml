@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <permission
+        android:name="${applicationId}.permission.SYNTHETIC_SAF"
+        android:protectionLevel="signature" />
+
+    <uses-permission android:name="${applicationId}.permission.SYNTHETIC_SAF" />
+
+    <application>
+        <provider
+            android:name="org.dc4engine.SyntheticSaveDocumentsProvider"
+            android:authorities="${applicationId}.saf"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:readPermission="${applicationId}.permission.SYNTHETIC_SAF" />
+
+        <activity
+            android:name="org.dc4engine.SyntheticTreePickerActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+    </application>
+</manifest>

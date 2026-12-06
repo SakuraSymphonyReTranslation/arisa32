@@ -1777,56 +1777,94 @@ bool SceneRunner::restore_dc2pc_pc_save(const std::vector<uint8_t>& bytes, std::
     }
 }
 
-bool SceneRunner::restore_state(const std::vector<uint8_t>& bytes, std::string* restore_error) {
-    try {
+struct StateRestore {
+    struct Header {
+        uint32_t version = 0;
+        std::string script;
+        dc4::MesVmSnapshot vm;
+        std::string line;
+        std::string speaker;
+        bool ended = false;
+        bool message_visible = true;
+        bool preserve_scene = false;
+        int transition = 0;
+        double camera_scale = 1.0;
+        double camera_x = 0.0;
+        double camera_y = 0.0;
+    };
+
+    static void validate_envelope(const std::vector<uint8_t>& bytes, uint32_t& version, std::vector<uint8_t>& payload) {
         if (bytes.size() < 24 || bytes.size() > kMaxSave + 24) throw std::runtime_error("invalid save size");
         if (std::memcmp(bytes.data(), kMagic, 8)) throw std::runtime_error("not a dc4engine save");
         Reader header{bytes, 8};
-        const auto version = header.u32();
-        if (version < 1 || version > 15)
-            throw std::runtime_error("unsupported save version");
+        version = header.u32();
+        if (version < 1 || version > 15) throw std::runtime_error("unsupported save version");
         if (header.u32() != bytes.size() - 24) throw std::runtime_error("invalid save payload length");
         const uint64_t expected_checksum = header.u64();
-        std::vector<uint8_t> payload(bytes.begin() + 24, bytes.end());
+        payload.assign(bytes.begin() + 24, bytes.end());
         if (checksum(payload) != expected_checksum) throw std::runtime_error("save checksum mismatch");
-        Reader in{payload};
-        const std::string script = in.str(255);
-        if (!resource_name(script, false)) throw std::runtime_error("invalid saved scenario path");
-        auto vm = read_vm(in);
-        const std::string line = in.str(), speaker = in.str(1024);
-        const bool ended = in.flag(), message_visible = in.flag(), preserve_scene = in.flag();
-        const int transition = in.integer(); const double camera_scale = in.number();
-        const double camera_x = version == 1 ? in.integer() : in.number();
-        const double camera_y = version == 1 ? in.integer() : in.number();
-        SceneRunner candidate(data_);
-        if (!candidate.load_script(data_ + "/MES/" + script)) throw std::runtime_error(candidate.last_error_);
+    }
+
+    static Header read_header(Reader& in, uint32_t version) {
+        Header h;
+        h.version = version;
+        h.script = in.str(255);
+        if (!resource_name(h.script, false)) throw std::runtime_error("invalid saved scenario path");
+        h.vm = read_vm(in);
+        h.line = in.str();
+        h.speaker = in.str(1024);
+        h.ended = in.flag();
+        h.message_visible = in.flag();
+        h.preserve_scene = in.flag();
+        h.transition = in.integer();
+        h.camera_scale = in.number();
+        h.camera_x = version == 1 ? in.integer() : in.number();
+        h.camera_y = version == 1 ? in.integer() : in.number();
+        return h;
+    }
+
+    static void validate_camera_and_vm(const Header& h, SceneRunner& candidate) {
         const double max_x = candidate.is_dc4_or_dc4ph_ ? 1279 : 1151;
         const double max_y = candidate.is_dc4_or_dc4ph_ ? 719 : 647;
-        if (transition < 0 || transition > 255 || camera_scale < 1 || camera_scale > 655.35 ||
-            camera_x < -127 || camera_x > max_x || camera_y < -71 || camera_y > max_y)
+        if (h.transition < 0 || h.transition > 255 || h.camera_scale < 1 || h.camera_scale > 655.35 ||
+            h.camera_x < -127 || h.camera_x > max_x || h.camera_y < -71 || h.camera_y > max_y)
             throw std::runtime_error("invalid saved camera or transition");
-        // Rehydrate and validate in an independent runner. A broken save never
-        // destroys the currently running scene, its VM, or its resource state.
         std::string error;
-        if (!candidate.vm_.restore_snapshot(vm, &error)) throw std::runtime_error(error);
+        if (!candidate.vm_.restore_snapshot(h.vm, &error)) throw std::runtime_error(error);
+    }
+
+    static void read_layers(Reader& in, SceneRunner& candidate) {
         const auto layers = in.count(64);
         for (uint32_t i = 0; i < layers; ++i) {
-            const int index = in.integer(); const std::string name = in.str(255);
+            const int index = in.integer();
+            const std::string name = in.str(255);
             if (index < 0 || index > 255 || !resource_name(name) || candidate.layers_.count(index))
                 throw std::runtime_error("invalid saved image layer");
             candidate.load_layer(index, name);
             if (!candidate.layers_.count(index)) throw std::runtime_error("saved image is unavailable: " + name);
         }
-        if (version <= 4 && candidate.mes_.version == 0x9969) {
-            // Early DC2PC snapshots stored default placement even for hidden
-            // layers. Later body loads rely on that placement remaining intact.
-            // Recover transforms only; never replay story or progress changes.
-            dc4::MesStream scan(candidate.mes_);
-            dc4::MesCommand command;
-            while (scan.next(&command) && command.pos < vm.pc)
-                if (command.op == 0x64 || command.op == 0x65)
-                    candidate.dispatch_sprite_command(dc4::mes_engine_command(command));
+    }
+
+    static void recover_legacy_dc2pc_transforms(uint32_t version, uint32_t pc, SceneRunner& candidate) {
+        if (version > 4 || candidate.mes_.version != 0x9969) return;
+        // Early DC2PC snapshots stored default placement even for hidden
+        // layers. Later body loads rely on that placement remaining intact.
+        // Recover transforms only; never replay story or progress changes.
+        dc4::MesStream scan(candidate.mes_);
+        dc4::MesCommand command;
+        while (scan.next(&command) && command.pos < pc) {
+            if (command.op == 0x64 || command.op == 0x65)
+                candidate.dispatch_sprite_command(dc4::mes_engine_command(command));
         }
+    }
+
+    static int sprite_slot_for(const SceneRunner& candidate, size_t i, int z) {
+        if ((candidate.mes_.version & 0xFFFF) == 0x9F9A) return i < 8 ? int(i) + 2 : i == 12 ? 19 : 23;
+        if (candidate.dc4_message_faces() && (i == 8 || i == 9)) return 31 + int(i) - 8;
+        return z == 2 ? 25 : z == 1 ? 19 : 4;
+    }
+
+    static void read_sprites(Reader& in, uint32_t version, SceneRunner& candidate) {
         if (in.count(16) != 16) throw std::runtime_error("invalid saved sprite count");
         for (size_t i = 0; i < 16; ++i) {
             const std::string name = in.str(255), image = in.str(255);
@@ -1836,130 +1874,484 @@ bool SceneRunner::restore_state(const std::vector<uint8_t>& bytes, std::string* 
             const int cur_x = version >= 3 ? in.integer() : 0;
             const int cur_y = version >= 3 ? in.integer() : 0;
             if ((!name.empty() && !resource_name(name)) || (!image.empty() && !resource_name(image)) ||
-                scale <= 0 || scale > 655.35 || x < -32768 || x > 65535 || y < -32768 || y > 65535 || alpha < 0 || alpha > 255 || z < 0 || z > 2)
+                scale <= 0 || scale > 655.35 || x < -32768 || x > 65535 || y < -32768 || y > 65535 ||
+                alpha < 0 || alpha > 255 || z < 0 || z > 2)
                 throw std::runtime_error("invalid saved sprite");
             if (!image.empty()) {
-                const int slot = (candidate.mes_.version & 0xFFFF) == 0x9F9A
-                    ? i < 8 ? int(i) + 2 : i == 12 ? 19 : 23
-                    : candidate.dc4_message_faces() && (i == 8 || i == 9)
-                    ? 31 + int(i) - 8 : z == 2 ? 25 : z == 1 ? 19 : 4;
-                candidate.load_bst(int(i), image, slot);
+                candidate.load_bst(int(i), image, sprite_slot_for(candidate, i, z));
                 if (!candidate.sprites_[i].img.valid()) throw std::runtime_error("saved sprite is unavailable: " + image);
             }
             auto& sprite = candidate.sprites_[i];
-            sprite.name = name; sprite.image = image; sprite.scale = float(scale); sprite.x = x; sprite.y = y; sprite.alpha = alpha; sprite.z = z; sprite.visible = visible;
+            sprite.name = name; sprite.image = image; sprite.scale = float(scale);
+            sprite.x = x; sprite.y = y; sprite.alpha = alpha; sprite.z = z; sprite.visible = visible;
             if (version > 4 || candidate.mes_.version != 0x9969) {
                 sprite.cur_x = cur_x; sprite.cur_y = cur_y;
             }
         }
-        if (candidate.mes_.dialect == dc4::MesDialect::ClassicDM &&
-            std::all_of(candidate.sprites_.begin() + 8, candidate.sprites_.begin() + 10,
-                [](const BstSprite& face) {
-                    return face.name.empty() && face.image.empty() && !face.visible &&
-                           face.cur_x == 0 && face.cur_y == 0;
-                })) {
-            // Saves written before FACE support left these records empty.
-            // Recover placement without replaying script flow, audio or variables.
-            dc4::MesFile layout;
-            if (layout.load_file(dc4::resolve_asset(data_ + "/MES/start.mes"), &error)) {
-                dc4::MesStream scan(layout);
-                dc4::MesCommand command;
-                while (scan.next(&command)) if (command.op == 0x6C)
-                    candidate.dispatch_dc2dm_message_face(dc4::mes_engine_command(command));
-            }
-            dc4::MesStream scan(candidate.mes_);
+    }
+
+    static bool face_slots_empty(const SceneRunner& candidate) {
+        return std::all_of(candidate.sprites_.begin() + 8, candidate.sprites_.begin() + 10,
+            [](const BstSprite& face) {
+                return face.name.empty() && face.image.empty() && !face.visible &&
+                       face.cur_x == 0 && face.cur_y == 0;
+            });
+    }
+
+    static void recover_legacy_dc2dm_faces(const std::string& data_dir, uint32_t pc, SceneRunner& candidate) {
+        if (candidate.mes_.dialect != dc4::MesDialect::ClassicDM || !face_slots_empty(candidate)) return;
+        // Saves written before FACE support left these records empty.
+        // Recover placement without replaying script flow, audio or variables.
+        std::string error;
+        dc4::MesFile layout;
+        if (layout.load_file(dc4::resolve_asset(data_dir + "/MES/start.mes"), &error)) {
+            dc4::MesStream scan(layout);
             dc4::MesCommand command;
-            while (scan.next(&command) && command.pos < vm.pc) if (command.op == 0x6C)
-                candidate.dispatch_dc2dm_message_face(dc4::mes_engine_command(command));
+            while (scan.next(&command))
+                if (command.op == 0x6C) candidate.dispatch_dc2dm_message_face(dc4::mes_engine_command(command));
         }
-        if (version < 10 && candidate.dc4_message_faces() &&
-            std::all_of(candidate.sprites_.begin()+8, candidate.sprites_.begin()+10,
-                [](const BstSprite& face) {
-                    return face.name.empty() && face.image.empty() && !face.visible &&
-                           face.cur_x == 0 && face.cur_y == 0;
-                })) {
-            // Older snapshots omitted message faces. Recover only visual commands;
-            // discard a pending reference at flow boundaries rather than guessing a branch.
-            dc4::MesFile start;
-            if (start.load_file(dc4::resolve_asset(data_ + "/MES/start.mes"))) {
-                dc4::MesStream scan(start); dc4::MesCommand command;
-                while (scan.next(&command)) if (command.op == 0x8D)
-                    candidate.dispatch_dc4_message_face(dc4::mes_engine_command(command));
+        dc4::MesStream scan(candidate.mes_);
+        dc4::MesCommand command;
+        while (scan.next(&command) && command.pos < pc)
+            if (command.op == 0x6C) candidate.dispatch_dc2dm_message_face(dc4::mes_engine_command(command));
+    }
+
+    static bool is_dc4_face_reset_command(const dc4::MesCommand& c) {
+        if (c.op == 0x64 && c.str == "-") return true;
+        switch (c.op) {
+        case 0x4B: case 0x54: case 0x4F: case 0x50: case 0x2E:
+        case 0x20: case 0x86: case 0x0B: case 0x0C: case 0x1D:
+            return true;
+        default:
+            return false;
+        }
+    }
+
+    static void recover_legacy_dc4_faces(const std::string& data_dir, uint32_t version, uint32_t pc, SceneRunner& candidate) {
+        if (version >= 10 || !candidate.dc4_message_faces() || !face_slots_empty(candidate)) return;
+        // Older snapshots omitted message faces. Recover only visual commands;
+        // discard a pending reference at flow boundaries rather than guessing a branch.
+        dc4::MesFile start;
+        if (start.load_file(dc4::resolve_asset(data_dir + "/MES/start.mes"))) {
+            dc4::MesStream scan(start);
+            dc4::MesCommand command;
+            while (scan.next(&command))
+                if (command.op == 0x8D) candidate.dispatch_dc4_message_face(dc4::mes_engine_command(command));
+        }
+        std::string refs[2];
+        bool after_line = false;
+        dc4::MesStream scan(candidate.mes_);
+        dc4::MesCommand command;
+        while (scan.next(&command) && command.pos < pc) {
+            if (after_line) refs[0].clear();
+            after_line = command.kind == dc4::CmdKind::Text && command.op != 0x6A;
+            if (command.op == 0x8D) {
+                candidate.dispatch_dc4_message_face(dc4::mes_engine_command(command));
+            } else if (command.op == 0x3C && (command.p1 == 31 || command.p1 == 32)) {
+                if (command.str != "--") refs[command.p1 - 31] = command.str == "-" ? "" : command.str;
+            } else if (is_dc4_face_reset_command(command)) {
+                refs[0].clear(); refs[1].clear();
             }
-            std::string refs[2];
-            bool after_line = false;
-            dc4::MesStream scan(candidate.mes_); dc4::MesCommand command;
-            while (scan.next(&command) && command.pos < vm.pc) {
-                if (after_line) refs[0].clear();
-                after_line = command.kind == dc4::CmdKind::Text && command.op != 0x6A;
-                if (command.op == 0x8D)
-                    candidate.dispatch_dc4_message_face(dc4::mes_engine_command(command));
-                else if (command.op == 0x3C && (command.p1 == 31 || command.p1 == 32)) {
-                    if (command.str != "--") refs[command.p1-31] = command.str == "-" ? "" : command.str;
-                } else if ((command.op == 0x64 && command.str == "-") ||
-                           command.op == 0x4B || command.op == 0x54 || command.op == 0x4F ||
-                           command.op == 0x50 || command.op == 0x2E || command.op == 0x20 ||
-                           command.op == 0x86 || command.op == 0x0B || command.op == 0x0C ||
-                           command.op == 0x1D) {
-                    refs[0].clear(); refs[1].clear();
+        }
+        for (int i = 0; i < 2; ++i)
+            if (!refs[i].empty()) candidate.load_slot(31 + i, refs[i]);
+    }
+
+    static void read_camera_motion(Reader& in, uint32_t version, uint16_t& camera_duration,
+                                   std::vector<SceneRunner::CameraMotion>& camera_motion) {
+        if (version < 2) return;
+        const auto duration = in.u32();
+        if (duration > 65535) throw std::runtime_error("invalid saved camera duration");
+        camera_duration = uint16_t(duration);
+        const auto count = in.count(10); // native queue limit
+        auto valid_scale = [](float scale) { return scale >= 1 && scale <= 655.35f; };
+        auto valid_pivot = [](float x, float y) { return x >= -127 && x <= 1151 && y >= -71 && y <= 647; };
+        for (uint32_t i = 0; i < count; ++i) {
+            SceneRunner::CameraMotion motion;
+            motion.from_scale = float(in.number()); motion.to_scale = float(in.number());
+            motion.from_x = float(in.number()); motion.from_y = float(in.number());
+            motion.to_x = float(in.number()); motion.to_y = float(in.number());
+            motion.elapsed_ms = in.number(); motion.duration_ms = in.number();
+            if (!valid_scale(motion.from_scale) || !valid_scale(motion.to_scale) ||
+                !valid_pivot(motion.from_x, motion.from_y) || !valid_pivot(motion.to_x, motion.to_y) ||
+                motion.duration_ms <= 0 || motion.duration_ms > 65535.0 * 200 ||
+                motion.elapsed_ms < 0 || motion.elapsed_ms >= motion.duration_ms ||
+                (i && motion.elapsed_ms != 0))
+                throw std::runtime_error("invalid saved camera animation");
+            camera_motion.push_back(motion);
+        }
+    }
+
+    static void read_classic_expressions(Reader& in, uint32_t version, SceneRunner& candidate) {
+        if (version < 5) return;
+        for (size_t i = 0; i < candidate.sprites_.size(); ++i) {
+            const auto expression = in.str(255);
+            if (expression.empty()) continue;
+            if (!resource_name(expression) ||
+                !dc4::mes_uses_classic_dc2(candidate.mes_.dialect, candidate.mes_.version) ||
+                !candidate.load_bst_expression(int(i), expression))
+                throw std::runtime_error("saved expression is unavailable: " + expression);
+        }
+    }
+
+    static void read_comu_items(Reader& in, uint32_t version, bool& restored_visible,
+                                std::vector<ComuItem>& restored_items) {
+        if (version < 4) return;
+        const bool comu_visible = in.flag();
+        const auto items = in.count(200);
+        std::vector<ComuItem> restored;
+        restored.reserve(items);
+        for (uint32_t i = 0; i < items; ++i) {
+            ComuItem item;
+            item.contact = in.integer();
+            item.stamp = in.integer();
+            item.text = in.str(255);
+            if (item.contact < -1 || item.contact > 10 || item.stamp < -1 || item.stamp > 63)
+                throw std::runtime_error("invalid saved chat entry");
+            restored.push_back(std::move(item));
+        }
+        restored_visible = comu_visible;
+        restored_items = std::move(restored);
+    }
+
+    static void read_sakura_emitter(Reader& in, SceneRunner& candidate) {
+        constexpr int counts[] = {0, 1, 3, 6, 9, 12, 20};
+        constexpr int frames[] = {7, 7, 6, 8, 5, 8};
+        auto& sakura = candidate.sakura_;
+        sakura.active = in.flag(); sakura.type = in.integer(); sakura.parameter = in.integer();
+        sakura.tick_remainder = in.number();
+        const auto count = in.count(100);
+        if (sakura.parameter < 0 || sakura.parameter > 255 ||
+            sakura.tick_remainder < 0 || sakura.tick_remainder >= 1000 ||
+            (sakura.active && ((sakura.type != 1 && sakura.type != 9 && sakura.type != 11) || !candidate.sakura_sheet_.valid() ||
+                count != 5 * counts[std::min(sakura.parameter % 10, 6)])) ||
+            (!sakura.active && count != 0))
+            throw std::runtime_error("invalid saved sakura emitter");
+        for (uint32_t i = 0; i < count; ++i) {
+            SceneRunner::SakuraParticle p;
+            p.x = float(in.number()); p.y = float(in.number()); p.vy = float(in.number()); p.scale = float(in.number());
+            p.phase = float(in.number()); p.amplitude = float(in.number());
+            p.row = in.integer(); p.cell = in.integer(); p.cell_ticks = in.integer();
+            p.alpha = uint8_t(in.count(255));
+            if (p.x < -40000 || p.x > 40000 || p.y < -720 || p.y >= 720 ||
+                p.vy < 1 || p.vy > 8 || p.scale < .6f || p.scale > 1 ||
+                p.phase < 0 || p.phase > 10000 || p.amplitude < 28 || p.amplitude > 59 ||
+                p.row < 0 || p.row > 5 || p.cell < 0 || p.cell >= frames[p.row] ||
+                p.cell_ticks < 0 || p.cell_ticks > 18)
+                throw std::runtime_error("invalid saved sakura particle");
+            sakura.particles.push_back(p);
+        }
+    }
+
+    static void read_fairy_lights(Reader& in, SceneRunner& candidate) {
+        constexpr int counts[] = {0, 1, 3, 6, 9, 12, 20};
+        constexpr int frames[] = {7, 7, 6, 8, 5, 8};
+        std::string error;
+        const auto name = in.str(255);
+        if (!name.empty() && (!resource_name(name) || !candidate.load_grp_crx(name, &candidate.fairy_light_sheet_, &error)))
+            throw std::runtime_error("saved fairy-light asset is unavailable: " + name);
+        auto& lights = candidate.fairy_lights_;
+        lights.active = in.flag(); lights.parameter = in.integer(); lights.tick_remainder = in.number();
+        const auto count = in.count(100);
+        if (lights.parameter < 0 || lights.parameter > 255 || lights.tick_remainder < 0 || lights.tick_remainder >= 1000 ||
+            (lights.active && (!candidate.fairy_light_sheet_.valid() || lights.parameter % 10 == 0 ||
+                count != 5 * counts[std::min(lights.parameter % 10, 6)])) || (!lights.active && count != 0))
+            throw std::runtime_error("invalid saved fairy-light emitter");
+        for (uint32_t i = 0; i < count; ++i) {
+            FairyLightSystem::Particle p;
+            p.x = float(in.number()); p.y = float(in.number()); p.vy = float(in.number());
+            p.phase = float(in.number()); p.amplitude = float(in.number()); p.alpha = float(in.number());
+            p.drift = in.integer(); p.row = in.integer(); p.cell = in.integer(); p.cell_ticks = in.integer();
+            p.brightening = in.flag();
+            if (p.x < 0 || p.x >= 1280 || p.y < -28 || p.y > 748 || std::abs(p.vy) > .81f ||
+                std::abs(p.vy) < .19f || p.phase < 0 || p.phase > 360 || p.amplitude < 28 || p.amplitude > 59 ||
+                p.alpha < 0 || p.alpha > .81f || p.drift < -2 || p.drift > 2 ||
+                p.row < 0 || p.row > 5 || p.cell < 0 || p.cell >= frames[p.row] || p.cell_ticks < 0 || p.cell_ticks > 30)
+                throw std::runtime_error("invalid saved fairy-light particle");
+            lights.particles.push_back(p);
+        }
+    }
+
+    static void read_effects(Reader& in, uint32_t version, const SceneRunner& owner, SceneRunner& candidate) {
+        const bool ds = owner.is_dalsegno_profile_ && (candidate.mes_.version & 0xFFFF) == 0x9F9A;
+        const bool dc4 = owner.is_dc4_or_dc4ph_ && (candidate.mes_.version == 0xAAB6 || candidate.mes_.version == 0xABB6);
+        if (!ds && !dc4) throw std::runtime_error("saved particle effects do not match the game profile");
+        std::string error;
+        for (auto* image : {&candidate.mask_, &candidate.screen_effect_atlas_, &candidate.sakura_sheet_}) {
+            const auto name = in.str(255);
+            if (name.empty()) continue;
+            if (!resource_name(name) || !candidate.load_grp_crx(name, image, &error))
+                throw std::runtime_error("saved effect asset is unavailable: " + name);
+            if (ds && image == &candidate.screen_effect_atlas_) {
+                if (!candidate.ds_petals_.load(*image)) throw std::runtime_error("invalid saved petal atlas");
+                candidate.ds_petals_.name = name;
+                *image = {};
+                continue;
+            }
+            image->name = name;
+        }
+        const auto pending = in.str(255);
+        if (!pending.empty()) {
+            Image sheet;
+            if (!resource_name(pending) || !candidate.load_grp_crx(pending, &sheet, &error))
+                throw std::runtime_error("saved effect sheet is unavailable: " + pending);
+            sheet.name = pending; candidate.sheets_[28] = std::move(sheet);
+        }
+        candidate.effect_random_state_ = in.u32();
+        read_sakura_emitter(in, candidate);
+        if (version >= 9) read_fairy_lights(in, candidate);
+    }
+
+    static void read_dialogue_animations(Reader& in, uint32_t version, SceneRunner& candidate) {
+        if (version < 11) return;
+        candidate.dialogue_action_ms_ = in.number();
+        candidate.sprite_wave_frames_ = in.count(65535);
+        candidate.sprite_wave_axis_ = int(in.count(1));
+        if (candidate.dialogue_action_ms_ < 0 || !candidate.sprite_wave_frames_)
+            throw std::runtime_error("invalid saved animation clock");
+        auto coordinate = [&]() {
+            const int value = in.integer();
+            if (std::abs(double(value)) > 10000000) throw std::runtime_error("invalid saved motion coordinate");
+            return value;
+        };
+        for (auto& s : candidate.sprites_) {
+            s.fade.start_alpha = int(in.count(255)); s.fade.end_alpha = int(in.count(255));
+            s.fade.rate_per_frame = in.number(); s.fade.elapsed_frames = in.number(); s.fade.duration_frames = in.number();
+            if (s.fade.elapsed_frames < 0 || s.fade.duration_frames < 0 || s.fade.duration_frames > 65535 * 12 ||
+                s.fade.elapsed_frames > s.fade.duration_frames || std::abs(s.fade.rate_per_frame) > 510)
+                throw std::runtime_error("invalid saved sprite fade");
+            s.motion_remainder = in.number(); s.relative_origin_valid = in.flag();
+            s.relative_x = coordinate(); s.relative_y = coordinate();
+            if (s.motion_remainder < 0 || s.motion_remainder >= 1000)
+                throw std::runtime_error("invalid saved motion remainder");
+            const auto moves = in.count(100);
+            for (uint32_t i = 0; i < moves; ++i) {
+                BstSprite::Move m;
+                m.from_x = coordinate(); m.from_y = coordinate(); m.to_x = coordinate(); m.to_y = coordinate();
+                m.frames = in.count(65535 * 6); m.ticks = in.count(m.frames);
+                if (!m.frames) throw std::runtime_error("invalid saved motion duration");
+                s.moves.push_back(m);
+            }
+            for (auto& waves : s.waves) {
+                const auto count = in.count(100);
+                for (uint32_t i = 0; i < count; ++i) {
+                    BstSprite::Wave w;
+                    w.amplitude = coordinate(); w.start = coordinate(); w.end = coordinate();
+                    w.frames = in.count(65535); w.ticks = in.count(w.frames); w.origin = in.number();
+                    if (!w.frames || std::abs(w.origin) > 10000000)
+                        throw std::runtime_error("invalid saved wave");
+                    waves.push_back(w);
                 }
             }
-            for (int i = 0; i < 2; ++i) if (!refs[i].empty()) candidate.load_slot(31+i, refs[i]);
         }
+        std::vector<uint32_t> command_positions;
+        dc4::MesStream boundaries(candidate.mes_);
+        dc4::MesCommand boundary;
+        while (boundaries.next(&boundary)) command_positions.push_back(boundary.pos);
+        dc4::MesStream stream(candidate.mes_);
+        for (auto& batch : candidate.dialogue_batches_) {
+            const auto count = in.count(10);
+            for (uint32_t i = 0; i < count; ++i) {
+                const auto pos = in.u32();
+                dc4::MesCommand command;
+                if (!std::binary_search(command_positions.begin(), command_positions.end(), pos))
+                    throw std::runtime_error("invalid saved dialogue command boundary");
+                stream.seek(pos);
+                if (!stream.next(&command) || command.op == 0xB0 || command.kind == dc4::CmdKind::Text)
+                    throw std::runtime_error("invalid saved dialogue command");
+                batch.push_back(dc4::mes_engine_command(command));
+            }
+        }
+        const auto count = in.count(4096);
+        double last_due = candidate.dialogue_action_ms_;
+        for (uint32_t i = 0; i < count; ++i) {
+            SceneRunner::DialogueAction a;
+            a.kind = int(in.count(2)); a.index = int(in.count(a.kind == 2 ? 9 : 3)); a.due_ms = in.number();
+            if (a.due_ms < last_due || a.due_ms > 10000000)
+                throw std::runtime_error("invalid saved dialogue action");
+            last_due = a.due_ms;
+            candidate.dialogue_actions_.push_back(a);
+        }
+    }
+
+    static void read_dc2ty_state(Reader& in, uint32_t version, SceneRunner& candidate) {
+        if (version != 12) return;
+        if (candidate.mes_.version != 0x5F69) throw std::runtime_error("invalid DC2TY snapshot profile");
+        for (int slot = 6; slot <= 10; ++slot) {
+            const auto name = in.str(127);
+            if (name.empty()) continue;
+            if (!resource_name(name)) throw std::runtime_error("invalid saved DC2TY sheet");
+            candidate.load_sheet(slot, name);
+            if (!candidate.sheets_.count(slot)) throw std::runtime_error("saved DC2TY sheet is unavailable: " + name);
+        }
+        const auto count = in.count(128);
+        for (uint32_t i = 0; i < count; ++i) {
+            UiChip chip;
+            chip.dst_x = in.integer(); chip.dst_y = in.integer();
+            chip.src_x = in.integer(); chip.src_y = in.integer();
+            chip.w = int(in.count(16384)); chip.h = int(in.count(16384));
+            chip.sheet = int(in.count(255)); chip.valid = in.flag();
+            if (!valid_saved_chip(chip)) throw std::runtime_error("invalid saved DC2TY scene chip");
+            candidate.scene_chips_.push_back(chip);
+        }
+    }
+
+    static void read_dalsegno_placements(Reader& in, uint32_t version, SceneRunner& candidate) {
+        if (version < 13) return;
+        if ((candidate.mes_.version & 0xFFFF) != 0x9F9A) throw std::runtime_error("invalid Dal Segno snapshot profile");
+        const auto count = in.count(64);
+        if (count != candidate.layers_.size()) throw std::runtime_error("invalid Dal Segno layer placement count");
+        std::vector<int> seen;
+        for (uint32_t i = 0; i < count; ++i) {
+            const int slot = in.integer();
+            if (!candidate.layers_.count(slot) || std::find(seen.begin(), seen.end(), slot) != seen.end())
+                throw std::runtime_error("invalid Dal Segno layer placement");
+            seen.push_back(slot);
+            auto& image = candidate.layers_[slot];
+            image.native_placement = in.flag();
+            image.native_x = float(in.number()); image.native_y = float(in.number());
+            image.native_scale = float(in.number()); image.native_alpha = int(in.count(255));
+            if (std::abs(image.native_x) > 65535 || std::abs(image.native_y) > 65535 || image.native_scale <= 0 || image.native_scale > 655.35f)
+                throw std::runtime_error("invalid Dal Segno layer coordinates");
+        }
+    }
+
+    static void read_dalsegno_motions(Reader& in, uint32_t version, SceneRunner& candidate) {
+        if (version < 14) return;
+        const auto count = in.count(version >= 15 ? 4 : 1);
+        for (uint32_t i = 0; i < count; ++i) {
+            const int slot = version >= 15 ? in.integer() : 1;
+            if ((slot != 1 && (slot < 16 || slot > 18)) || !candidate.layers_.count(slot) ||
+                candidate.ds_background_motion_.count(slot))
+                throw std::runtime_error("invalid Dal Segno background animation layer");
+            SceneRunner::CameraMotion motion;
+            motion.from_x = float(in.number()); motion.from_y = float(in.number());
+            motion.to_x = float(in.number()); motion.to_y = float(in.number());
+            motion.elapsed_ms = in.number(); motion.duration_ms = in.number();
+            if (std::abs(motion.from_x) > 65535 || std::abs(motion.from_y) > 65535 ||
+                std::abs(motion.to_x) > 65535 || std::abs(motion.to_y) > 65535 ||
+                motion.duration_ms <= 0 || motion.duration_ms > 65539.0 * 250 ||
+                motion.elapsed_ms < 0 || motion.elapsed_ms >= motion.duration_ms)
+                throw std::runtime_error("invalid Dal Segno background animation");
+            candidate.ds_background_motion_.emplace(slot, motion);
+        }
+        const auto cameras = in.count(5);
+        for (uint32_t i = 0; i < cameras; ++i) {
+            const int index = in.integer();
+            if (index < -1 || index > 3 || candidate.ds_camera_layers_.count(index) ||
+                (index == -1 && !candidate.layers_.count(1)))
+                throw std::runtime_error("invalid Dal Segno camera layer");
+            SceneRunner::DsCameraLayer layer;
+            layer.base_x = float(in.number()); layer.base_y = float(in.number()); layer.base_scale = float(in.number());
+            auto& motion = layer.motion;
+            motion.from_x = float(in.number()); motion.from_y = float(in.number()); motion.from_scale = float(in.number());
+            motion.to_x = float(in.number()); motion.to_y = float(in.number()); motion.to_scale = float(in.number());
+            motion.elapsed_ms = in.number(); motion.duration_ms = in.number();
+            for (float coordinate : {layer.base_x, layer.base_y, motion.from_x, motion.from_y, motion.to_x, motion.to_y})
+                if (std::abs(coordinate) > 65535) throw std::runtime_error("invalid Dal Segno camera coordinate");
+            for (float scale : {layer.base_scale, motion.from_scale, motion.to_scale})
+                if (scale <= 0 || scale > 655.35f) throw std::runtime_error("invalid Dal Segno camera scale");
+            if (motion.duration_ms < 0 || motion.duration_ms > 65535.0 * 200 || motion.elapsed_ms < 0 ||
+                (motion.duration_ms ? motion.elapsed_ms >= motion.duration_ms : motion.elapsed_ms != 0))
+                throw std::runtime_error("invalid Dal Segno camera animation");
+            candidate.ds_camera_layers_.emplace(index, layer);
+        }
+    }
+
+    static void merge_dalsegno_profile_vars(const SceneRunner& owner, const SceneRunner& candidate,
+                                            dc4::MesVmSnapshot& vm) {
+        if ((candidate.mes_.version & 0xFFFF) != 0x9F9A) return;
+        if ((owner.mes_.version & 0xFFFF) == 0x9F9A) {
+            for (int index : kDalSegnoSettings) vm.variables[{99, index}] = owner.variable(99, index);
+            for (uint16_t bank : {94, 95})
+                for (uint16_t index = 0; index <= 50; ++index)
+                    vm.variables[{bank, index}] = owner.variable(bank, index);
+            vm.variables[{100, 49}] = owner.variable(100, 49);
+        }
+        for (uint16_t bank : {97, 98})
+            for (uint16_t index = 0; index < dalsegno_profile_bank_size(bank); ++index) {
+                const int unlocked = owner.variable(bank, index);
+                if (unlocked) vm.variables[{bank, index}] = unlocked;
+            }
+    }
+
+    static void commit(SceneRunner& owner, SceneRunner& candidate, Header& h,
+                       bool restored_comu_visible, std::vector<ComuItem>& restored_comu,
+                       uint16_t camera_duration, std::vector<SceneRunner::CameraMotion>& camera_motion,
+                       bool has_ending_reference, double ending_reference_elapsed) {
+        owner.comu_visible_ = restored_comu_visible;
+        owner.comu_group_ = false;
+        owner.comu_items_ = std::move(restored_comu);
+        owner.mes_ = std::move(candidate.mes_);
+        owner.vm_.reset(); owner.vm_.bind(owner.mes_); owner.vm_.restore_snapshot(h.vm);
+        owner.sync_dalsegno_audio();
+        owner.layers_.swap(candidate.layers_); owner.sprites_.swap(candidate.sprites_);
+        owner.scene_dirty_ = true;
+        owner.script_name_ = h.script; owner.current_line_ = h.line; owner.speaker_ = h.speaker;
+        owner.transition_type_ = h.transition;
+        owner.camera_scale_ = float(h.camera_scale); owner.camera_x_ = float(h.camera_x); owner.camera_y_ = float(h.camera_y);
+        owner.camera_duration_ = camera_duration; owner.camera_motion_ = std::move(camera_motion);
+        owner.ds_background_motion_ = std::move(candidate.ds_background_motion_);
+        owner.ds_camera_layers_ = std::move(candidate.ds_camera_layers_);
+        owner.scene_end_ = h.ended; owner.message_visible_ = h.message_visible; owner.preserve_scene_ = h.preserve_scene;
+        owner.reset_restore_transients();
+        owner.dialogue_actions_ = std::move(candidate.dialogue_actions_);
+        owner.dialogue_batches_ = std::move(candidate.dialogue_batches_);
+        owner.dialogue_action_ms_ = candidate.dialogue_action_ms_;
+        owner.sprite_wave_frames_ = candidate.sprite_wave_frames_; owner.sprite_wave_axis_ = candidate.sprite_wave_axis_;
+        if (!owner.animation_enabled_ || !owner.effects_enabled_) owner.finish_animations();
+        owner.mask_ = std::move(candidate.mask_); owner.screen_effect_atlas_ = std::move(candidate.screen_effect_atlas_);
+        owner.ds_petals_ = std::move(candidate.ds_petals_);
+        owner.sakura_ = std::move(candidate.sakura_); owner.sakura_sheet_ = std::move(candidate.sakura_sheet_);
+        owner.fairy_lights_ = std::move(candidate.fairy_lights_); owner.fairy_light_sheet_ = std::move(candidate.fairy_light_sheet_);
+        owner.effect_random_state_ = candidate.effect_random_state_;
+        if (candidate.sheets_.count(28)) owner.sheets_[28] = std::move(candidate.sheets_[28]);
+        if (h.version == 12) {
+            for (int slot = 6; slot <= 10; ++slot) {
+                owner.sheets_.erase(slot);
+                if (candidate.sheets_.count(slot)) owner.sheets_[slot] = std::move(candidate.sheets_[slot]);
+            }
+            owner.scene_chips_ = std::move(candidate.scene_chips_);
+        }
+        owner.dc2dm_ending_reference_valid_ = has_ending_reference;
+        owner.dc2dm_ending_reference_elapsed_ms_ = ending_reference_elapsed;
+        if ((owner.mes_.version & 0xFFFF) == 0x9F9A) {
+            owner.award_dalsegno_scene(dc4::save_lower(std::filesystem::path(owner.script_name_).stem().string()));
+            const auto background = owner.layers_.find(1);
+            if (background != owner.layers_.end()) owner.award_dalsegno_cg(background->second.name);
+        }
+    }
+};
+
+bool SceneRunner::restore_state(const std::vector<uint8_t>& bytes, std::string* restore_error) {
+    try {
+        uint32_t version = 0;
+        std::vector<uint8_t> payload;
+        StateRestore::validate_envelope(bytes, version, payload);
+        Reader in{payload};
+        auto h = StateRestore::read_header(in, version);
+
+        // Rehydrate and validate in an independent runner. A broken save never
+        // destroys the currently running scene, its VM, or its resource state.
+        SceneRunner candidate(data_);
+        if (!candidate.load_script(data_ + "/MES/" + h.script)) throw std::runtime_error(candidate.last_error_);
+        StateRestore::validate_camera_and_vm(h, candidate);
+        StateRestore::read_layers(in, candidate);
+        StateRestore::recover_legacy_dc2pc_transforms(version, h.vm.pc, candidate);
+        StateRestore::read_sprites(in, version, candidate);
+        StateRestore::recover_legacy_dc2dm_faces(data_, h.vm.pc, candidate);
+        StateRestore::recover_legacy_dc4_faces(data_, version, h.vm.pc, candidate);
+
         const auto audio = read_audio(in);
         uint16_t camera_duration = 5;
         std::vector<CameraMotion> camera_motion;
-        if (version >= 2) {
-            const auto duration = in.u32();
-            if (duration > 65535) throw std::runtime_error("invalid saved camera duration");
-            camera_duration = uint16_t(duration);
-            const auto count = in.count(10); // native queue limit
-            for (uint32_t i = 0; i < count; ++i) {
-                CameraMotion motion;
-                motion.from_scale = float(in.number()); motion.to_scale = float(in.number());
-                motion.from_x = float(in.number()); motion.from_y = float(in.number());
-                motion.to_x = float(in.number()); motion.to_y = float(in.number());
-                motion.elapsed_ms = in.number(); motion.duration_ms = in.number();
-                auto valid_scale = [](float scale) { return scale >= 1 && scale <= 655.35f; };
-                auto valid_pivot = [](float x, float y) { return x >= -127 && x <= 1151 && y >= -71 && y <= 647; };
-                if (!valid_scale(motion.from_scale) || !valid_scale(motion.to_scale) ||
-                    !valid_pivot(motion.from_x, motion.from_y) || !valid_pivot(motion.to_x, motion.to_y) ||
-                    motion.duration_ms <= 0 || motion.duration_ms > 65535.0 * 200 ||
-                    motion.elapsed_ms < 0 || motion.elapsed_ms >= motion.duration_ms ||
-                    (i && motion.elapsed_ms != 0))
-                    throw std::runtime_error("invalid saved camera animation");
-                camera_motion.push_back(motion);
-            }
-        }
-        if (version >= 5) {
-            for (size_t i = 0; i < candidate.sprites_.size(); ++i) {
-                const auto expression = in.str(255);
-                if (expression.empty()) continue;
-                if (!resource_name(expression) ||
-                    !dc4::mes_uses_classic_dc2(candidate.mes_.dialect, candidate.mes_.version) ||
-                    !candidate.load_bst_expression(int(i), expression))
-                    throw std::runtime_error("saved expression is unavailable: " + expression);
-            }
-        }
+        StateRestore::read_camera_motion(in, version, camera_duration, camera_motion);
+        StateRestore::read_classic_expressions(in, version, candidate);
+
         bool restored_comu_visible = false;
         std::vector<ComuItem> restored_comu;
-        if (version >= 4) {
-            const bool comu_visible = in.flag();
-            const auto items = in.count(200);
-            std::vector<ComuItem> restored;
-            restored.reserve(items);
-            for (uint32_t i = 0; i < items; ++i) {
-                ComuItem item;
-                item.contact = in.integer();
-                item.stamp = in.integer();
-                item.text = in.str(255);
-                if (item.contact < -1 || item.contact > 10 || item.stamp < -1 || item.stamp > 63)
-                    throw std::runtime_error("invalid saved chat entry");
-                restored.push_back(std::move(item));
-            }
-            restored_comu_visible = comu_visible;
-            restored_comu = std::move(restored);
-        }
+        StateRestore::read_comu_items(in, version, restored_comu_visible, restored_comu);
+
         const bool has_ending_reference = version >= 8 ? in.flag() : version == 6;
         const bool has_effects = version >= 8 ? in.flag() : version == 7;
         if (version >= 8)
@@ -1968,284 +2360,19 @@ bool SceneRunner::restore_state(const std::vector<uint8_t>& bytes, std::string* 
         if (has_ending_reference && (candidate.mes_.dialect != dc4::MesDialect::ClassicDM ||
             ending_reference_elapsed < 0 || ending_reference_elapsed > 500000))
             throw std::runtime_error("invalid saved ending timer");
-        if (has_effects) {
-            const bool ds = is_dalsegno_profile_ && (candidate.mes_.version & 0xFFFF) == 0x9F9A;
-            const bool dc4 = is_dc4_or_dc4ph_ && (candidate.mes_.version == 0xAAB6 || candidate.mes_.version == 0xABB6);
-            if (!ds && !dc4) throw std::runtime_error("saved particle effects do not match the game profile");
-            for (auto* image : {&candidate.mask_, &candidate.screen_effect_atlas_, &candidate.sakura_sheet_}) {
-                const auto name = in.str(255);
-                if (name.empty()) continue;
-                if (!resource_name(name) || !candidate.load_grp_crx(name, image, &error))
-                    throw std::runtime_error("saved effect asset is unavailable: " + name);
-                if (ds && image == &candidate.screen_effect_atlas_) {
-                    if (!candidate.ds_petals_.load(*image)) throw std::runtime_error("invalid saved petal atlas");
-                    candidate.ds_petals_.name = name;
-                    *image = {};
-                    continue;
-                }
-                image->name = name;
-            }
-            const auto pending = in.str(255);
-            if (!pending.empty()) {
-                Image sheet;
-                if (!resource_name(pending) || !candidate.load_grp_crx(pending, &sheet, &error))
-                    throw std::runtime_error("saved effect sheet is unavailable: " + pending);
-                sheet.name = pending; candidate.sheets_[28] = std::move(sheet);
-            }
-            candidate.effect_random_state_ = in.u32();
-            auto& sakura = candidate.sakura_;
-            sakura.active = in.flag(); sakura.type = in.integer(); sakura.parameter = in.integer();
-            sakura.tick_remainder = in.number();
-            const auto count = in.count(100);
-            constexpr int counts[] = {0, 1, 3, 6, 9, 12, 20};
-            if (sakura.parameter < 0 || sakura.parameter > 255 ||
-                sakura.tick_remainder < 0 || sakura.tick_remainder >= 1000 ||
-                (sakura.active && ((sakura.type != 1 && sakura.type != 9 && sakura.type != 11) || !candidate.sakura_sheet_.valid() ||
-                    count != 5 * counts[std::min(sakura.parameter % 10, 6)])) ||
-                (!sakura.active && count != 0)) throw std::runtime_error("invalid saved sakura emitter");
-            for (uint32_t i = 0; i < count; ++i) {
-                SakuraParticle p;
-                p.x = float(in.number()); p.y = float(in.number()); p.vy = float(in.number()); p.scale = float(in.number());
-                p.phase = float(in.number()); p.amplitude = float(in.number());
-                p.row = in.integer(); p.cell = in.integer(); p.cell_ticks = in.integer();
-                const auto alpha = in.count(255); p.alpha = uint8_t(alpha);
-                constexpr int frames[] = {7, 7, 6, 8, 5, 8};
-                if (p.x < -40000 || p.x > 40000 || p.y < -720 || p.y >= 720 ||
-                    p.vy < 1 || p.vy > 8 || p.scale < .6f || p.scale > 1 ||
-                    p.phase < 0 || p.phase > 10000 || p.amplitude < 28 || p.amplitude > 59 ||
-                    p.row < 0 || p.row > 5 || p.cell < 0 || p.cell >= frames[p.row] ||
-                    p.cell_ticks < 0 || p.cell_ticks > 18)
-                    throw std::runtime_error("invalid saved sakura particle");
-                sakura.particles.push_back(p);
-            }
-            if (version >= 9) {
-                const auto name = in.str(255);
-                if (!name.empty() && (!resource_name(name) || !candidate.load_grp_crx(name, &candidate.fairy_light_sheet_, &error)))
-                    throw std::runtime_error("saved fairy-light asset is unavailable: " + name);
-                auto& lights = candidate.fairy_lights_;
-                lights.active = in.flag(); lights.parameter = in.integer(); lights.tick_remainder = in.number();
-                const auto count = in.count(100);
-                if (lights.parameter < 0 || lights.parameter > 255 || lights.tick_remainder < 0 || lights.tick_remainder >= 1000 ||
-                    (lights.active && (!candidate.fairy_light_sheet_.valid() || lights.parameter % 10 == 0 ||
-                        count != 5 * counts[std::min(lights.parameter % 10, 6)])) || (!lights.active && count != 0))
-                    throw std::runtime_error("invalid saved fairy-light emitter");
-                for (uint32_t i = 0; i < count; ++i) {
-                    FairyLightSystem::Particle p;
-                    p.x = float(in.number()); p.y = float(in.number()); p.vy = float(in.number());
-                    p.phase = float(in.number()); p.amplitude = float(in.number()); p.alpha = float(in.number());
-                    p.drift = in.integer(); p.row = in.integer(); p.cell = in.integer(); p.cell_ticks = in.integer();
-                    p.brightening = in.flag();
-                    constexpr int frames[] = {7, 7, 6, 8, 5, 8};
-                    if (p.x < 0 || p.x >= 1280 || p.y < -28 || p.y > 748 || std::abs(p.vy) > .81f ||
-                        std::abs(p.vy) < .19f || p.phase < 0 || p.phase > 360 || p.amplitude < 28 || p.amplitude > 59 ||
-                        p.alpha < 0 || p.alpha > .81f || p.drift < -2 || p.drift > 2 ||
-                        p.row < 0 || p.row > 5 || p.cell < 0 || p.cell >= frames[p.row] || p.cell_ticks < 0 || p.cell_ticks > 30)
-                        throw std::runtime_error("invalid saved fairy-light particle");
-                    lights.particles.push_back(p);
-                }
-            }
-        }
-        if (version >= 11) {
-            candidate.dialogue_action_ms_ = in.number();
-            candidate.sprite_wave_frames_ = in.count(65535); candidate.sprite_wave_axis_ = int(in.count(1));
-            if (candidate.dialogue_action_ms_ < 0 || !candidate.sprite_wave_frames_)
-                throw std::runtime_error("invalid saved animation clock");
-            auto coordinate = [&]() {
-                const int value = in.integer();
-                if (std::abs(double(value)) > 10000000) throw std::runtime_error("invalid saved motion coordinate");
-                return value;
-            };
-            for (auto& s : candidate.sprites_) {
-                s.fade.start_alpha = int(in.count(255)); s.fade.end_alpha = int(in.count(255));
-                s.fade.rate_per_frame = in.number(); s.fade.elapsed_frames = in.number(); s.fade.duration_frames = in.number();
-                if (s.fade.elapsed_frames < 0 || s.fade.duration_frames < 0 || s.fade.duration_frames > 65535 * 12 ||
-                    s.fade.elapsed_frames > s.fade.duration_frames || std::abs(s.fade.rate_per_frame) > 510)
-                    throw std::runtime_error("invalid saved sprite fade");
-                s.motion_remainder = in.number(); s.relative_origin_valid = in.flag();
-                s.relative_x = coordinate(); s.relative_y = coordinate();
-                if (s.motion_remainder < 0 || s.motion_remainder >= 1000)
-                    throw std::runtime_error("invalid saved motion remainder");
-                const auto moves = in.count(100);
-                for (uint32_t i = 0; i < moves; ++i) {
-                    BstSprite::Move m;
-                    m.from_x = coordinate(); m.from_y = coordinate(); m.to_x = coordinate(); m.to_y = coordinate();
-                    m.frames = in.count(65535 * 6); m.ticks = in.count(m.frames);
-                    if (!m.frames) throw std::runtime_error("invalid saved motion duration");
-                    s.moves.push_back(m);
-                }
-                for (auto& waves : s.waves) {
-                    const auto count = in.count(100);
-                    for (uint32_t i = 0; i < count; ++i) {
-                        BstSprite::Wave w;
-                        w.amplitude = coordinate(); w.start = coordinate(); w.end = coordinate();
-                        w.frames = in.count(65535); w.ticks = in.count(w.frames); w.origin = in.number();
-                        if (!w.frames || std::abs(w.origin) > 10000000)
-                            throw std::runtime_error("invalid saved wave");
-                        waves.push_back(w);
-                    }
-                }
-            }
-            std::vector<uint32_t> command_positions;
-            dc4::MesStream boundaries(candidate.mes_);
-            dc4::MesCommand boundary;
-            while (boundaries.next(&boundary)) command_positions.push_back(boundary.pos);
-            dc4::MesStream stream(candidate.mes_);
-            for (auto& batch : candidate.dialogue_batches_) {
-                const auto count = in.count(10);
-                for (uint32_t i = 0; i < count; ++i) {
-                    const auto pos = in.u32();
-                    dc4::MesCommand command;
-                    if (!std::binary_search(command_positions.begin(), command_positions.end(), pos))
-                        throw std::runtime_error("invalid saved dialogue command boundary");
-                    stream.seek(pos);
-                    if (!stream.next(&command) || command.op == 0xB0 || command.kind == dc4::CmdKind::Text)
-                        throw std::runtime_error("invalid saved dialogue command");
-                    batch.push_back(dc4::mes_engine_command(command));
-                }
-            }
-            const auto count = in.count(4096);
-            double last_due = candidate.dialogue_action_ms_;
-            for (uint32_t i = 0; i < count; ++i) {
-                DialogueAction a;
-                a.kind = int(in.count(2)); a.index = int(in.count(a.kind == 2 ? 9 : 3)); a.due_ms = in.number();
-                if (a.due_ms < last_due || a.due_ms > 10000000)
-                    throw std::runtime_error("invalid saved dialogue action");
-                last_due = a.due_ms;
-                candidate.dialogue_actions_.push_back(a);
-            }
-        }
-        if (version == 12) {
-            if (candidate.mes_.version != 0x5F69) throw std::runtime_error("invalid DC2TY snapshot profile");
-            for (int slot = 6; slot <= 10; ++slot) {
-                const auto name = in.str(127);
-                if (name.empty()) continue;
-                if (!resource_name(name)) throw std::runtime_error("invalid saved DC2TY sheet");
-                candidate.load_sheet(slot, name);
-                if (!candidate.sheets_.count(slot)) throw std::runtime_error("saved DC2TY sheet is unavailable: " + name);
-            }
-            const auto count = in.count(128);
-            for (uint32_t i = 0; i < count; ++i) {
-                UiChip chip;
-                chip.dst_x = in.integer(); chip.dst_y = in.integer();
-                chip.src_x = in.integer(); chip.src_y = in.integer();
-                chip.w = int(in.count(16384)); chip.h = int(in.count(16384));
-                chip.sheet = int(in.count(255)); chip.valid = in.flag();
-                if (!valid_saved_chip(chip)) throw std::runtime_error("invalid saved DC2TY scene chip");
-                candidate.scene_chips_.push_back(chip);
-            }
-        }
-        if (version >= 13) {
-            if ((candidate.mes_.version & 0xFFFF) != 0x9F9A) throw std::runtime_error("invalid Dal Segno snapshot profile");
-            const auto count = in.count(64);
-            if (count != candidate.layers_.size()) throw std::runtime_error("invalid Dal Segno layer placement count");
-            std::vector<int> seen;
-            for (uint32_t i = 0; i < count; ++i) {
-                const int slot = in.integer();
-                if (!candidate.layers_.count(slot) || std::find(seen.begin(), seen.end(), slot) != seen.end())
-                    throw std::runtime_error("invalid Dal Segno layer placement");
-                seen.push_back(slot);
-                auto& image = candidate.layers_[slot];
-                image.native_placement = in.flag();
-                image.native_x = float(in.number()); image.native_y = float(in.number());
-                image.native_scale = float(in.number()); image.native_alpha = int(in.count(255));
-                if (std::abs(image.native_x) > 65535 || std::abs(image.native_y) > 65535 || image.native_scale <= 0 || image.native_scale > 655.35f)
-                    throw std::runtime_error("invalid Dal Segno layer coordinates");
-            }
-        }
-        if (version >= 14) {
-            const auto count = in.count(version >= 15 ? 4 : 1);
-            for (uint32_t i = 0; i < count; ++i) {
-                const int slot = version >= 15 ? in.integer() : 1;
-                if ((slot != 1 && (slot < 16 || slot > 18)) || !candidate.layers_.count(slot) ||
-                    candidate.ds_background_motion_.count(slot))
-                    throw std::runtime_error("invalid Dal Segno background animation layer");
-                CameraMotion motion;
-                motion.from_x = float(in.number()); motion.from_y = float(in.number());
-                motion.to_x = float(in.number()); motion.to_y = float(in.number());
-                motion.elapsed_ms = in.number(); motion.duration_ms = in.number();
-                if (std::abs(motion.from_x) > 65535 || std::abs(motion.from_y) > 65535 ||
-                    std::abs(motion.to_x) > 65535 || std::abs(motion.to_y) > 65535 ||
-                    motion.duration_ms <= 0 || motion.duration_ms > 65539.0 * 250 ||
-                    motion.elapsed_ms < 0 || motion.elapsed_ms >= motion.duration_ms)
-                    throw std::runtime_error("invalid Dal Segno background animation");
-                candidate.ds_background_motion_.emplace(slot, motion);
-            }
-            const auto cameras = in.count(5);
-            for (uint32_t i = 0; i < cameras; ++i) {
-                const int index = in.integer();
-                if (index < -1 || index > 3 || candidate.ds_camera_layers_.count(index) ||
-                    (index == -1 && !candidate.layers_.count(1)))
-                    throw std::runtime_error("invalid Dal Segno camera layer");
-                DsCameraLayer layer;
-                layer.base_x = float(in.number()); layer.base_y = float(in.number()); layer.base_scale = float(in.number());
-                auto& motion = layer.motion;
-                motion.from_x = float(in.number()); motion.from_y = float(in.number()); motion.from_scale = float(in.number());
-                motion.to_x = float(in.number()); motion.to_y = float(in.number()); motion.to_scale = float(in.number());
-                motion.elapsed_ms = in.number(); motion.duration_ms = in.number();
-                for (float coordinate : {layer.base_x, layer.base_y, motion.from_x, motion.from_y, motion.to_x, motion.to_y})
-                    if (std::abs(coordinate) > 65535) throw std::runtime_error("invalid Dal Segno camera coordinate");
-                for (float scale : {layer.base_scale, motion.from_scale, motion.to_scale})
-                    if (scale <= 0 || scale > 655.35f) throw std::runtime_error("invalid Dal Segno camera scale");
-                if (motion.duration_ms < 0 || motion.duration_ms > 65535.0 * 200 || motion.elapsed_ms < 0 ||
-                    (motion.duration_ms ? motion.elapsed_ms >= motion.duration_ms : motion.elapsed_ms != 0))
-                    throw std::runtime_error("invalid Dal Segno camera animation");
-                candidate.ds_camera_layers_.emplace(index, layer);
-            }
-        }
+        if (has_effects) StateRestore::read_effects(in, version, *this, candidate);
+
+        StateRestore::read_dialogue_animations(in, version, candidate);
+        StateRestore::read_dc2ty_state(in, version, candidate);
+        StateRestore::read_dalsegno_placements(in, version, candidate);
+        StateRestore::read_dalsegno_motions(in, version, candidate);
         if (in.at != payload.size()) throw std::runtime_error("unexpected trailing save data");
+
+        std::string error;
         if (!scene_audio_.restore_snapshot(audio, false, &error)) throw std::runtime_error(error);
-        if ((candidate.mes_.version & 0xFFFF) == 0x9F9A) {
-            if ((mes_.version & 0xFFFF) == 0x9F9A) {
-                for (int index : kDalSegnoSettings) vm.variables[{99, index}] = variable(99, index);
-                for (uint16_t bank : {94, 95}) for (uint16_t index = 0; index <= 50; ++index)
-                    vm.variables[{bank, index}] = variable(bank, index);
-                vm.variables[{100, 49}] = variable(100, 49);
-            }
-            for (uint16_t bank : {97, 98}) for (uint16_t index = 0; index < dalsegno_profile_bank_size(bank); ++index) {
-                const int unlocked = variable(bank, index);
-                if (unlocked) vm.variables[{bank, index}] = unlocked;
-            }
-        }
-        comu_visible_ = restored_comu_visible;
-        comu_group_ = false;
-        comu_items_ = std::move(restored_comu);
-        mes_ = std::move(candidate.mes_);
-        vm_.reset(); vm_.bind(mes_); vm_.restore_snapshot(vm);
-        sync_dalsegno_audio();
-        layers_.swap(candidate.layers_); sprites_.swap(candidate.sprites_);
-        scene_dirty_ = true;
-        script_name_ = script; current_line_ = line; speaker_ = speaker; transition_type_ = transition;
-        camera_scale_ = float(camera_scale); camera_x_ = float(camera_x); camera_y_ = float(camera_y);
-        camera_duration_ = camera_duration; camera_motion_ = std::move(camera_motion);
-        ds_background_motion_ = std::move(candidate.ds_background_motion_);
-        ds_camera_layers_ = std::move(candidate.ds_camera_layers_);
-        scene_end_ = ended; message_visible_ = message_visible; preserve_scene_ = preserve_scene;
-        reset_restore_transients();
-        dialogue_actions_ = std::move(candidate.dialogue_actions_);
-        dialogue_batches_ = std::move(candidate.dialogue_batches_);
-        dialogue_action_ms_ = candidate.dialogue_action_ms_;
-        sprite_wave_frames_ = candidate.sprite_wave_frames_; sprite_wave_axis_ = candidate.sprite_wave_axis_;
-        if (!animation_enabled_ || !effects_enabled_) finish_animations();
-        mask_ = std::move(candidate.mask_); screen_effect_atlas_ = std::move(candidate.screen_effect_atlas_);
-        ds_petals_ = std::move(candidate.ds_petals_);
-        sakura_ = std::move(candidate.sakura_); sakura_sheet_ = std::move(candidate.sakura_sheet_);
-        fairy_lights_ = std::move(candidate.fairy_lights_); fairy_light_sheet_ = std::move(candidate.fairy_light_sheet_);
-        effect_random_state_ = candidate.effect_random_state_;
-        if (candidate.sheets_.count(28)) sheets_[28] = std::move(candidate.sheets_[28]);
-        if (version == 12) {
-            for (int slot = 6; slot <= 10; ++slot) {
-                sheets_.erase(slot);
-                if (candidate.sheets_.count(slot)) sheets_[slot] = std::move(candidate.sheets_[slot]);
-            }
-            scene_chips_ = std::move(candidate.scene_chips_);
-        }
-        dc2dm_ending_reference_valid_ = has_ending_reference;
-        dc2dm_ending_reference_elapsed_ms_ = ending_reference_elapsed;
-        if ((mes_.version & 0xFFFF) == 0x9F9A) {
-            award_dalsegno_scene(dc4::save_lower(std::filesystem::path(script_name_).stem().string()));
-            const auto background = layers_.find(1);
-            if (background != layers_.end()) award_dalsegno_cg(background->second.name);
-        }
+        StateRestore::merge_dalsegno_profile_vars(*this, candidate, h.vm);
+        StateRestore::commit(*this, candidate, h, restored_comu_visible, restored_comu,
+                             camera_duration, camera_motion, has_ending_reference, ending_reference_elapsed);
         if (restore_error) restore_error->clear();
         return true;
     } catch (const std::exception& error) {

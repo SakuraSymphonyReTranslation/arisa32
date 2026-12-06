@@ -37,7 +37,8 @@ public final class GameProfileRegistry {
 
     public static GameProfile getProfileById(String id) {
         if (id == null) return GENERIC_PROFILE;
-        return PROFILES_BY_ID.getOrDefault(id.toLowerCase(Locale.ROOT), GENERIC_PROFILE);
+        GameProfile profile = PROFILES_BY_ID.get(id.toLowerCase(Locale.ROOT));
+        return profile != null ? profile : GENERIC_PROFILE;
     }
 
     public static GameProfile resolveProfile(File dataRoot, String titleOrPath) {

@@ -14,8 +14,8 @@ public final class GameSaveDirectory {
 
     /** Copies saves from older APKs without replacing files in the selected folder. */
     public static void migrateDc2pcSnapshots(File advData, File target) throws IOException {
-        File source = Dc2PlusCommunicationProfile.child(
-                Dc2PlusCommunicationProfile.child(advData, "arisa32-saves"), "dc2pc");
+        File source = GameDataFiles.child(
+                GameDataFiles.child(advData, "arisa32-saves"), "dc2pc");
         if (source == null || !source.isDirectory() || source.equals(target)) return;
         File[] files = source.listFiles();
         if (files == null) return;
@@ -24,7 +24,7 @@ public final class GameSaveDirectory {
             String name = file.getName().toLowerCase(Locale.ROOT);
             if (!file.isFile() || !(name.matches("(?:slot[0-9]+|quicksave|autosave)\\.dc4sav(?:\\.(?:png|txt|icon))?")
                     || name.equals("system-profile.dat") || name.equals("read-lines.txt"))) continue;
-            File dest = Dc2PlusCommunicationProfile.child(target, file.getName());
+            File dest = GameDataFiles.child(target, file.getName());
             if (dest.exists()) continue;
             File temporary = File.createTempFile(".dc2pc-migrate-", ".tmp", target);
             try {

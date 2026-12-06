@@ -11,17 +11,16 @@ import java.util.Map;
 
 public final class Dc2ToYouProfile implements GameProfile {
     public static final String ID = "dc2ty";
-    private final GenericCircusProfile common = new GenericCircusProfile();
 
     @Override public String getId() { return ID; }
     @Override public String getDisplayName() { return "D.C. II To You ~Da Capo II To You~"; }
 
     @Override public boolean matches(File dataRoot, String titleOrPath) {
         if (dataRoot != null) {
-            File mes = Dc2PlusCommunicationProfile.child(dataRoot, "MES");
+            File mes = GameDataFiles.child(dataRoot, "MES");
             if (!mes.isDirectory())
-                mes = Dc2PlusCommunicationProfile.child(Dc2PlusCommunicationProfile.child(dataRoot, "AdvData"), "MES");
-            File main = Dc2PlusCommunicationProfile.child(mes, "main.mes");
+                mes = GameDataFiles.child(GameDataFiles.child(dataRoot, "AdvData"), "MES");
+            File main = GameDataFiles.child(mes, "main.mes");
             if (main != null && main.isFile()) {
                 try (RandomAccessFile in = new RandomAccessFile(main, "r")) {
                     long count = Integer.toUnsignedLong(Integer.reverseBytes(in.readInt()));
@@ -54,19 +53,9 @@ public final class Dc2ToYouProfile implements GameProfile {
         return NativeSaveFiles.resolveAll(savesDir, "dc2ty", 2, count);
     }
     @Override public boolean isNativeSaveFile(String filename) { return NativeSaveFiles.accepts(filename, "dc2ty"); }
-    @Override public String resolveScenarioTitle(String script, String language,
-            Map<String, String> titles, Map<String, String> translations) {
-        return common.resolveScenarioTitle(script, language, titles, translations);
-    }
     @Override public List<String> getStandardScanPaths() {
         return Arrays.asList("DC2TY/AdvData", "DC2TY/Advdata", "Games/DC2TY/AdvData",
                 "Da Capo II To You/AdvData");
-    }
-    @Override public List<File> getMovieSearchDirs(File root, String language) {
-        return common.getMovieSearchDirs(root, language);
-    }
-    @Override public File resolveMovieFile(File root, String language, String asset) {
-        return common.resolveMovieFile(root, language, asset);
     }
     @Override public RectF getActiveFrameRect() {
         return new RectF(160, 0, 1120, 720);

@@ -318,6 +318,65 @@ void capture(Menu& menu, const std::string& name) {
             out.write(reinterpret_cast<const char*>(frame.data()+at),3);
     }
 }
+void dc2dm_music_catalogue_regression(const std::filesystem::path& root) {
+    const auto dir = root / "dc2dm-music-unlock";
+    MenuScript main(true);
+    main.string(0x34, "start_main"); main.bytes.push_back(0);
+    write_bytes(dir / "MES/main.mes", main.bytes);
+    MenuScript option(true);
+    option.string(0x34, "menu1"); option.bytes.push_back(0);
+    write_bytes(dir / "MES/option.mes", option.bytes);
+    MenuScript music(true);
+    music.string(0x34, "nostopMUSIC");
+    music.bytes.push_back(0x1B); music.bytes.push_back(213); music.bytes.push_back(0);
+    music.bytes.push_back(0);
+    write_bytes(dir / "MES/music.mes", music.bytes);
+
+    // Build a minimal v7 NAMES.DAT (228-byte header, 48-byte BGM stride) with slots 0..117.
+    std::vector<uint8_t> names(228, 0);
+    names[0] = 7;
+    auto write_count = [&](uint32_t count) {
+        for (int i = 0; i < 4; ++i) names.push_back(uint8_t(count >> (i * 8)));
+    };
+    auto write_bgm = [&](const std::string& text) {
+        std::vector<uint8_t> slot(48, 0);
+        std::copy_n(text.begin(), std::min<size_t>(text.size(), 31), slot.begin());
+        names.insert(names.end(), slot.begin(), slot.end());
+    };
+    write_count(118); // bgm
+    for (int i = 0; i < 118; ++i) {
+        char buf[32];
+        std::snprintf(buf, sizeof(buf), "music\\%03d", i);
+        write_bgm(buf);
+    }
+    write_count(0); // se
+    write_count(0); // cg
+    write_count(0); // scenes
+    write_bytes(dir / "GRP/NAMES.DAT", names);
+
+    for (int id : {1, 112, 113, 114, 117}) {
+        char buf[32];
+        std::snprintf(buf, sizeof(buf), "music/%03d.pcm", id);
+        write_bytes(dir / buf, {0, 0, 0, 0});
+    }
+
+    Menu menu;
+    std::string error;
+    CHECK(menu.load(dir.string(), &error));
+    CHECK(error.empty() && menu.is_dc2dm());
+    // Fresh profile with bank 96 empty: all 5 present tracks (including OP vocals 112..114)
+    // must be unlocked and playable immediately, matching DC2DM.EXE service 213.
+    menu.open(Page::Music);
+    CHECK(menu.page() == Page::Music);
+    const std::string expected[] = {"music\\001", "music\\112", "music\\113", "music\\114", "music\\117"};
+    for (int row = 0; row < 5; ++row) {
+        const std::string tag = "#music:" + std::to_string(row);
+        CHECK(has(menu, tag));
+        const auto action = click(menu, tag);
+        CHECK(action.type == Type::PlayMusic && action.asset == expected[row]);
+    }
+    CHECK(!has(menu, "#music:5"));
+}
 }
 
 int main(int argc, char** argv) {
@@ -325,6 +384,7 @@ int main(int argc, char** argv) {
         ("dc2dm-menu-fixtures-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     dc4::configure_resources("","","windows-31j");
     preview_regressions(fixtures,argc>1 ? argv[1] : std::getenv("DC2DM_MENU_FONT"));
+    dc2dm_music_catalogue_regression(fixtures);
     std::filesystem::remove_all(fixtures);
     const char* data = std::getenv("DC2DM_DATA");
     if (!data || !*data) { std::cout << "DC2DM_DATA unset; real-data checks skipped\n"; return failures ? 1 : 0; }
@@ -506,19 +566,17 @@ int main(int argc, char** argv) {
     menu.back(); CHECK(menu.page() == Page::Extras);
     menu.set_variable(99,7,0); menu.set_variable(99,14,0);
     click(menu,"musmode"); CHECK(menu.page() == Page::Music); CHECK(menu.error().empty());
-    CHECK(!has(menu,"#music:0"));
-    menu.mark_music_seen("music/001"); menu.mark_music_seen("music/002");
-    menu.open(Page::Music); CHECK(has(menu,"#music:0")); CHECK(has(menu,"#music:1"));
+    CHECK(has(menu,"#music:0")); CHECK(has(menu,"#music:1"));
     CHECK(click(menu,"#music:0").asset == "music\\001");
     CHECK(click(menu,"next").asset == "music\\002");
     CHECK(click(menu,"back").asset == "music\\001");
     CHECK(click(menu,"stop").type == Type::StopMusic);
     click(menu,"#dm:loop2"); CHECK(menu.variable(100,26) == 2);
     capture(menu,"music");
-    menu.mark_music_seen("music/112"); menu.mark_music_seen("music/117");
-    menu.mark_music_seen("music/118");
     menu.scroll(1000); CHECK(!has(menu,"#music:0"));
     CHECK(click(menu,"#music:67").asset == "music\\112");
+    CHECK(click(menu,"#music:68").asset == "music\\113");
+    CHECK(click(menu,"#music:69").asset == "music\\114");
     CHECK(click(menu,"#music:72").asset == "music\\117");
     CHECK(!has(menu,"#music:73"));
     menu.scroll(-1000); CHECK(has(menu,"#music:0"));

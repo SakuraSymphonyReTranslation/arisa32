@@ -111,6 +111,12 @@ public:
     std::string error() const;
 private:
     SystemMenuAction activate_confirmed(const std::string& tag);
+    bool activate_dc2ty(const std::string& tag, SystemMenuAction& out);
+    bool activate_dc2dm(const std::string& tag, SystemMenuAction& out);
+    SystemMenuAction activate_dc2pc(const std::string& tag);
+    SystemMenuAction activate_modern(const std::string& tag);
+    void open_dc2pc_gallery_thumb(const std::string& tag);
+    void open_modern_gallery_thumb(const std::string& tag);
     struct Impl;
     std::unique_ptr<Impl> p_;
 };

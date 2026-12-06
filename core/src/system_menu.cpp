@@ -1655,8 +1655,11 @@ struct SystemMenu::Impl {
     }
     bool music_unlocked(int row) const {
         const int id = music_bgm_id(row);
-        return row >= 0 && (dc2dm || list_titles.count(row)) && id >= 0 && size_t(id) < bgm_names.size() &&
-               seen_music.count(key(bgm_names[size_t(id)]));
+        if (row < 0 || id < 0 || size_t(id) >= bgm_names.size()) return false;
+        // DC2DM.EXE's native service 213 (0x414C37) lists and plays every entry
+        // in its 73-track table directly without gating rows on bank 96.
+        if (dc2dm) return true;
+        return list_titles.count(row) && seen_music.count(key(bgm_names[size_t(id)]));
     }
     std::u16string dc2dm_music_title(int row) const {
         const int id = music_bgm_id(row);
@@ -1857,7 +1860,7 @@ struct SystemMenu::Impl {
         selected = (selected % count + count) % count;
         for (int n = 0; n < count; ++n) {
             int id = (selected + direction * n + count) % count;
-            if (music_unlocked(id) && (!get(100, 21) || playlist.count(id))) {
+            if (music_unlocked(id) && (dc2dm || !get(100, 21) || playlist.count(id))) {
                 music_selected = id;
                 put(3, 11, 0);
                 put(99, 187, id);
@@ -2339,118 +2342,138 @@ Action SystemMenu::answer_confirmation(bool yes){
     p_->confirm.answer(yes);auto tag=std::move(p_->pending_tag);p_->pending_tag.clear();
     return yes?activate_confirmed(tag):Action{};
 }
-Action SystemMenu::activate_confirmed(const std::string& tag) {
-    if (tag.empty() || p_->story_duration) return {};
+bool SystemMenu::activate_dc2ty(const std::string& tag, Action& out) {
     const MenuTag menu_tag = resolve_menu_tag(tag);
-    if (p_->dc2ty) {
-        if (menu_tag==MenuTag::StartGame) {
-            p_->put(3,33,1); p_->put(3,34,3); p_->put(3,35,1000);
+    if (menu_tag == MenuTag::StartGame) {
+        p_->put(3, 33, 1); p_->put(3, 34, 3); p_->put(3, 35, 1000);
+        p_->begin_story_transition();
+        p_->story_focus = -1; p_->story_keyboard_focus = false;
+        p_->story_select = true; p_->story_selected = -1; p_->rebuild();
+        out = {Type::PlayVoice, -1, system_voice(7), {}};
+        return true;
+    }
+    if (p_->story_select && tag == "#ty:story:accept") {
+        out = p_->story_focus < 0 ? Action{}
+            : activate_confirmed(p_->story_focus == 4 ? "#ty:story:back" : "#ty:story:" + std::to_string(p_->story_focus));
+        return true;
+    }
+    if (p_->story_select && tag == "#ty:story:back") {
+        open(Page::Title);
+        out = {};
+        return true;
+    }
+    if (p_->story_select && tag.size() == 11 && tag.rfind("#ty:story:", 0) == 0) {
+        const int route = tag.back() - '0';
+        if (route < 0 || route > 3) { out = {}; return true; }
+        if (p_->story_selected != route) {
             p_->begin_story_transition();
-            p_->story_focus=-1; p_->story_keyboard_focus=false;
-            p_->story_select=true; p_->story_selected=-1; p_->rebuild();
-            return {Type::PlayVoice,-1,system_voice(7),{}};
-        }
-        if (p_->story_select && tag=="#ty:story:accept") {
-            if(p_->story_focus<0)return {};
-            return activate_confirmed(p_->story_focus==4?"#ty:story:back":"#ty:story:"+std::to_string(p_->story_focus));
-        }
-        if (p_->story_select && tag=="#ty:story:back") { open(Page::Title); return {}; }
-        if (p_->story_select && tag.size()==11 && tag.rfind("#ty:story:",0)==0) {
-            const int route=tag.back()-'0';
-            if (route<0 || route>3) return {};
-            if (p_->story_selected!=route) { p_->begin_story_transition(); p_->story_selected=route; p_->rebuild(); return {}; }
-            static const char* stories[]={"hyd_0611_a1_avn","set_0214_f1_214","ty_mhr01_d1_mhr","ty_myu01_d1_myu"};
-            p_->put(3,32,route);
-            p_->story_select=false;
-            return {Type::NewGame,-1,stories[route],{},24+route};
-        }
-        if (menu_tag == MenuTag::Load) return {Type::Load,-1,{},{},8};
-        if (tag == "cg") { open(Page::Gallery); return {}; }
-        if (tag == "scene") { open(Page::Scenes); return {}; }
-        if (tag == "bgm") { open(Page::Music); return {}; }
-    }
-
-    if (p_->dc2dm) {
-        if (p_->page == Page::Music && tag.rfind("#dm:loop",0) == 0 && tag.size() == 9) {
-            const int mode = tag.back()-'0';
-            if (mode >= 0 && mode <= 2) { p_->put(100,26,mode); p_->rebuild(); }
-            return {};
-        }
-        switch (menu_tag) {
-        case MenuTag::StartGame: return {Type::NewGame, -1, "SCESELECT", {}};
-        case MenuTag::Load: return {Type::Load};
-        case MenuTag::QuickLoad: return p_->latest ? Action{Type::LatestLoad} : Action{};
-        case MenuTag::Quit: return {Type::Quit};
-        case MenuTag::Config:
-        case MenuTag::Option: open(Page::Config); return {};
-        case MenuTag::Extras: open(Page::Extras); return {};
-        case MenuTag::MainMenu: open(Page::Title); return {};
-        case MenuTag::Return:
-        case MenuTag::ReturnCheck: return back();
-        case MenuTag::CgMode: open(Page::Gallery); return {};
-        case MenuTag::SceneMode: open(Page::Scenes); return {};
-        case MenuTag::MusicMode: open(Page::Music); return {};
-        default: break;
-        }
-    }
-
-    // Profile: DC2PC
-    if (p_->dc2pc) {
-        switch (menu_tag) {
-        case MenuTag::Load: return {Type::Load};
-        case MenuTag::Quit: return {Type::Quit};
-        case MenuTag::Config:
-        case MenuTag::Option: open(Page::Config); return {};
-        case MenuTag::MainMenu: open(Page::Title); return {};
-        case MenuTag::Return:
-            if (p_->page == Page::Config) return back();
-            break;
-        case MenuTag::Extras: open(Page::Extras); return {};
-        case MenuTag::Full:
-        case MenuTag::Win:
-            p_->put(99, 1, menu_tag == MenuTag::Full);
+            p_->story_selected = route;
             p_->rebuild();
-            return {Type::SettingsChanged};
-        default:
-            break;
+            out = {};
+            return true;
         }
+        static const char* stories[] = {"hyd_0611_a1_avn", "set_0214_f1_214", "ty_mhr01_d1_mhr", "ty_myu01_d1_myu"};
+        p_->put(3, 32, route);
+        p_->story_select = false;
+        out = {Type::NewGame, -1, stories[route], {}, 24 + route};
+        return true;
+    }
+    if (menu_tag == MenuTag::Load) { out = {Type::Load, -1, {}, {}, 8}; return true; }
+    if (tag == "cg") { open(Page::Gallery); out = {}; return true; }
+    if (tag == "scene") { open(Page::Scenes); out = {}; return true; }
+    if (tag == "bgm") { open(Page::Music); out = {}; return true; }
+    return false;
+}
 
-        if (p_->page == Page::Gallery && tag.size() > 2 && tag.rfind("cg", 0) == 0 &&
-            std::isdigit(static_cast<unsigned char>(tag[2]))) {
-            int first = -1;
-            try { first = std::stoi(tag.substr(2)); } catch (...) {}
-            auto* source = p_->script(p_->script_name);
-            if (first < 0 || !source) return {};
-            int end = int(p_->cg_names.size());
-            int last=first-1;
-            for (size_t i = 1; i < source->code.size(); ++i) {
-                const auto& c = source->code[i];
-                if (c.opcode()==Opcode::BACKGROUND && c.str.size()>1 && c.str.front()=='*') {
-                    try { last=std::max(last,std::stoi(c.str.substr(1))); } catch (...) {}
-                }
-                if (source->code[i - 1].opcode() != Opcode::CONTROL || c.opcode() != Opcode::JUMP ||
-                    c.str.size() < 3 || c.str.rfind("cg", 0) != 0 || !std::isdigit(static_cast<unsigned char>(c.str[2])))
-                    continue;
-                int next = std::stoi(c.str.substr(2));
-                if (next > first) end = std::min(end, next);
-            }
-            end=std::min(end,last+1);
-            p_->gallery_variants.clear();
-            for (int i = first; i < end; ++i)
-                if (p_->get(97, i) > 0) p_->gallery_variants.push_back(i);
-            if (p_->gallery_variants.empty()) return {};
-            p_->gallery_variant = 0;
-            p_->gallery_route(*source,p_->gallery_variants.front());
-            p_->show_gallery(p_->gallery_variant,true);
-            cancel_pointer();
-            return {};
+bool SystemMenu::activate_dc2dm(const std::string& tag, Action& out) {
+    if (p_->page == Page::Music && tag.rfind("#dm:loop", 0) == 0 && tag.size() == 9) {
+        const int mode = tag.back() - '0';
+        if (mode >= 0 && mode <= 2) { p_->put(100, 26, mode); p_->rebuild(); }
+        out = {};
+        return true;
+    }
+    switch (resolve_menu_tag(tag)) {
+    case MenuTag::StartGame: out = {Type::NewGame, -1, "SCESELECT", {}}; return true;
+    case MenuTag::Load: out = {Type::Load}; return true;
+    case MenuTag::QuickLoad: out = p_->latest ? Action{Type::LatestLoad} : Action{}; return true;
+    case MenuTag::Quit: out = {Type::Quit}; return true;
+    case MenuTag::Config:
+    case MenuTag::Option: open(Page::Config); out = {}; return true;
+    case MenuTag::Extras: open(Page::Extras); out = {}; return true;
+    case MenuTag::MainMenu: open(Page::Title); out = {}; return true;
+    case MenuTag::Return:
+    case MenuTag::ReturnCheck: out = back(); return true;
+    case MenuTag::CgMode: open(Page::Gallery); out = {}; return true;
+    case MenuTag::SceneMode: open(Page::Scenes); out = {}; return true;
+    case MenuTag::MusicMode: open(Page::Music); out = {}; return true;
+    default: return false;
+    }
+}
+
+void SystemMenu::open_dc2pc_gallery_thumb(const std::string& tag) {
+    int first = -1;
+    try { first = std::stoi(tag.substr(2)); } catch (...) {}
+    auto* source = p_->script(p_->script_name);
+    if (first < 0 || !source) return;
+    int end = int(p_->cg_names.size());
+    int last = first - 1;
+    for (size_t i = 1; i < source->code.size(); ++i) {
+        const auto& c = source->code[i];
+        if (c.opcode() == Opcode::BACKGROUND && c.str.size() > 1 && c.str.front() == '*') {
+            try { last = std::max(last, std::stoi(c.str.substr(1))); } catch (...) {}
         }
+        if (source->code[i - 1].opcode() != Opcode::CONTROL || c.opcode() != Opcode::JUMP ||
+            c.str.size() < 3 || c.str.rfind("cg", 0) != 0 || !std::isdigit(static_cast<unsigned char>(c.str[2])))
+            continue;
+        int next = std::stoi(c.str.substr(2));
+        if (next > first) end = std::min(end, next);
+    }
+    end = std::min(end, last + 1);
+    p_->gallery_variants.clear();
+    for (int i = first; i < end; ++i)
+        if (p_->get(97, i) > 0) p_->gallery_variants.push_back(i);
+    if (p_->gallery_variants.empty()) return;
+    p_->gallery_variant = 0;
+    p_->gallery_route(*source, p_->gallery_variants.front());
+    p_->show_gallery(p_->gallery_variant, true);
+    cancel_pointer();
+}
 
-        const auto before = p_->vars;
-        std::string button_voice;
-        if (p_->dc2ty) for (const auto& widget:p_->widgets)
-            if (widget.tag==tag) { button_voice=widget.voice; break; }
-        if (!p_->dc2ty && p_->page == Page::Music && tag.rfind("music", 0) == 0 && tag.size() > 5) {
+Action SystemMenu::activate_dc2pc(const std::string& tag) {
+    const MenuTag menu_tag = resolve_menu_tag(tag);
+    switch (menu_tag) {
+    case MenuTag::Load: return {Type::Load};
+    case MenuTag::Quit: return {Type::Quit};
+    case MenuTag::Config:
+    case MenuTag::Option: open(Page::Config); return {};
+    case MenuTag::MainMenu: open(Page::Title); return {};
+    case MenuTag::Return:
+        if (p_->page == Page::Config) return back();
+        break;
+    case MenuTag::Extras: open(Page::Extras); return {};
+    case MenuTag::Full:
+    case MenuTag::Win:
+        p_->put(99, 1, menu_tag == MenuTag::Full);
+        p_->rebuild();
+        return {Type::SettingsChanged};
+    default:
+        break;
+    }
+
+    if (p_->page == Page::Gallery && tag.size() > 2 && tag.rfind("cg", 0) == 0 &&
+        std::isdigit(static_cast<unsigned char>(tag[2]))) {
+        open_dc2pc_gallery_thumb(tag);
+        return {};
+    }
+
+    const auto before = p_->vars;
+    std::string button_voice;
+    if (p_->dc2ty) {
+        for (const auto& widget : p_->widgets)
+            if (widget.tag == tag) { button_voice = widget.voice; break; }
+    }
+    if (!p_->dc2ty && p_->page == Page::Music) {
+        if (tag.rfind("music", 0) == 0 && tag.size() > 5) {
             int id = -1;
             try { id = std::stoi(tag.substr(5)); } catch (...) {}
             if (id < 0) return {};
@@ -2459,11 +2482,9 @@ Action SystemMenu::activate_confirmed(const std::string& tag) {
             p_->put(3, 5, id);
             return p_->run("music", "play_list", true);
         }
-
-        if (!p_->dc2ty && p_->page == Page::Music && (menu_tag == MenuTag::Play || menu_tag == MenuTag::LegacyPlay || menu_tag == MenuTag::AllPlayMode))
+        if (menu_tag == MenuTag::Play || menu_tag == MenuTag::LegacyPlay || menu_tag == MenuTag::AllPlayMode)
             p_->put(3, 5, std::max(0, p_->music_selected));
-
-        if (!p_->dc2ty && p_->page == Page::Music && (menu_tag == MenuTag::AllPlayMode || menu_tag == MenuTag::Next)) {
+        if (menu_tag == MenuTag::AllPlayMode || menu_tag == MenuTag::Next) {
             if (menu_tag == MenuTag::Next)
                 p_->music_selected = (std::max(0, p_->music_selected) + 1) % std::max(1, int(p_->legacy_items.size()));
             p_->put(3, 5, std::max(0, p_->music_selected));
@@ -2471,25 +2492,65 @@ Action SystemMenu::activate_confirmed(const std::string& tag) {
             p_->put(3, 6, 3);
             return p_->run("music", "play_list", true);
         }
-
-        if (p_->page == Page::Scenes && tag.rfind("sce", 0) == 0) {
-            p_->replay_menu = p_->script_name;
-            p_->replay_page = p_->get(206, 80);
-            p_->replay_route = p_->get(3, 3);
-        }
-
-        auto out = p_->run(p_->script_name, tag, true);
-        if (out.type == Type::NewGame && !p_->dc2ty)
-            out.voice_event = tag == "dc" ? 20 : tag == "alfine" ? 21 : 7;
-        if (p_->page == Page::Config && before != p_->vars && out.type == Type::None)
-            out.type = Type::SettingsChanged;
-        if (!button_voice.empty() && (out.type==Type::None || out.type==Type::SettingsChanged))
-            out = {Type::PlayVoice,-1,button_voice,{}};
-        return out;
     }
 
-    // Profile: Modern (DC4, DC4PH, etc.)
-    // Handle Movie Mode exit: either the popup return button ("ret_main") or underlay return ("return", "rmain", "retchk")
+    if (p_->page == Page::Scenes && tag.rfind("sce", 0) == 0) {
+        p_->replay_menu = p_->script_name;
+        p_->replay_page = p_->get(206, 80);
+        p_->replay_route = p_->get(3, 3);
+    }
+
+    auto out = p_->run(p_->script_name, tag, true);
+    if (out.type == Type::NewGame && !p_->dc2ty)
+        out.voice_event = tag == "dc" ? 20 : tag == "alfine" ? 21 : 7;
+    if (p_->page == Page::Config && before != p_->vars && out.type == Type::None)
+        out.type = Type::SettingsChanged;
+    if (!button_voice.empty() && (out.type == Type::None || out.type == Type::SettingsChanged))
+        out = {Type::PlayVoice, -1, button_voice, {}};
+    return out;
+}
+
+void SystemMenu::open_modern_gallery_thumb(const std::string& tag) {
+    int first = -1;
+    try { first = std::stoi(tag.substr(2)); } catch (...) {}
+    auto* s = p_->script(p_->script_name);
+    if (first < 0 || !s) return;
+    int end = int(p_->cg_names.size());
+    // A thumbnail starts at cgN; its sum block lists every variant until
+    // the next thumbnail's cgN target in the same script.
+    for (const auto& c : s->code) {
+        if (c.opcode() == Opcode::JUMP && c.str.rfind("cg", 0) == 0 && c.str.size() > 2 &&
+            std::isdigit(static_cast<unsigned char>(c.str[2]))) {
+            int next = std::stoi(c.str.substr(2));
+            if (next > first) end = std::min(end, next);
+        }
+    }
+    // Restrict to the exact sum preceding this thumbnail, when present.
+    for (size_t i = 1; i < s->code.size(); ++i) {
+        if (s->code[i].opcode() != Opcode::JUMP || s->code[i].str != tag
+                || s->code[i - 1].opcode() != Opcode::CONTROL) continue;
+        std::vector<int> indexes;
+        size_t begin = i > 60 ? i - 60 : 0;
+        for (size_t j = i; j > begin; --j) {
+            const auto& c = s->code[j - 1];
+            if (c.opcode() == Opcode::SUM && c.words[0] == 3) break;
+            if (c.opcode() == Opcode::SUM && c.words[0] == 97) indexes.push_back(c.words[1]);
+        }
+        if (!indexes.empty()) end = *std::max_element(indexes.begin(), indexes.end()) + 1;
+        break;
+    }
+    p_->gallery_variants.clear();
+    for (int i = first; i < end && size_t(i) < p_->cg_names.size(); ++i)
+        if (p_->get(97, i) > 0) p_->gallery_variants.push_back(i);
+    if (p_->gallery_variants.empty()) return;
+    p_->gallery_variant = 0;
+    p_->gallery_route(*s, p_->gallery_variants.front());
+    p_->show_gallery(p_->gallery_variant, true);
+    cancel_pointer();
+}
+
+Action SystemMenu::activate_modern(const std::string& tag) {
+    const MenuTag menu_tag = resolve_menu_tag(tag);
     if (menu_tag == MenuTag::ReturnMain ||
         (p_->movie_menu && (menu_tag == MenuTag::Return || menu_tag == MenuTag::MainMenu || menu_tag == MenuTag::ReturnCheck))) {
         p_->put(3, 24, 0);
@@ -2501,56 +2562,20 @@ Action SystemMenu::activate_confirmed(const std::string& tag) {
     switch (menu_tag) {
     case MenuTag::Return:
     case MenuTag::MainMenu:
-    case MenuTag::ReturnCheck:
-        return back();
-
-    case MenuTag::Prologue:
-        return {Type::NewGame, -1, "DC4_SEN20181213B", {}};
-
-    case MenuTag::StartGame:
-        return {Type::NewGame, -1, "DC4_KYO20190204A1", {}};
-
-    case MenuTag::DcRoute:
-        if (p_->get(100, 100)) return {Type::NewGame, -1, "DC4_DC99990101A", {}};
-        return {};
-
-    case MenuTag::Load:
-        return {Type::Load};
-
-    case MenuTag::QuickLoad:
-        return p_->latest ? Action{Type::LatestLoad} : Action{};
-
-    case MenuTag::Save:
-        return p_->in_game ? Action{Type::Save} : Action{};
-
-    case MenuTag::Quit:
-        return {Type::Quit};
-
-    case MenuTag::Extras:
-        open(Page::Extras);
-        return {};
-
-    case MenuTag::Config:
-        open(Page::Config);
-        return {};
-
-    case MenuTag::MenuTitleTag:
-        p_->in_game = false;
-        open(Page::Title);
-        return {Type::Title};
-
-    case MenuTag::CgMode:
-        open(Page::Gallery);
-        return {};
-
-    case MenuTag::SceneMode:
-        open(Page::Scenes);
-        return {};
-
-    case MenuTag::MusicMode:
-        open(Page::Music);
-        return {};
-
+    case MenuTag::ReturnCheck: return back();
+    case MenuTag::Prologue: return {Type::NewGame, -1, "DC4_SEN20181213B", {}};
+    case MenuTag::StartGame: return {Type::NewGame, -1, "DC4_KYO20190204A1", {}};
+    case MenuTag::DcRoute: return p_->get(100, 100) ? Action{Type::NewGame, -1, "DC4_DC99990101A", {}} : Action{};
+    case MenuTag::Load: return {Type::Load};
+    case MenuTag::QuickLoad: return p_->latest ? Action{Type::LatestLoad} : Action{};
+    case MenuTag::Save: return p_->in_game ? Action{Type::Save} : Action{};
+    case MenuTag::Quit: return {Type::Quit};
+    case MenuTag::Extras: open(Page::Extras); return {};
+    case MenuTag::Config: open(Page::Config); return {};
+    case MenuTag::MenuTitleTag: p_->in_game = false; open(Page::Title); return {Type::Title};
+    case MenuTag::CgMode: open(Page::Gallery); return {};
+    case MenuTag::SceneMode: open(Page::Scenes); return {};
+    case MenuTag::MusicMode: open(Page::Music); return {};
     case MenuTag::SelectMovie:
         if (p_->page == Page::Music) {
             p_->music_underlay = p_->chips;
@@ -2561,59 +2586,29 @@ Action SystemMenu::activate_confirmed(const std::string& tag) {
             return {};
         }
         break;
-
-    case MenuTag::Movie01:
-        if (p_->page == Page::Music) return {Type::PlayMovie, 0, "DC4_OP1.MPG", {}};
-        break;
-
-    case MenuTag::Movie02:
-        if (p_->page == Page::Music) return {Type::PlayMovie, 1, "DC4_OP2.MPG", {}};
-        break;
-
-    case MenuTag::Movie03:
-        if (p_->page == Page::Music) return {Type::PlayMovie, 2, "DC4_OP3.MPG", {}};
-        break;
-
-    case MenuTag::Play:
-        if (p_->page == Page::Music) return p_->play_music(std::max(0, p_->music_selected));
-        break;
-
+    case MenuTag::Movie01: if (p_->page == Page::Music) return {Type::PlayMovie, 0, "DC4_OP1.MPG", {}}; break;
+    case MenuTag::Movie02: if (p_->page == Page::Music) return {Type::PlayMovie, 1, "DC4_OP2.MPG", {}}; break;
+    case MenuTag::Movie03: if (p_->page == Page::Music) return {Type::PlayMovie, 2, "DC4_OP3.MPG", {}}; break;
+    case MenuTag::Play: if (p_->page == Page::Music) return p_->play_music(std::max(0, p_->music_selected)); break;
     case MenuTag::Next:
         if (p_->page == Page::Music)
             return p_->play_music(p_->get(100, 26) == 2 ? int(p_->random() % std::max(1, p_->music_count()))
                                                          : p_->music_selected + 1);
         break;
-
-    case MenuTag::Back:
-        if (p_->page == Page::Music) return p_->play_music(p_->music_selected - 1, -1);
-        break;
-
+    case MenuTag::Back: if (p_->page == Page::Music) return p_->play_music(p_->music_selected - 1, -1); break;
     case MenuTag::Stop:
-        if (p_->page == Page::Music) {
-            p_->put(3, 11, 1);
-            p_->rebuild();
-            return {Type::StopMusic};
-        }
+        if (p_->page == Page::Music) { p_->put(3, 11, 1); p_->rebuild(); return {Type::StopMusic}; }
         break;
-
     case MenuTag::AllOn:
         if (p_->page == Page::Music) {
             for (const auto& title : p_->list_titles) p_->playlist.insert(title.first);
-            p_->put(100, 21, 1);
-            p_->rebuild();
+            p_->put(100, 21, 1); p_->rebuild();
             return {};
         }
         break;
-
     case MenuTag::AllOff:
-        if (p_->page == Page::Music) {
-            p_->playlist.clear();
-            p_->put(100, 21, 0);
-            p_->rebuild();
-            return {};
-        }
+        if (p_->page == Page::Music) { p_->playlist.clear(); p_->put(100, 21, 0); p_->rebuild(); return {}; }
         break;
-
     case MenuTag::DefaultParts:
     case MenuTag::Init:
         if (p_->page == Page::Config) {
@@ -2624,7 +2619,6 @@ Action SystemMenu::activate_confirmed(const std::string& tag) {
             return {Type::SettingsChanged};
         }
         break;
-
     case MenuTag::WinSet:
         if (p_->page == Page::Config) {
             p_->put(99, 1, !p_->get(99, 1));
@@ -2632,7 +2626,6 @@ Action SystemMenu::activate_confirmed(const std::string& tag) {
             return {Type::SettingsChanged};
         }
         break;
-
     default:
         break;
     }
@@ -2657,48 +2650,11 @@ Action SystemMenu::activate_confirmed(const std::string& tag) {
 
     if (p_->page == Page::Gallery && tag.rfind("cg", 0) == 0 && tag.size() > 2 &&
         std::isdigit(static_cast<unsigned char>(tag[2]))) {
-        int first = -1;
-        try { first = std::stoi(tag.substr(2)); } catch (...) {}
-        auto* s = p_->script(p_->script_name);
-        if (first < 0 || !s) return {};
-        int end = int(p_->cg_names.size());
-        // A thumbnail starts at cgN; its sum block lists every variant until
-        // the next thumbnail's cgN target in the same script.
-        for (const auto& c : s->code) {
-            if (c.opcode() == Opcode::JUMP && c.str.rfind("cg", 0) == 0 && c.str.size() > 2 &&
-                std::isdigit(static_cast<unsigned char>(c.str[2]))) {
-                int next = std::stoi(c.str.substr(2));
-                if (next > first) end = std::min(end, next);
-            }
-        }
-        // Restrict to the exact sum preceding this thumbnail, when present.
-        for (size_t i = 0; i < s->code.size(); ++i) {
-            if (s->code[i].opcode() == Opcode::JUMP && s->code[i].str == tag && i &&
-                s->code[i - 1].opcode() == Opcode::CONTROL) {
-                std::vector<int> indexes;
-                size_t begin = i > 60 ? i - 60 : 0;
-                for (size_t j = i; j > begin; --j) {
-                    const auto& c = s->code[j - 1];
-                    if (c.opcode() == Opcode::SUM && c.words[0] == 3) break;
-                    if (c.opcode() == Opcode::SUM && c.words[0] == 97) indexes.push_back(c.words[1]);
-                }
-                if (!indexes.empty()) end = *std::max_element(indexes.begin(), indexes.end()) + 1;
-                break;
-            }
-        }
-        p_->gallery_variants.clear();
-        for (int i = first; i < end && size_t(i) < p_->cg_names.size(); ++i)
-            if (p_->get(97, i) > 0) p_->gallery_variants.push_back(i);
-        if (p_->gallery_variants.empty()) return {};
-        p_->gallery_variant = 0;
-        p_->gallery_route(*s,p_->gallery_variants.front());
-        p_->show_gallery(p_->gallery_variant,true);
-        cancel_pointer();
+        open_modern_gallery_thumb(tag);
         return {};
     }
 
     const auto before = p_->vars;
-    std::string target = tag;
     if (p_->page == Page::Scenes && tag.rfind("sce", 0) == 0 && tag.size() > 3 &&
         std::isdigit(static_cast<unsigned char>(tag[3]))) {
         int id = std::stoi(tag.substr(3));
@@ -2708,13 +2664,21 @@ Action SystemMenu::activate_confirmed(const std::string& tag) {
         p_->replay_route = p_->get(3, 5);
     }
     p_->put(9, 91, 1);
-    auto out = p_->run(p_->script_name, target, true);
+    auto out = p_->run(p_->script_name, tag, true);
     if (p_->page == Page::Music) p_->music_rows();
     if (out.type == Type::StartScene) return out;
-    if (p_->page == Page::Config && p_->vars != before) {
-        if (out.type == Type::None) out.type = Type::SettingsChanged;
-    }
+    if (p_->page == Page::Config && p_->vars != before && out.type == Type::None)
+        out.type = Type::SettingsChanged;
     return out;
+}
+
+Action SystemMenu::activate_confirmed(const std::string& tag) {
+    if (tag.empty() || p_->story_duration) return {};
+    Action out{};
+    if (p_->dc2ty && activate_dc2ty(tag, out)) return out;
+    if (p_->dc2dm && activate_dc2dm(tag, out)) return out;
+    if (p_->dc2pc) return activate_dc2pc(tag);
+    return activate_modern(tag);
 }
 
 void SystemMenu::update(uint32_t elapsed_ms) {

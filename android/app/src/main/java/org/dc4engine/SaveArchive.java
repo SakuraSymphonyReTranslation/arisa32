@@ -89,38 +89,13 @@ final class SaveArchive {
         if (!saves.isDirectory() && !saves.mkdirs()) throw new IOException("Cannot create save folder: " + saves.getAbsolutePath());
 
         int count = 0;
-        byte[] buffer = new byte[65536];
         try (ZipInputStream zip = new ZipInputStream(new BufferedInputStream(input))) {
             ZipEntry entry;
             while ((entry = zip.getNextEntry()) != null) {
-                if (entry.isDirectory()) { zip.closeEntry(); continue; }
-                String rawName = entry.getName();
-                String baseName = new File(rawName).getName();
-                if (baseName.equals("manifest.properties")) {
-                    zip.closeEntry();
-                    continue;
-                }
-                if (!isSaveFile(baseName)) {
-                    zip.closeEntry();
-                    continue;
-                }
-                File dest = new File(saves, baseName);
-                File tmp = new File(saves, baseName + ".tmp");
-                long total = 0;
-                try (FileOutputStream out = new FileOutputStream(tmp)) {
-                    int n;
-                    while ((n = zip.read(buffer)) > 0) {
-                        out.write(buffer, 0, n);
-                        total += n;
-                    }
-                    out.getFD().sync();
-                }
-                if (total > 0) {
-                    if (dest.exists()) dest.delete();
-                    tmp.renameTo(dest);
+                String name = new File(entry.getName()).getName();
+                if (!entry.isDirectory() && !name.equals("manifest.properties") && isSaveFile(name) &&
+                        replaceSave(zip, new File(saves, name), Long.MAX_VALUE)) {
                     count++;
-                } else {
-                    tmp.delete();
                 }
                 zip.closeEntry();
             }
@@ -130,189 +105,156 @@ final class SaveArchive {
     }
 
     static int importDirectory(File sourceDir, File saves) throws IOException {
-        if (!saves.isDirectory() && !saves.mkdirs()) throw new IOException("Cannot access save folder: " + saves.getAbsolutePath());
-        int count = 0;
-        File checkDir = sourceDir;
-        for (String sub : new String[]{"savedata", "Savedata", "SAVEDATA", "savegame", "Savegame", "SAVEGAME"}) {
-            File subCandidate = new File(sourceDir, sub);
-            if (subCandidate.isDirectory()) {
-                File[] sf = subCandidate.listFiles();
-                if (sf != null && sf.length > 0) {
-                    checkDir = subCandidate;
-                    break;
-                }
+        SaveImport imported = new SaveImport(saves);
+        File selected = sourceDir;
+        for (String sub : new String[]{"savedata", "Savedata", "SAVEDATA", "SaveData",
+                "savegame", "Savegame", "SAVEGAME", "SaveGame"}) {
+            File candidate = new File(sourceDir, sub);
+            File[] files = candidate.listFiles();
+            if (files == null || files.length == 0) continue;
+            selected = candidate;
+            break;
+        }
+        importFiles(selected, imported, true);
+        if (selected != sourceDir) importFiles(sourceDir, imported, false);
+        return imported.result("No save files found in " + sourceDir.getName());
+    }
+
+    private static void importFiles(File source, SaveImport imported, boolean replaceExisting) {
+        File[] files = source.listFiles();
+        if (files == null) return;
+        for (File file : files) {
+            if (!file.isFile() || file.length() == 0) continue;
+            String name = file.getName();
+            if (replaceExisting || !new File(imported.saves, name).exists()) {
+                imported.copyFile(name, () -> new FileInputStream(file));
             }
         }
-        File[] files = checkDir.listFiles();
-        if (files != null) {
-            for (File f : files) {
-                if (f.isFile() && isSaveFile(f.getName()) && f.length() > 0) {
-                    File dest = new File(saves, f.getName());
-                    copyFile(f, dest);
-                    count++;
-                }
-            }
-        }
-        if (checkDir != sourceDir) {
-            File[] rootFiles = sourceDir.listFiles();
-            if (rootFiles != null) {
-                for (File f : rootFiles) {
-                    if (f.isFile() && isSaveFile(f.getName()) && f.length() > 0) {
-                        File dest = new File(saves, f.getName());
-                        if (!dest.exists()) {
-                            copyFile(f, dest);
-                            count++;
-                        }
-                    }
-                }
-            }
-        }
-        if (count == 0) throw new IOException("No save files found in " + sourceDir.getName());
-        return count;
     }
 
     static int importTree(ContentResolver resolver, Uri treeUri, File directPath, File saves) throws IOException {
         if (directPath != null && directPath.isDirectory()) {
             try {
-                int directCount = importDirectory(directPath, saves);
-                if (directCount > 0) return directCount;
-            } catch (Exception ignored) {
-                // If direct filesystem reading yields no files, fall through to SAF below
-            }
-        }
-        if (!saves.isDirectory() && !saves.mkdirs()) throw new IOException("Cannot access save folder: " + saves.getAbsolutePath());
-
-        int count = 0;
-        String docId = DocumentsContract.getTreeDocumentId(treeUri);
-        Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId);
-        String[] projection = {
-            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-            DocumentsContract.Document.COLUMN_MIME_TYPE
-        };
-        List<String> subFolderIds = new ArrayList<>();
-        try (Cursor cursor = resolver.query(children, projection, null, null, null)) {
-            if (cursor != null) {
-                while (cursor.moveToNext()) {
-                    String childId = cursor.getString(0);
-                    String name = cursor.getString(1);
-                    String mime = cursor.getString(2);
-                    if (name == null || name.isEmpty()) continue;
-                    if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
-                        String lower = name.toLowerCase(Locale.ROOT);
-                        if (lower.equals("savedata") || lower.equals("savegame") || lower.equals("advdata") || lower.contains("dc4")) {
-                            subFolderIds.add(childId);
-                        }
-                    } else if (isSaveFile(name)) {
-                        Uri docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId);
-                        File dest = new File(saves, name);
-                        File tmp = new File(saves, name + ".tmp");
-                        try (InputStream in = resolver.openInputStream(docUri);
-                             OutputStream out = new FileOutputStream(tmp)) {
-                            if (in != null) {
-                                long total = copy(in, out, MAX_FILE);
-                                if (total > 0) {
-                                    if (dest.exists()) dest.delete();
-                                    tmp.renameTo(dest);
-                                    count++;
-                                } else {
-                                    tmp.delete();
-                                }
-                            }
-                        } catch (Exception ignored) {
-                            tmp.delete();
-                        }
-                    }
-                }
+                return importDirectory(directPath, saves);
+            } catch (IOException | SecurityException ignored) {
             }
         }
 
-        for (String subId : subFolderIds) {
-            Uri subChildren = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, subId);
-            try (Cursor cursor = resolver.query(subChildren, projection, null, null, null)) {
-                if (cursor != null) {
-                    while (cursor.moveToNext()) {
-                        String childId = cursor.getString(0);
-                        String name = cursor.getString(1);
-                        String mime = cursor.getString(2);
-                        if (name == null || name.isEmpty()) continue;
-                        if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
-                            String lower = name.toLowerCase(Locale.ROOT);
-                            if (lower.equals("savedata") || lower.equals("savegame")) {
-                                Uri grandChildren = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, childId);
-                                try (Cursor grandCursor = resolver.query(grandChildren, projection, null, null, null)) {
-                                    if (grandCursor != null) {
-                                        while (grandCursor.moveToNext()) {
-                                            String gId = grandCursor.getString(0);
-                                            String gName = grandCursor.getString(1);
-                                            String gMime = grandCursor.getString(2);
-                                            if (gName != null && !DocumentsContract.Document.MIME_TYPE_DIR.equals(gMime) && isSaveFile(gName)) {
-                                                Uri docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, gId);
-                                                File dest = new File(saves, gName);
-                                                File tmp = new File(saves, gName + ".tmp");
-                                                try (InputStream in = resolver.openInputStream(docUri);
-                                                     OutputStream out = new FileOutputStream(tmp)) {
-                                                    if (in != null) {
-                                                        long total = copy(in, out, MAX_FILE);
-                                                        if (total > 0) {
-                                                            if (dest.exists()) dest.delete();
-                                                            tmp.renameTo(dest);
-                                                            count++;
-                                                        } else {
-                                                            tmp.delete();
-                                                        }
-                                                    }
-                                                } catch (Exception ignored) {
-                                                    tmp.delete();
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        } else if (isSaveFile(name)) {
-                            Uri docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId);
-                            File dest = new File(saves, name);
-                            File tmp = new File(saves, name + ".tmp");
-                            try (InputStream in = resolver.openInputStream(docUri);
-                                 OutputStream out = new FileOutputStream(tmp)) {
-                                if (in != null) {
-                                    long total = copy(in, out, MAX_FILE);
-                                    if (total > 0) {
-                                        if (dest.exists()) dest.delete();
-                                        tmp.renameTo(dest);
-                                        count++;
-                                    } else {
-                                        tmp.delete();
-                                    }
-                                }
-                            } catch (Exception ignored) {
-                                tmp.delete();
-                            }
-                        }
-                    }
-                }
+        SaveImport imported = new SaveImport(saves);
+        List<SaveDocument> root = listDocuments(resolver, treeUri, DocumentsContract.getTreeDocumentId(treeUri));
+        for (SaveDocument document : root) {
+            if (!document.directory) importDocument(resolver, treeUri, document, imported);
+        }
+        for (SaveDocument directory : root) {
+            if (!directory.directory) continue;
+            String name = directory.name.toLowerCase(Locale.ROOT);
+            if (isSaveFolder(name) || name.equals("advdata") || name.contains("dc4")) {
+                importSubfolder(resolver, treeUri, directory.id, imported, true);
             }
         }
-
-        if (count == 0) throw new IOException("No save files found in the selected folder.");
-        return count;
+        return imported.result("No save files found in the selected folder.");
     }
 
-    private static void copyFile(File src, File dst) throws IOException {
-        if (src == null || !src.isFile() || src.length() == 0) return;
-        File tmp = new File(dst.getParentFile(), dst.getName() + ".tmp");
-        try (InputStream in = new FileInputStream(src); OutputStream out = new FileOutputStream(tmp)) {
-            long total = copy(in, out, MAX_FILE);
-            if (total > 0) {
-                if (dst.exists()) dst.delete();
-                tmp.renameTo(dst);
-            } else {
-                tmp.delete();
+    private static void importSubfolder(ContentResolver resolver, Uri treeUri, String id,
+                                        SaveImport imported, boolean includeNestedSaves) {
+        List<SaveDocument> documents = listDocuments(resolver, treeUri, id);
+        for (SaveDocument document : documents) {
+            if (!document.directory) importDocument(resolver, treeUri, document, imported);
+        }
+        if (!includeNestedSaves) return;
+        for (SaveDocument directory : documents) {
+            if (!directory.directory) continue;
+            if (isSaveFolder(directory.name.toLowerCase(Locale.ROOT))) {
+                importSubfolder(resolver, treeUri, directory.id, imported, false);
             }
-        } catch (IOException e) {
-            tmp.delete();
-            throw e;
+        }
+    }
+
+    private static boolean isSaveFolder(String name) {
+        return name.equals("savedata") || name.equals("savegame");
+    }
+
+    private static List<SaveDocument> listDocuments(ContentResolver resolver, Uri tree, String parentId) {
+        String[] projection = {DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE};
+        Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parentId);
+        List<SaveDocument> documents = new ArrayList<>();
+        try (Cursor cursor = resolver.query(children, projection, null, null, null)) {
+            if (cursor == null) return documents;
+            while (cursor.moveToNext()) {
+                String id = cursor.getString(0);
+                String name = cursor.getString(1);
+                if (id == null || id.isEmpty() || name == null || name.isEmpty()) continue;
+                boolean directory = DocumentsContract.Document.MIME_TYPE_DIR.equals(cursor.getString(2));
+                documents.add(new SaveDocument(id, name, directory));
+            }
+        }
+        return documents;
+    }
+
+    private static void importDocument(ContentResolver resolver, Uri tree, SaveDocument document,
+                                       SaveImport imported) {
+        imported.copyFile(document.name, () ->
+                resolver.openInputStream(DocumentsContract.buildDocumentUriUsingTree(tree, document.id)));
+    }
+
+    private static final class SaveDocument {
+        final String id;
+        final String name;
+        final boolean directory;
+
+        SaveDocument(String id, String name, boolean directory) {
+            this.id = id;
+            this.name = name;
+            this.directory = directory;
+        }
+    }
+
+    private interface SaveSource {
+        InputStream open() throws IOException;
+    }
+
+    private static final class SaveImport {
+        final File saves;
+        private int count;
+        private IOException failure;
+
+        SaveImport(File saves) throws IOException {
+            this.saves = saves;
+            if (!saves.isDirectory() && !saves.mkdirs() && !saves.isDirectory()) {
+                throw new IOException("Cannot access save folder: " + saves.getAbsolutePath());
+            }
+        }
+
+        void copyFile(String name, SaveSource source) {
+            if (!isSaveFile(name)) return;
+            try (InputStream in = source.open()) {
+                if (in != null && replaceSave(in, new File(saves, name), MAX_FILE)) count++;
+            } catch (IOException | SecurityException error) {
+                if (failure == null) failure = new IOException("Cannot import save: " + name, error);
+            }
+        }
+
+        int result(String emptyMessage) throws IOException {
+            if (count > 0) return count;
+            if (failure != null) throw failure;
+            throw new IOException(emptyMessage);
+        }
+    }
+
+    private static boolean replaceSave(InputStream in, File destination, long limit) throws IOException {
+        File temp = File.createTempFile(".save-import-", ".tmp", destination.getParentFile());
+        try {
+            try (FileOutputStream out = new FileOutputStream(temp)) {
+                if (copy(in, out, limit) == 0) return false;
+                out.getFD().sync();
+            }
+            if (!temp.renameTo(destination)) {
+                throw new IOException("Cannot replace save: " + destination.getName());
+            }
+            return true;
+        } finally {
+            temp.delete();
         }
     }
 

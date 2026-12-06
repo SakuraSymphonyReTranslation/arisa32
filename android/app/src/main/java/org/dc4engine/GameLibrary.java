@@ -5,9 +5,19 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.*;
 
+import org.dc4engine.profile.DalSegnoProfile;
+import org.dc4engine.profile.Dc4Profile;
+import org.dc4engine.profile.GameDataFiles;
+import org.dc4engine.profile.GameProfile;
+import org.dc4engine.profile.GameProfileRegistry;
+import org.dc4engine.profile.GameTitle;
+
 /** Small, atomically persisted catalogue. All paths are real filesystem paths. */
 final class GameLibrary {
     private static final byte[] XP3_MAGIC = {'X', 'P', '3', 13, 10, 32, 10, 26, (byte) 139, 103, 1};
+    private static final String[] INDONESIAN_PATCH_NAMES = {"id_Data", "id_data", "ID_DATA", "Id_Data", "id", "ID"};
+    private static final String[] ENGLISH_PATCH_NAMES = {"eng_Data", "eng_data", "ENG_DATA", "Eng_Data", "en_Data", "en_data", "en", "EN"};
+
 
     static final class UnsupportedEngineException extends IOException {
         final String title;
@@ -27,6 +37,18 @@ final class GameLibrary {
         boolean cursorEnabled;
         String english = "", indonesian = "", enEncoding = "windows-31j", idEncoding = "windows-31j";
         String enFingerprint = "", idFingerprint = "";
+        private GameProfile profile;
+        GameTitle gameTitle;
+
+        GameProfile profile() {
+            if (profile == null) refreshProfile();
+            return profile;
+        }
+
+        void refreshProfile() {
+            File dataRoot = path == null || path.isEmpty() ? null : new File(path);
+            profile = GameProfileRegistry.resolveProfile(dataRoot, title);
+        }
         String overlay() { return language.equals("en") ? english : language.equals("id") ? indonesian : ""; }
         String encoding() { return language.equals("en") ? enEncoding : language.equals("id") ? idEncoding : "windows-31j"; }
         String contentId() { return language.equals("en") ? enFingerprint : language.equals("id") ? idFingerprint : id; }
@@ -52,31 +74,13 @@ final class GameLibrary {
             Entry e = new Entry(); e.id = id;
             e.path = p.getProperty(id + ".path", "");
             e.title = p.getProperty(id + ".title", "");
-            if (e.title.isEmpty() || e.title.startsWith("D.C.4") || e.title.startsWith("D.S.") || e.title.contains("ダ・カーポ") || e.title.contains("フォーチュネイト") || e.title.contains("Archives")) {
-                File pFile = new File(e.path);
-                if (pFile.exists()) e.title = detectTitle(pFile);
-                else if (e.title.contains("Plus Harmony") || e.title.contains("プラスハーモニー")) e.title = "D.C.4 ~Da Capo 4~ Plus Harmony";
-                else if (org.dc4engine.profile.Dc4Profile.kirikiriTitle(e.title) != null) e.title = org.dc4engine.profile.Dc4Profile.kirikiriTitle(e.title);
-                else if (e.title.contains("Platinum Partner") || e.title.contains("P.P.")) e.title = "D.C. III P.P. ~Da Capo III Platinum Partner~";
-                else if (e.title.contains("With You")) e.title = "D.C. III With You ~Da Capo III With You~";
-                else if (e.title.contains("Dream Days")) e.title = "D.C. III Dream Days ~Da Capo III Dream Days~";
-                else if (e.title.contains("III R") || e.title.contains("アール")) e.title = "D.C. III R ~Da Capo III R~";
-                else if (e.title.contains("III")) e.title = "D.C. III ~Da Capo III~";
-                else if (e.title.contains("Spring Celebration")) e.title = "D.C. II Spring Celebration ~Da Capo II Spring Celebration~";
-                else if (e.title.contains("To You")) e.title = "D.C. II To You ~Da Capo II To You~";
-                else if (e.title.contains("Fall in Love")) e.title = "D.C. II Fall in Love ~Da Capo II Fall in Love~";
-                else if (e.title.contains("Dearest Marriage")) e.title = "D.C. II Dearest Marriage ~Da Capo II Dearest Marriage~";
-                else if (e.title.contains("II P.C.") || (e.title.contains("II") && e.title.contains("Communication"))) e.title = "D.C. II P.C. ~Da Capo II Plus Communication~";
-                else if (e.title.contains("II")) e.title = "D.C. II ~Da Capo II~";
-                else if (e.title.contains("White Season")) e.title = "D.C. White Season ~Da Capo White Season~";
-                else if (e.title.contains("Summer Vacation")) e.title = "D.C. Summer Vacation ~Da Capo Summer Vacation~";
-                else if (e.title.contains("After Seasons")) e.title = "D.C.A.S. ~Da Capo After Seasons~";
-                else if (e.title.contains("Dream X'mas") || e.title.contains("Dream Xmas")) e.title = "D.C. Dream X'mas ~Da Capo Dream X'mas~";
-                else if (e.title.contains("P.C.") || e.title.contains("Plus Communication")) e.title = "D.C.P.C. ~Da Capo Plus Communication~";
-                else if (e.title.contains("Future") || e.title.contains("i.F.")) e.title = "D.S. i.F. -Dal Segno- in Future";
-                else if (e.title.contains("Dal Segno") || e.title.contains("D.S.")) e.title = "D.S. -Dal Segno-";
-                else e.title = "D.C.4 ~Da Capo 4~";
-            }
+            String titleId = p.getProperty(id + ".titleId");
+            e.gameTitle = GameTitle.byId(titleId);
+            if (e.gameTitle == null && !"".equals(titleId)) restoreLegacyTitle(e);
+            if (e.title.isEmpty() && e.gameTitle != null) e.title = e.gameTitle.displayName;
+            String profileId = p.getProperty(id + ".profile");
+            GameProfile storedProfile = GameProfileRegistry.getProfileById(profileId);
+            if (storedProfile.getId().equalsIgnoreCase(profileId)) e.profile = storedProfile;
             boolean nativeEnglish = isNativeEnglish(e);
             e.language = p.getProperty(id + ".language", nativeEnglish ? "en" : "jp");
             if (nativeEnglish && ("jp".equals(e.language) || e.language.isEmpty())) e.language = "en";
@@ -99,140 +103,41 @@ final class GameLibrary {
             entries.add(e);
         }
     }
+    private static void restoreLegacyTitle(Entry e) {
+        boolean normalize = e.title.isEmpty() || e.title.startsWith("D.C.4") || e.title.startsWith("D.S.") ||
+                e.title.contains("\u30c0\u30fb\u30ab\u30fc\u30dd") || e.title.contains("\u30d5\u30a9\u30fc\u30c1\u30e5\u30cd\u30a4\u30c8") || e.title.contains("Archives");
+        File dataRoot = new File(e.path);
+        if (!e.path.isEmpty() && dataRoot.exists()) {
+            String detected = detectTitle(dataRoot, e);
+            if (normalize) e.title = detected;
+        } else {
+            if (normalize) e.title = GameTitle.legacyDisplayName(e.title);
+            e.gameTitle = GameTitle.byDisplayName(e.title);
+        }
+    }
+
     static String detectTitle(File dataRoot) {
+        return detectTitle(dataRoot, null);
+    }
+
+    static String detectTitle(File dataRoot, Entry entry) {
+        if (entry != null) entry.gameTitle = null;
         if (dataRoot == null) return "CIRCUS ADV32";
-        String kirikiri = org.dc4engine.profile.Dc4Profile.kirikiriFolderTitle(dataRoot);
+        String kirikiri = Dc4Profile.kirikiriFolderTitle(dataRoot);
         if (kirikiri != null) return kirikiri;
-        File mes = new File(dataRoot, "MES");
-        File grp = new File(dataRoot, "GRP");
-        if (!mes.isDirectory()) {
-            File adv = new File(dataRoot, "AdvData");
-            if (!adv.isDirectory()) adv = new File(dataRoot, "Advdata");
-            if (adv.isDirectory()) {
-                mes = new File(adv, "MES");
-                grp = new File(adv, "GRP");
-            } else {
-                File[] list = dataRoot.listFiles();
-                if (list != null) for (File c : list) {
-                    if (c.isDirectory() && c.getName().equalsIgnoreCase("AdvData")) {
-                        mes = new File(c, "MES");
-                        grp = new File(c, "GRP");
-                        break;
-                    }
-                }
-            }
-        }
-
-        String pathStr = dataRoot.getAbsolutePath().toLowerCase(Locale.ROOT);
-        File parent = dataRoot.getParentFile();
-        if (parent != null) pathStr += " " + parent.getName().toLowerCase(Locale.ROOT);
-        org.dc4engine.profile.DalSegnoProfile nativeDs = new org.dc4engine.profile.DalSegnoProfile();
-        if (org.dc4engine.profile.DalSegnoProfile.isInFuture(dataRoot, null)) return "D.S. i.F. -Dal Segno- in Future";
-        if (nativeDs.matches(dataRoot, null)) return nativeDs.getDisplayName();
-
-        // 1. Content check for Plus Harmony (separate game from standard D.C.4)
-        File exe1 = parent != null ? new File(parent, "DC4PHDL.exe") : null;
-        File exe2 = parent != null ? new File(parent, "DC4PHLauncher.exe") : null;
-        File exe3 = new File(dataRoot, "DC4PHDL.exe");
-        if ((exe1 != null && exe1.isFile()) || (exe2 != null && exe2.isFile()) || exe3.isFile() ||
-            pathStr.contains("plus harmony") || pathStr.contains("dc4ph") || pathStr.contains("dc4_ph")) {
-            return "D.C.4 ~Da Capo 4~ Plus Harmony";
-        }
-        if (new File(mes, "dc4_asu20190506c.mes").isFile() ||
-            new File(mes, "dc4_asu20190511b.mes").isFile() ||
-            new File(mes, "dc4_asu20190513c.mes").isFile() ||
-            new File(mes, "dc4_asa20190513c.mes").isFile()) {
-            return "D.C.4 ~Da Capo 4~ Plus Harmony";
-        }
-
-        // Modular profiles
-        org.dc4engine.profile.DalSegnoProfile ds = new org.dc4engine.profile.DalSegnoProfile();
-        if (ds.matches(dataRoot, pathStr)) return ds.getDisplayName();
-        org.dc4engine.profile.Dc2PlusCommunicationProfile dc2pc = new org.dc4engine.profile.Dc2PlusCommunicationProfile();
-        if (dc2pc.matches(dataRoot, pathStr)) return dc2pc.getDisplayName();
-        org.dc4engine.profile.Dc2ToYouProfile dc2ty = new org.dc4engine.profile.Dc2ToYouProfile();
-        if (dc2ty.matches(dataRoot, pathStr)) return dc2ty.getDisplayName();
-        org.dc4engine.profile.Dc2DearestMarriageProfile dc2dm = new org.dc4engine.profile.Dc2DearestMarriageProfile();
-        if (dc2dm.matches(dataRoot, pathStr)) return dc2dm.getDisplayName();
-        File namesDat = new File(grp, "NAMES.DAT");
-        if (!namesDat.isFile()) namesDat = new File(grp, "names.dat");
-        if (namesDat.isFile() && namesDat.length() > 65000) {
-            boolean hasDc4 = false;
-            File[] mfs = mes.listFiles();
-            if (mfs != null) {
-                for (File f : mfs) {
-                    if (f.getName().toLowerCase(Locale.ROOT).startsWith("dc4_")) {
-                        hasDc4 = true;
-                        break;
-                    }
-                }
-            }
-            if (hasDc4) return "D.C.4 ~Da Capo 4~ Plus Harmony";
-        }
-        File[] mesFiles = mes.listFiles();
-        if (mesFiles != null) {
-            for (File mf : mesFiles) {
-                String mn = mf.getName().toLowerCase(Locale.ROOT);
-                if (mn.equals("dc4_asu20190506c.mes") || mn.equals("dc4_asu20190511b.mes") ||
-                    mn.equals("dc4_asu20190513c.mes") || mn.equals("dc4_asa20190513c.mes")) {
-                    return "D.C.4 ~Da Capo 4~ Plus Harmony";
-                }
-                if (mn.startsWith("dc3r")) return "D.C. III R ~Da Capo III R~";
-                if (mn.startsWith("dc3pp")) return "D.C. III P.P. ~Da Capo III Platinum Partner~";
-                if (mn.startsWith("dc3wy")) return "D.C. III With You ~Da Capo III With You~";
-                if (mn.startsWith("dc3dd")) return "D.C. III Dream Days ~Da Capo III Dream Days~";
-                if (mn.startsWith("dc3")) return "D.C. III ~Da Capo III~";
-                if (mn.startsWith("dc2sc")) return "D.C. II Spring Celebration ~Da Capo II Spring Celebration~";
-                if (mn.startsWith("dc2pc")) return "D.C. II P.C. ~Da Capo II Plus Communication~";
-                if (mn.startsWith("dc2ty")) return "D.C. II To You ~Da Capo II To You~";
-                if (mn.startsWith("dc2fl")) return "D.C. II Fall in Love ~Da Capo II Fall in Love~";
-                if (mn.startsWith("dc2dm")) return "D.C. II Dearest Marriage ~Da Capo II Dearest Marriage~";
-                if (mn.startsWith("dc2")) return "D.C. II ~Da Capo II~";
-                if (mn.startsWith("dcpc")) return "D.C.P.C. ~Da Capo Plus Communication~";
-                if (mn.startsWith("dcws")) return "D.C. White Season ~Da Capo White Season~";
-                if (mn.startsWith("dcsv")) return "D.C. Summer Vacation ~Da Capo Summer Vacation~";
-                if (mn.startsWith("dcas")) return "D.C.A.S. ~Da Capo After Seasons~";
-                if (mn.startsWith("dcdx")) return "D.C. Dream X'mas ~Da Capo Dream X'mas~";
-                if (mn.startsWith("dsif")) return "D.S. i.F. -Dal Segno- in Future";
-                if (mn.startsWith("ds_") || mn.startsWith("ds0")) return "D.S. -Dal Segno-";
-                if (mn.startsWith("dc0") || mn.startsWith("dc1") || mn.startsWith("dc_")) return "D.C. ~Da Capo~";
-            }
-        }
-
-        // Folder name checks
-        if (pathStr.contains("plus harmony") || pathStr.contains("dc4ph") || pathStr.contains("dc4_ph")) return "D.C.4 ~Da Capo 4~ Plus Harmony";
-        if (new File(mes, "dc4_kyo20190204a1.mes").isFile() || new File(mes, "dc4_start.mes").isFile() || pathStr.contains("dc4") || pathStr.contains("da capo 4")) return "D.C.4 ~Da Capo 4~";
-
-        if (pathStr.contains("dc3pp") || pathStr.contains("platinum partner")) return "D.C. III P.P. ~Da Capo III Platinum Partner~";
-        if (pathStr.contains("dc3wy") || pathStr.contains("with you")) return "D.C. III With You ~Da Capo III With You~";
-        if (pathStr.contains("dc3dd") || pathStr.contains("dream days")) return "D.C. III Dream Days ~Da Capo III Dream Days~";
-        if (pathStr.contains("dc3r") || pathStr.contains("iii r")) return "D.C. III R ~Da Capo III R~";
-        if (pathStr.contains("dc3") || pathStr.contains("da capo iii") || pathStr.contains("da capo 3")) return "D.C. III ~Da Capo III~";
-
-        if (pathStr.contains("spring celebration") || pathStr.contains("dc2sc")) return "D.C. II Spring Celebration ~Da Capo II Spring Celebration~";
-        if (pathStr.contains("plus communication") && (pathStr.contains("ii") || pathStr.contains("2"))) return "D.C. II P.C. ~Da Capo II Plus Communication~";
-        if (pathStr.contains("to you") || pathStr.contains("dc2ty")) return "D.C. II To You ~Da Capo II To You~";
-        if (pathStr.contains("fall in love") || pathStr.contains("dc2fl")) return "D.C. II Fall in Love ~Da Capo II Fall in Love~";
-        if (pathStr.contains("dearest marriage") || pathStr.contains("dc2dm")) return "D.C. II Dearest Marriage ~Da Capo II Dearest Marriage~";
-        if (pathStr.contains("dc2") || pathStr.contains("da capo ii") || pathStr.contains("da capo 2")) return "D.C. II ~Da Capo II~";
-
-        if (pathStr.contains("white season") || pathStr.contains("dcws")) return "D.C. White Season ~Da Capo White Season~";
-        if (pathStr.contains("summer vacation") || pathStr.contains("dcsv")) return "D.C. Summer Vacation ~Da Capo Summer Vacation~";
-        if (pathStr.contains("after seasons") || pathStr.contains("dcas")) return "D.C.A.S. ~Da Capo After Seasons~";
-        if (pathStr.contains("dream x'mas") || pathStr.contains("dream xmas") || pathStr.contains("dcdx")) return "D.C. Dream X'mas ~Da Capo Dream X'mas~";
-        if (pathStr.contains("dcpc") || pathStr.contains("plus communication")) return "D.C.P.C. ~Da Capo Plus Communication~";
-        if (pathStr.contains("da capo") || pathStr.contains("d.c.")) return "D.C. ~Da Capo~";
-
-        if (pathStr.contains("dsif") || pathStr.contains("in future")) return "D.S. i.F. -Dal Segno- in Future";
-        if (pathStr.contains("dal segno") || pathStr.contains("ds_") || (pathStr.contains("ds") && !pathStr.contains("android") && !pathStr.contains("download"))) return "D.S. -Dal Segno-";
-
+        GameTitle detected = GameTitle.detect(dataRoot);
+        if (entry != null) entry.gameTitle = detected;
+        if (detected != null) return detected.displayName;
         return dataRoot.getName().isEmpty() ? "CIRCUS ADV32 Game" : dataRoot.getName();
     }
+
     void save() throws IOException {
         Properties p = new Properties(); StringBuilder ids = new StringBuilder();
         for (Entry e : entries) {
             if (ids.length() != 0) ids.append(','); ids.append(e.id);
             p.setProperty(e.id + ".path", e.path); p.setProperty(e.id + ".title", e.title);
+            p.setProperty(e.id + ".profile", e.profile().getId());
+            p.setProperty(e.id + ".titleId", e.gameTitle != null ? e.gameTitle.id : "");
             p.setProperty(e.id + ".language", e.language); p.setProperty(e.id + ".font", e.font);
             p.setProperty(e.id + ".fontSize", Integer.toString(e.fontSize));
             p.setProperty(e.id + ".visualEffectsEnabled", Boolean.toString(e.visualEffectsEnabled));
@@ -270,58 +175,42 @@ final class GameLibrary {
     static void autoDetectOverlays(Entry e) {
         if (e == null || e.path == null || e.path.isEmpty()) return;
         File dataDir = new File(e.path);
-        File root = dataDir;
-        String name = dataDir.getName();
-        if (name.equalsIgnoreCase("AdvData") || name.equalsIgnoreCase("Advdata") ||
-            name.equalsIgnoreCase("id_data") || name.equalsIgnoreCase("eng_data")) {
-            File p = dataDir.getParentFile();
-            if (p != null) root = p;
+        File root = GameDataFiles.gameRoot(dataDir);
+        File indonesian = findOverlay(root, dataDir, INDONESIAN_PATCH_NAMES);
+        if (indonesian != null) {
+            e.indonesian = indonesian.getAbsolutePath();
+            e.idFingerprint = overlayFingerprint(indonesian, e.idFingerprint);
         }
+        File english = findOverlay(root, dataDir, ENGLISH_PATCH_NAMES);
+        if (english != null) {
+            e.english = english.getAbsolutePath();
+            e.enFingerprint = overlayFingerprint(english, e.enFingerprint);
+        }
+    }
 
-        // Auto-detect Indonesian overlay: sibling id_Data in game directory takes top priority
-        for (String c : new String[]{"id_Data", "id_data", "ID_DATA", "Id_Data", "id", "ID"}) {
-            File candidate = new File(root, c);
-            if (!candidate.isDirectory()) candidate = new File(dataDir, c);
-            if (candidate.isDirectory() && (hasMesScripts(candidate, true) || new File(candidate, "MOVIE").isDirectory() || new File(candidate, "Movie").isDirectory() || new File(candidate, "MOVIES").isDirectory())) {
-                e.indonesian = candidate.getAbsolutePath();
-                try { e.idFingerprint = fingerprint(candidate); } catch (Exception ignored) {}
-                break;
+    private static File findOverlay(File root, File dataDir, String[] names) {
+        for (String name : names) {
+            File candidate = new File(root, name);
+            if (!candidate.isDirectory() && !root.equals(dataDir)) candidate = new File(dataDir, name);
+            if (candidate.isDirectory() && (hasMesScripts(candidate, true) ||
+                    new File(candidate, "MOVIE").isDirectory() || new File(candidate, "Movie").isDirectory() ||
+                    new File(candidate, "MOVIES").isDirectory())) {
+                return candidate;
             }
         }
+        return null;
+    }
 
-        // Auto-detect English overlay: sibling eng_Data in game directory takes top priority
-        for (String c : new String[]{"eng_Data", "eng_data", "ENG_DATA", "Eng_Data", "en_Data", "en_data", "en", "EN"}) {
-            File candidate = new File(root, c);
-            if (!candidate.isDirectory()) candidate = new File(dataDir, c);
-            if (candidate.isDirectory() && (hasMesScripts(candidate, true) || new File(candidate, "MOVIE").isDirectory() || new File(candidate, "Movie").isDirectory() || new File(candidate, "MOVIES").isDirectory())) {
-                e.english = candidate.getAbsolutePath();
-                try { e.enFingerprint = fingerprint(candidate); } catch (Exception ignored) {}
-                break;
-            }
-        }
-
-        if (isNativeEnglish(e) && (e.font == null || e.font.isEmpty())) {
-            File ttf = new File(new File(dataDir, "GRP"), "mplus-1c-heavy.ttf");
-            if (!ttf.isFile()) ttf = new File(new File(root, "AdvData/GRP"), "mplus-1c-heavy.ttf");
-            if (!ttf.isFile()) ttf = new File(new File(root, "GRP"), "mplus-1c-heavy.ttf");
-            if (ttf.isFile()) {
-                e.font = ttf.getAbsolutePath();
-            }
+    private static String overlayFingerprint(File directory, String previous) {
+        try {
+            return fingerprint(directory);
+        } catch (Exception ignored) {
+            return previous;
         }
     }
 
     static boolean isNativeEnglish(Entry e) {
-        if (e == null) return false;
-        String title = e.title == null ? "" : e.title.toLowerCase(Locale.ROOT);
-        if (title.contains("da capo") || title.contains("d.c.")) return false;
-        File dir = e.path == null || e.path.isEmpty() ? null : new File(e.path);
-        String identity = title + " " + (dir == null ? "" : dir.getPath().toLowerCase(Locale.ROOT));
-        if (!identity.contains("dal segno") && !identity.contains("d.s.") && !identity.contains("dsao")) {
-            if (dir == null || !(new File(dir, "DSAO.exe").isFile() ||
-                    new File(dir.getParentFile(), "DSAO.exe").isFile() ||
-                    new File(dir, "GRP/mplus-1c-heavy.ttf").isFile())) return false;
-        }
-        return org.dc4engine.profile.GameProfileRegistry.getProfileById("dal_segno").matches(dir, identity);
+        return e != null && DalSegnoProfile.ID.equals(e.profile().getId());
     }
 
     private static boolean hasMesScripts(File dir, boolean overlay) {
@@ -413,6 +302,73 @@ final class GameLibrary {
     static void rejectKirikiri(String title) throws UnsupportedEngineException {
         if (title != null) throw new UnsupportedEngineException(title);
     }
+
+    static File findPreset(File storage, String presetId) {
+        if (storage == null || !storage.isDirectory()) return null;
+        GameTitle preset = GameTitle.byId("ds".equals(presetId) ? DalSegnoProfile.ID : presetId);
+        List<String> paths = preset != null ? preset.getStandardScanPaths()
+                : Arrays.asList("AdvData", "Advdata", "Games/AdvData");
+        for (String path : paths) {
+            File data = probeDir(new File(storage, path));
+            if (data != null && (preset == null || preset.matchesPreset(data, true))) return data;
+        }
+        return preset == null ? null : findPresetInFolders(storage, preset, 2);
+    }
+
+    private static File findPresetInFolders(File parent, GameTitle preset, int levels) {
+        File[] folders = parent.listFiles();
+        if (folders == null) return null;
+        for (File folder : folders) {
+            String name = folder.getName().toLowerCase(Locale.ROOT);
+            if (!folder.isDirectory() || name.startsWith(".") || (levels == 2 && name.startsWith("android"))) continue;
+            File data = probeDir(folder);
+            if (data != null && preset.matchesPreset(data, false)) return data;
+            if (levels == 1 || kirikiriGame(folder) != null) continue;
+            File nested = findPresetInFolders(folder, preset, levels - 1);
+            if (nested != null) return nested;
+        }
+        return null;
+    }
+
+    static File probeDir(File dir) {
+        if (dir == null || !dir.isDirectory()) return null;
+        File target = dir;
+        File mesDir = new File(target, "MES");
+        if (!mesDir.isDirectory()) {
+            File adv = new File(target, "AdvData");
+            if (!adv.isDirectory()) adv = new File(target, "Advdata");
+            if (adv.isDirectory() && new File(adv, "MES").isDirectory()) {
+                target = adv;
+                mesDir = new File(adv, "MES");
+            }
+        }
+        if (!mesDir.isDirectory() || GameLibrary.kirikiriGame(target) != null ||
+                GameLibrary.baseDataError(target) != null) return null;
+        File startMes = new File(mesDir, "start.mes");
+        if (startMes.isFile()) {
+            try (InputStream in = new FileInputStream(startMes)) {
+                if (in.read() >= 0) return target;
+            } catch (IOException ignored) {}
+        }
+        File dc4StartMes = new File(mesDir, "dc4_start.mes");
+        if (dc4StartMes.isFile()) {
+            try (InputStream in = new FileInputStream(dc4StartMes)) {
+                if (in.read() >= 0) return target;
+            } catch (IOException ignored) {}
+        }
+        File[] mesList = mesDir.listFiles();
+        if (mesList != null) {
+            for (File f : mesList) {
+                if (f.getName().toLowerCase(Locale.ROOT).endsWith(".mes") && f.isFile()) {
+                    try (InputStream in = new FileInputStream(f)) {
+                        if (in.read() >= 0) return target;
+                    } catch (IOException ignored) {}
+                }
+            }
+        }
+        return null;
+    }
+
 
     static File dataRoot(File path, boolean overlay) throws IOException {
         if (!overlay) rejectKirikiri(kirikiriGame(path));

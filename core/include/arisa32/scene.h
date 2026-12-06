@@ -598,6 +598,11 @@ private:
     bool dispatch_flow_command(const dc4::MesCommand& c, size_t& transfers);
     bool dispatch_ui_chip_command(const dc4::MesCommand& c);
     bool dispatch_layer_command(const dc4::MesCommand& c);
+    friend struct StateRestore;
+    void handle_transition_command(const dc4::MesCommand& c, bool modern_dc4);
+    void handle_load_slot_command(const dc4::MesCommand& c, bool modern_dc4);
+    void handle_background_command(const dc4::MesCommand& c, bool modern_dc4);
+    void clear_sprites_after_background(const dc4::MesCommand& c);
     bool dispatch_sprite_command(const dc4::MesCommand& c);
     bool dispatch_camera_command(const dc4::MesCommand& c);
     bool dispatch_text_command(const dc4::MesCommand& c);

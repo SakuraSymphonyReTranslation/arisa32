@@ -1,6 +1,7 @@
 package org.dc4engine;
 
 import java.io.File;
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
@@ -8,7 +9,10 @@ import java.nio.file.Path;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Properties;
+import org.dc4engine.profile.DalSegnoProfile;
 import org.dc4engine.profile.GameProfile;
+import org.dc4engine.profile.GenericCircusProfile;
 import org.dc4engine.profile.Dc4Profile;
 import org.dc4engine.profile.Dc4PlusHarmonyProfile;
 import org.dc4engine.profile.GameProfileRegistry;
@@ -380,9 +384,161 @@ public final class ProfileChecks {
         check(GameLibrary.dataRoot(data.toFile(), true).equals(data.toFile()), "Engine check applies to base game registration");
     }
 
+    private static void checkSupportedTitles(Path root) throws Exception {
+        String[][] fixtures = {
+                {"dc4", "dc4_start.mes"}, {"dc4ph", "dc4_asu20190506c.mes"},
+                {"dc3", "dc3_fixture.mes"}, {"dc3r", "dc3r_fixture.mes"}, {"dc3pp", "dc3pp_fixture.mes"},
+                {"dc3wy", "dc3wy_fixture.mes"}, {"dc3dd", "dc3dd_fixture.mes"}, {"dc2", "dc2_fixture.mes"},
+                {"dc2sc", "dc2sc_fixture.mes"}, {"dc2pc", "dc2pc_fixture.mes"}, {"dc2ty", "dc2ty_fixture.mes"},
+                {"dc2fl", "dc2fl_fixture.mes"}, {"dc2dm", "dc2dm_fixture.mes"}, {"dc", "dc0_fixture.mes"},
+                {"dcpc", "dcpc_fixture.mes"}, {"dcws", "dcws_fixture.mes"}, {"dcsv", "dcsv_fixture.mes"},
+                {"dcas", "dcas_fixture.mes"}, {"dcdx", "dcdx_fixture.mes"}, {"dal_segno", "ds_fixture.mes"},
+                {"dsif", "dsif_fixture.mes"}
+        };
+        for (int i = 0; i < fixtures.length; i++) {
+            Path mes = Files.createDirectories(root.resolve("title-fixture-" + i).resolve("MES"));
+            String[] fixture = fixtures[i];
+            Files.write(mes.resolve(fixture[1]), new byte[]{1});
+            GameLibrary.Entry entry = new GameLibrary.Entry();
+            String displayName = GameLibrary.detectTitle(mes.getParent().toFile(), entry);
+            check(entry.gameTitle != null && fixture[0].equals(entry.gameTitle.id),
+                    "script marker identifies " + fixture[0]);
+            check(displayName.equals(entry.gameTitle.displayName), "title ID provides the canonical display name");
+        }
+        File dc2pc = Files.createDirectories(root.resolve("Da Capo II Plus Communication")).toFile();
+        File dcpc = Files.createDirectories(root.resolve("collection-2026/Da Capo Plus Communication")).toFile();
+        GameLibrary.Entry entry = new GameLibrary.Entry();
+        GameLibrary.detectTitle(dc2pc, entry);
+        check("dc2pc".equals(entry.gameTitle.id), "folder-only hint distinguishes DC2PC");
+        GameLibrary.detectTitle(dcpc, entry);
+        check("dcpc".equals(entry.gameTitle.id), "folder-only hint distinguishes DCPC");
+    }
+
+    private static void checkPresetSearch(Path root) throws Exception {
+        Path storage = Files.createDirectory(root.resolve("preset-storage"));
+        Path wrong = presetData(storage.resolve("DC3/AdvData"), "dc3r_start.mes");
+        Path renamed = presetData(storage.resolve("Collection/Da Capo 3 JP Ver/AdvData"), "start.mes");
+        check(renamed.toFile().equals(GameLibrary.findPreset(storage.toFile(), "dc3")),
+                "reject another edition in the standard path and accept a renamed base game");
+        GameLibrary.Entry dc3Entry = new GameLibrary.Entry();
+        dc3Entry.path = renamed.toString();
+        GameLibrary.detectTitle(renamed.toFile(), dc3Entry);
+        check(!GameLibrary.isNativeEnglish(dc3Entry), "D.C. III ADV32 remains JP base with optional ID/EN patches");
+        check(wrong.toFile().equals(GameLibrary.findPreset(storage.toFile(), "dc3r")),
+                "a recognized script identifies a renamed D.C. III R");
+        Path standard = presetData(storage.resolve("D.C. III/AdvData"), "start.mes");
+        check(standard.toFile().equals(GameLibrary.findPreset(storage.toFile(), "dc3")),
+                "standard paths retain priority over the recursive search");
+
+        Path original = presetData(storage.resolve("Da Capo Plus Communication 2026/AdvData"), "start.mes");
+        Path sequel = presetData(storage.resolve("Da Capo II Plus Communication/AdvData"), "start.mes");
+        check(original.toFile().equals(GameLibrary.findPreset(storage.toFile(), "dcpc")),
+                "a year in the folder name does not identify the sequel");
+        check(sequel.toFile().equals(GameLibrary.findPreset(storage.toFile(), "dc2pc")),
+                "the Plus Communication sequel is independently searchable");
+
+        Path ds = presetData(storage.resolve("Library/Dal Segno/AdvData"), "ds_1129b_cm.mes");
+        Path future = presetData(storage.resolve("DS/AdvData"), "dsif_start.mes");
+        check(ds.toFile().equals(GameLibrary.findPreset(storage.toFile(), "ds")) &&
+                ds.toFile().equals(GameLibrary.findPreset(storage.toFile(), "dal_segno")),
+                "both Dal Segno preset IDs bypass in Future in the standard path");
+        check(future.toFile().equals(GameLibrary.findPreset(storage.toFile(), "dsif")),
+                "the in Future script identifies its own preset");
+        check(GameLibrary.findPreset(storage.toFile(), "custom") == null,
+                "custom search requires a standard path without choosing another preset");
+        Path custom = presetData(storage.resolve("Games/AdvData"), "start.mes");
+        check(custom.toFile().equals(GameLibrary.findPreset(storage.toFile(), "custom")),
+                "custom search accepts the standard generic path");
+    }
+
+    private static Path presetData(Path data, String script) throws IOException {
+        Files.write(Files.createDirectories(data.resolve("MES")).resolve(script), new byte[]{1});
+        return data;
+    }
+
+    private static void checkAutomaticOverlays(Path root) throws Exception {
+        Path game = Files.createDirectory(root.resolve("overlay-fixture"));
+        Path data = Files.createDirectory(game.resolve("AdvData"));
+        Path siblingId = Files.createDirectories(game.resolve("id_Data/MES")).getParent();
+        Path nestedId = Files.createDirectories(data.resolve("id_Data/MES")).getParent();
+        Path nestedEn = Files.createDirectories(data.resolve("en_Data/MES")).getParent();
+        Path siblingEn = Files.createDirectories(game.resolve("en/MES")).getParent();
+        Files.write(siblingId.resolve("MES/start.mes"), new byte[]{1});
+        Files.write(nestedId.resolve("MES/start.mes"), new byte[]{2});
+        Files.write(nestedEn.resolve("MES/start.mes"), new byte[]{3});
+        Files.write(siblingEn.resolve("MES/start.mes"), new byte[]{4});
+
+        GameLibrary.Entry entry = new GameLibrary.Entry();
+        entry.path = data.toString();
+        GameLibrary.autoDetectOverlays(entry);
+        check(entry.indonesian.equals(siblingId.toString()) &&
+                entry.idFingerprint.equals(GameLibrary.fingerprint(siblingId.toFile())),
+                "sibling patch wins over nested patch with the same alias");
+        check(entry.english.equals(nestedEn.toString()) &&
+                entry.enFingerprint.equals(GameLibrary.fingerprint(nestedEn.toFile())),
+                "earlier nested English alias retains precedence over a later sibling alias");
+
+        Path movies = Files.createDirectories(game.resolve("eng_Data/MOVIES")).getParent();
+        String priorFingerprint = entry.enFingerprint;
+        GameLibrary.autoDetectOverlays(entry);
+        check(entry.english.equals(movies.toString()) && entry.enFingerprint.equals(priorFingerprint),
+                "movie-only patches remain eligible without a script fingerprint");
+        entry.path = Files.createDirectory(root.resolve("no-overlays")).toString();
+        GameLibrary.autoDetectOverlays(entry);
+        check(entry.english.equals(movies.toString()) && entry.indonesian.equals(siblingId.toString()),
+                "existing paths are retained when there are no auto-detected overlays");
+    }
+
+    private static void checkCatalogueProfiles(Path root, File dalSegnoData, File futureData, GameProfile dalSegno)
+            throws Exception {
+        Path catalogue = Files.createDirectory(root.resolve("profile-catalogue"));
+        String dalSegnoId = "a".repeat(64);
+        String futureId = "b".repeat(64);
+        Properties legacy = new Properties();
+        legacy.setProperty("ids", dalSegnoId + "," + futureId);
+        legacy.setProperty(dalSegnoId + ".path", dalSegnoData.getPath());
+        legacy.setProperty(dalSegnoId + ".title", "Favorite Visual Novel");
+        legacy.setProperty(dalSegnoId + ".language", "jp");
+        legacy.setProperty(futureId + ".path", futureData.getPath());
+        legacy.setProperty(futureId + ".title", "Another Visual Novel");
+        legacy.setProperty(futureId + ".profile", "unrecognized-profile");
+        try (java.io.OutputStream out = Files.newOutputStream(catalogue.resolve("library.properties"))) {
+            legacy.store(out, "");
+        }
+
+        GameLibrary library = new GameLibrary(catalogue.toFile());
+        GameLibrary.Entry main = library.find(dalSegnoId);
+        GameLibrary.Entry future = library.find(futureId);
+        check(main.profile() == dalSegno && main.language.equals("en"),
+                "old catalogue resolves renamed Dal Segno from files and defaults to English");
+        check(future.profile() == GameProfileRegistry.getProfileById(null) && future.language.equals("jp"),
+                "unrecognized saved ID falls back to detection and keeps DSIF separate");
+        check(main.gameTitle != null && main.gameTitle.id.equals("dal_segno") &&
+                future.gameTitle != null && future.gameTitle.id.equals("dsif"),
+                "migration identifies both titles even when both have custom labels");
+
+        main.title = "D.S. i.F. Personal Collection";
+        check(GameLibrary.isNativeEnglish(main), "editing the display title does not change the base language");
+        library.save();
+        library.reload();
+        main = library.find(dalSegnoId);
+        check(main.profile() == dalSegno && main.language.equals("en") &&
+                main.title.equals("D.S. i.F. Personal Collection") &&
+                main.gameTitle != null && main.gameTitle.id.equals("dal_segno"),
+                "catalogue reload retains the resolved profile, language and custom title");
+
+        main.path = futureData.getPath();
+        main.title = "Another Visual Novel";
+        main.refreshProfile();
+        check(!GameLibrary.isNativeEnglish(main), "registering new data refreshes the saved profile");
+    }
+
     public static void main(String[] args) throws Exception {
         Path root = Files.createTempDirectory("arisa32-profile-check-");
         try {
+            checkSupportedTitles(root);
+            checkPresetSearch(root);
+            checkAutomaticOverlays(root);
             scenarioMetadata(root);
             dearestMarriage(root);
             toYou(root);
@@ -524,6 +680,8 @@ public final class ProfileChecks {
             check(!ds.matches(null, "D.S. i.F. -Dal Segno- in Future"), "Dal Segno in Future keeps its separate profile");
             check(!ds.matches(data.toFile(), "DC4 Plus Harmony"), "Dal Segno cannot replace Plus Harmony");
             check(!ds.matches(null, "D.C.4 ~Da Capo 4~"), "Dal Segno cannot replace DC4");
+            check(!ds.matches(null, "D.C. II in the Dal Segno collection"),
+                    "Da Capo title wins over a shared folder name in the Dal Segno fallback");
             GameLibrary.Entry dsEntry = new GameLibrary.Entry();
             dsEntry.id = ds.getId();
             dsEntry.path = dsData.toString();
@@ -566,6 +724,7 @@ public final class ProfileChecks {
             check(!ds.matches(futureData,null), "DSIF script marker excludes Dal Segno even with shared header");
             check(GameProfileRegistry.resolveProfile(futureData,null).getId().equals("circus_generic"), "DSIF stays outside Dal Segno profile");
             check(GameLibrary.detectTitle(futureData).equals("D.S. i.F. -Dal Segno- in Future"), "renamed DSIF keeps separate title");
+            checkCatalogueProfiles(root, renamedData, futureData, ds);
             for (String title:new String[]{"D.S. i.F. -Dal Segno- in Future","Dal Segno In Future","DSIF","D.S.i.F."})
                 check(!ds.matches(dsData.toFile(),title), "explicit DSIF identity cannot select main game: " + title);
             Map<String,String> dsTitles=Map.of("ds_1129b_cm","Welcome to Paradise");
@@ -595,11 +754,17 @@ public final class ProfileChecks {
             check(new File(GameFonts.resolve(ds,fontData,"missing.ttf",fallbackFont.toFile())).equals(nativeFont.toFile()), "missing override falls back to game font");
             check(GameFonts.resolve(new Dc4Profile(),fontData,"",fallbackFont.toFile()).equals(fallbackFont.toString()), "other profiles keep their default");
             Files.delete(nativeFont);
+            Path outerData = Files.createDirectories(root.resolve("font-game/AdvData/GRP")).getParent();
+            Path outerGrp = Files.createDirectory(outerData.getParent().resolve("GRP"));
+            Path outerFont = Files.write(outerGrp.resolve("mplus-1c-heavy.ttf"), new byte[]{4});
+            check(ds.resolveDefaultFont(outerData.toFile()).equals(outerFont.toFile()),
+                    "Dal Segno fallback finds native font in the outer game directory");
             check(GameFonts.resolve(ds,fontData,"",fallbackFont.toFile()).equals(fallbackFont.toString()), "missing native font keeps MS Gothic fallback");
             check(GameProfileRegistry.getAllProfiles().size() == 7, "all seven profiles registered");
             check(GameProfileRegistry.getAllStandardScanPaths().contains("DC2PC/AdvData"), "DC2PC scan path");
             check(GameProfileRegistry.getAllStandardScanPaths().contains("Games/DC2DM/AdvData"), "DC2DM scan path");
             check(GameProfileRegistry.getAllStandardScanPaths().contains("Games/DC2TY/AdvData"), "DC2TY scan path");
+            checkMovieAndTitleResolution(root);
             System.out.println("PASS: " + assertions + " profile checks");
         } finally {
             try (var paths = Files.walk(root)) {
@@ -607,5 +772,55 @@ public final class ProfileChecks {
                     Files.delete(path);
             }
         }
+    }
+
+    private static void checkMovieAndTitleResolution(Path root) throws Exception {
+        Path game = Files.createDirectories(root.resolve("movie-fixture"));
+        Path advData = Files.createDirectories(game.resolve("AdvData"));
+        Path advMovie = Files.createDirectories(advData.resolve("Movie"));
+        Path idMovie = Files.createDirectories(game.resolve("id_Data/Movie"));
+        Path enMovie = Files.createDirectories(game.resolve("eng_Data/Movie"));
+
+        Path jpOpMpg = Files.write(advMovie.resolve("op.mpg"), new byte[]{1, 2});
+        Files.write(advMovie.resolve("op.mp4"), new byte[]{3, 4});
+        Path idOpMpg = Files.write(idMovie.resolve("op.mpg"), new byte[]{5, 6});
+        Path enOpMp4 = Files.write(enMovie.resolve("op.mp4"), new byte[]{7, 8});
+        Files.createFile(enMovie.resolve("op.mpg")); // empty .mpg must be skipped
+        Path fallbackOnly = Files.write(advMovie.resolve("ed.mpg"), new byte[]{9, 10});
+        Path customExt = Files.write(advMovie.resolve("clip.webm"), new byte[]{11, 12});
+
+        for (GameProfile profile : new GameProfile[]{
+                new Dc4Profile(), new Dc4PlusHarmonyProfile(), new GenericCircusProfile()}) {
+            File data = advData.toFile();
+            check(jpOpMpg.toFile().equals(profile.resolveMovieFile(data, "jp", "MOVIE\\op.mp4")),
+                    profile.getId() + " JP prioritizes AdvData .mpg over .mp4");
+            check(idOpMpg.toFile().equals(profile.resolveMovieFile(data, "id", "movie/op")),
+                    profile.getId() + " ID prioritizes id_Data/Movie");
+            check(enOpMp4.toFile().equals(profile.resolveMovieFile(data, "en", "Movie/op.mpg")),
+                    profile.getId() + " EN skips empty .mpg and uses eng_Data .mp4");
+            check(fallbackOnly.toFile().equals(profile.resolveMovieFile(data, "id", "ed.mpg")),
+                    profile.getId() + " ID falls back to AdvData/Movie");
+            check(fallbackOnly.toFile().equals(profile.resolveMovieFile(data, "en", "ed")),
+                    profile.getId() + " EN falls back to AdvData/Movie");
+            check(customExt.toFile().equals(profile.resolveMovieFile(data, "jp", "clip.webm")),
+                    profile.getId() + " exact extension fallback preserved");
+        }
+
+        Path dsMovie = Files.createDirectories(root.resolve("ds-movie-fixture/AdvData/MOVIE"));
+        Path dsWmv = Files.write(dsMovie.resolve("ds_op.wmv"), new byte[]{1});
+        DalSegnoProfile ds = new DalSegnoProfile();
+        check(dsWmv.toFile().equals(ds.resolveMovieFile(dsMovie.getParent().toFile(), "en", "MOVIE\\DS_OP.mpg")),
+                "Dal Segno retains lowercase stem and .wmv resolution");
+
+        Map<String, String> exeTitles = Map.of("ep01", "Ｄ．Ｃ．", "ep02", "序章");
+        Map<String, String> idMap = Map.of("Ｄ．Ｃ．", "D.C. / D.C.", "序章", "Prolog");
+        check("D.C.".equals(new Dc4Profile().resolveScenarioTitle("ep01.mes", "id", exeTitles, idMap)),
+                "DC4 normalizes repeated D.C. Indonesian title");
+        check("D.C.".equals(new Dc4PlusHarmonyProfile().resolveScenarioTitle("ep01.mes", "id", exeTitles, idMap)),
+                "DC4PH normalizes repeated D.C. Indonesian title");
+        check("Prolog".equals(new GenericCircusProfile().resolveScenarioTitle("EP02.MES", "id", exeTitles, idMap)),
+                "GenericCircusProfile translates scenario title");
+        check("Prolog".equals(ds.resolveScenarioTitle("EP02.MES", "id", exeTitles, idMap)),
+                "DalSegnoProfile shares standard scenario title translation");
     }
 }

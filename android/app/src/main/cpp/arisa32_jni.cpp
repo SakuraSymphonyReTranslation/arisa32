@@ -1532,6 +1532,87 @@ Java_org_dc4engine_Dc4Activity_dc4Advance(JNIEnv*, jobject) {
     return advance_scene(e) ? JNI_TRUE : JNI_FALSE;
 }
 
+static void clear_pressed(Engine* e) {
+    e->pressed_action.clear();
+    e->pressed_widget = false;
+    e->pressed_choice = -1;
+}
+
+static bool is_dalsegno_title_load(const Engine* e, const std::string& tag) {
+    if ((e->scene->save_format_version() & 0xFFFF) != 0x9F9A) return false;
+    if (tag == "gomenu02") return true;
+    return tag == "load" && (e->scene->script_name() == "main.mes" || e->scene->script_name() == "MAIN.mes");
+}
+
+static bool is_java_shell_action(const std::string& tag) {
+    static const char* const kActions[] = {
+        ":auto", ":rapid", ":skip", ":backlog", ":qs", ":ql", ":ds", ":dl",
+        ":option", ":aaconfig", ":aatitle", ":aaload", ":aasave", ":aaqload",
+        ":aaqsave", ":aaskip", ":qsave", ":full", ":menu", ":sidebarclose",
+        ":sidebarwin", ":up", ":down", ":aalog", ":aawin_size", ":namegiven",
+        ":namefamily", ":nameedit"
+    };
+    for (const char* action : kActions) {
+        if (tag == action) return true;
+    }
+    return false;
+}
+
+static std::string dispatch_touch_tag(Engine* e, const std::string& tag, bool* return_immediate) {
+    if (tag == ":disabled") return {};
+    if (is_dalsegno_title_load(e, tag)) return ":dl";
+    if (e->scene->handle_dalsegno_action(tag)) {
+        if (e->pressed_action != ":dsreplayno") begin_line(e);
+        return {};
+    }
+    if (tag == ":voice" || tag == ":torisetu" || tag == ":t") {
+        return e->scene->replay_voice() ? ":voice" : "No voice on this line";
+    }
+    if (tag == ":sidebar") {
+        e->scene->set_sidebar_visible(!e->scene->sidebar_visible());
+        return {};
+    }
+    if (tag == ":n") {
+        e->scene->toggle_taskbar();
+        return {};
+    }
+    if (tag == ":off" || tag == ":close" || tag == ":clear" || tag == ":change") {
+        e->scene->set_message_visible(!e->scene->message_visible());
+        return {};
+    }
+    if (is_java_shell_action(tag)) {
+        *return_immediate = true;
+        return tag;
+    }
+    if (tag.empty() || tag[0] == ':') return "Not available on Android: " + tag;
+    if ((tag == "end" || tag == "quit") && (e->scene->save_format_version() & 0xFFFF) != 0x9F9A) {
+        *return_immediate = true;
+        return "quit";
+    }
+    if (tag == e->scene->dalsegno_back_action() && resume_dalsegno_config(e)) return {};
+    if (e->scene->has_label(tag)) {
+        const std::string target = tag;
+        return (e->scene->jump_to_label(target) && !advance_scene(e)) ? stopped_message(e) : std::string{};
+    }
+    const std::string path = e->data_dir + "/MES/" + tag + ".mes";
+    if (e->scene->load_script(path)) advance_scene(e);
+    return {};
+}
+
+static std::string save_pause_checkpoint(Engine* e, const std::string& path) {
+    if (path.empty()) return {};
+    if (!e->dc2ty_title_exit_pending && !e->scene->save_load_allowed()) return {};
+    if (!e->in_game || e->dc2ty_title_exit_pending || e->scene->scene_ended()) {
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+        return {};
+    }
+    if (e->scene->save_state(path)) return {};
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+    return "Cannot keep paused session: " + e->scene->last_error();
+}
+
 // Android MotionEvent action values: DOWN=0, UP=1, MOVE=2, CANCEL=3.
 // Coordinates have already been inverse-mapped from the letterboxed viewport.
 JNIEXPORT jstring JNICALL
@@ -1541,7 +1622,7 @@ Java_org_dc4engine_Dc4Activity_dc4Touch(JNIEnv* env, jobject thiz, jint action, 
     if (e->scene->minigame_active()) {
         if (!e->in_game || e->menu_open || e->confirm.active()) return env->NewStringUTF("");
         e->pointer_down = false;
-        e->pressed_action.clear(); e->pressed_widget = false; e->pressed_choice = -1;
+        clear_pressed(e);
         e->scene->minigame_pointer(action, x, y);
         sync_progress(e);
         return env->NewStringUTF("");
@@ -1554,16 +1635,12 @@ Java_org_dc4engine_Dc4Activity_dc4Touch(JNIEnv* env, jobject thiz, jint action, 
             e->pointer_down = false;
             e->scene->set_pointer(-1, -1, false);
         }
-        if (!slider_action.empty()) {
-            if (e->scene->has_label(slider_action)) {
-                e->scene->jump_to_label(slider_action);
-                advance_scene(e);
-            }
+        if (!slider_action.empty() && e->scene->has_label(slider_action)) {
+            e->scene->jump_to_label(slider_action);
+            advance_scene(e);
         }
-        if (action==1 && (e->scene->save_format_version() & 0xFFFF)==0x9F9A) save_profile(e);
-        e->pressed_action.clear();
-        e->pressed_widget = false;
-        e->pressed_choice = -1;
+        if (action == 1 && (e->scene->save_format_version() & 0xFFFF) == 0x9F9A) save_profile(e);
+        clear_pressed(e);
         return env->NewStringUTF("");
     }
     if (action == 0) {
@@ -1575,18 +1652,14 @@ Java_org_dc4engine_Dc4Activity_dc4Touch(JNIEnv* env, jobject thiz, jint action, 
         return env->NewStringUTF("");
     }
     if (action == 2) {
-        if (e->scene->waiting_for_choice()) {
-            e->scene->set_pointer(x, y, e->pointer_down);
-        }
+        if (e->scene->waiting_for_choice()) e->scene->set_pointer(x, y, e->pointer_down);
         return env->NewStringUTF("");
     }
     const bool was_down = e->pointer_down;
     e->pointer_down = false;
     if (action != 1 || !was_down) {
         if (action == 3) e->scene->set_pointer(-1, -1, false);
-        e->pressed_action.clear();
-        e->pressed_widget = false;
-        e->pressed_choice = -1;
+        clear_pressed(e);
         return env->NewStringUTF("");
     }
     std::string message;
@@ -1599,68 +1672,19 @@ Java_org_dc4engine_Dc4Activity_dc4Touch(JNIEnv* env, jobject thiz, jint action, 
     } else if (!e->pressed_action.empty() || e->pressed_widget || over_widget(e, x, y)) {
         const auto* tag = e->scene->hit_test(x, y);
         if (tag && *tag == e->pressed_action) {
-            if (*tag == ":disabled") {
-                // Consume disabled toolbar taps without advancing the scene or
-                // reporting an unsupported shell action.
-            } else if ((e->scene->save_format_version() & 0xFFFF) == 0x9F9A &&
-                    (*tag == "gomenu02" || (*tag == "load" &&
-                        (e->scene->script_name() == "main.mes" ||
-                         e->scene->script_name() == "MAIN.mes")))) {
-                // The title script draws Load's background; Java supplies its slots.
-                message = ":dl";
-            } else if (e->scene->handle_dalsegno_action(*tag)) {
-                if (e->pressed_action != ":dsreplayno") begin_line(e);
-            } else if (*tag == ":voice" || *tag == ":torisetu" || *tag == ":t") {
-                message = e->scene->replay_voice() ? ":voice" : "No voice on this line";
-            } else if (*tag == ":sidebar") {
-                e->scene->set_sidebar_visible(!e->scene->sidebar_visible());
-            } else if (*tag == ":n") {
-                e->scene->toggle_taskbar();
-            } else if (*tag == ":off" || *tag == ":close" || *tag == ":clear" || *tag == ":change") {
-                e->scene->set_message_visible(!e->scene->message_visible());
-            } else if (*tag == ":auto" || *tag == ":rapid" || *tag == ":skip" ||
-                       *tag == ":backlog" || *tag == ":qs" || *tag == ":ql" ||
-                       *tag == ":ds" || *tag == ":dl" || *tag == ":option" || *tag == ":aaconfig" || *tag == ":aatitle" ||
-                       *tag == ":aaload" || *tag == ":aasave" || *tag == ":aaqload" ||
-                       *tag == ":aaqsave" || *tag == ":aaskip" || *tag == ":qsave" ||
-                       *tag == ":full" || *tag == ":menu" || *tag == ":change" ||
-                       *tag == ":sidebarclose" || *tag == ":sidebarwin" ||
-                       *tag == ":up" || *tag == ":down" || *tag == ":aalog" ||
-                       *tag == ":aawin_size" || *tag == ":namegiven" || *tag == ":namefamily" || *tag == ":nameedit") {
-                // Shell-level actions (auto/skip/backlog/save UI) dispatch in Java.
-                e->pressed_action.clear();
-                e->pressed_widget = false;
-                e->pressed_choice = -1;
-                return env->NewStringUTF(tag->c_str());
-            } else if (!tag->empty() && (*tag)[0] != ':') {
-                if ((*tag == "end" || *tag == "quit") &&
-                        (e->scene->save_format_version() & 0xFFFF) != 0x9F9A) {
-                    e->pressed_action.clear();
-                    e->pressed_widget = false;
-                    e->pressed_choice = -1;
-                    return env->NewStringUTF("quit");
-                } else if (*tag == e->scene->dalsegno_back_action() && resume_dalsegno_config(e)) {
-                } else if (e->scene->has_label(*tag)) {
-                    const std::string target = *tag;
-                    if (e->scene->jump_to_label(target) && !advance_scene(e)) message = stopped_message(e);
-                } else {
-                    std::string p = e->data_dir + "/MES/" + *tag + ".mes";
-                    if (e->scene->load_script(p)) {
-                        advance_scene(e);
-                    }
-                }
-            } else message = "Not available on Android: " + *tag;
+            bool return_immediate = false;
+            message = dispatch_touch_tag(e, *tag, &return_immediate);
+            if (return_immediate) {
+                clear_pressed(e);
+                return env->NewStringUTF(message.c_str());
+            }
         }
     } else if (x >= 0 && x < dc4scene::kScreenW && y >= 0 && y < dc4scene::kScreenH) {
-        if (e->scene->dalsegno_menu_active()) {
-            // Scripted menu background taps must not enter the attract movie.
-        } else {
-            if (!Java_org_dc4engine_Dc4Activity_dc4Advance(env, thiz)) message = stopped_message(e);
+        if (!e->scene->dalsegno_menu_active() && !Java_org_dc4engine_Dc4Activity_dc4Advance(env, thiz)) {
+            message = stopped_message(e);
         }
     }
-    e->pressed_action.clear();
-    e->pressed_widget = false;
-    e->pressed_choice = -1;
+    clear_pressed(e);
     if ((e->scene->save_format_version() & 0xFFFF) == 0x9F9A) {
         e->scene->set_pointer(-1, -1, false);
         save_profile(e);
@@ -1675,34 +1699,23 @@ Java_org_dc4engine_Dc4Activity_dc4SetPaused(JNIEnv* env, jobject, jboolean pause
     if (!e || !e->scene || e->paused == bool(paused)) return env->NewStringUTF("");
     std::string message;
     e->pointer_down = false;
-    e->pressed_action.clear();
-    e->pressed_widget = false;
-    e->pressed_choice = -1;
+    clear_pressed(e);
     e->scene->set_pointer(-1, -1, false);
     e->scene->minigame_pointer(3, -1, -1);
     e->scene->handle_slider_touch(3, -1, -1);
     e->menu.cancel_pointer(); e->menu_down = false;
     e->save_screen.cancel_pointer(); e->save_down = false;
-    if(paused){answer_confirm(e,false);e->menu.answer_confirmation(false);e->save_screen.cancel_confirm();}
-    const auto now=Clock::now();
-    if(paused) e->pause_started=now;
-    else e->line_start+=now-e->pause_started;
+    if (paused) { answer_confirm(e, false); e->menu.answer_confirmation(false); e->save_screen.cancel_confirm(); }
+    const auto now = Clock::now();
+    if (paused) e->pause_started = now;
+    else e->line_start += now - e->pause_started;
     e->movie.set_paused(paused || e->movie_suspended);
     if (!e->audio.set_device_paused(paused)) message = "Audio device pause/resume failed";
     e->paused = paused; e->tick = Clock::now();
     if (paused) {
         save_profile(e);
-        const auto path = jstr_to_std(env, checkpoint);
-        if (!path.empty() && (e->dc2ty_title_exit_pending || e->scene->save_load_allowed())) {
-            if (e->in_game && !e->dc2ty_title_exit_pending && !e->scene->scene_ended()) {
-                if (!e->scene->save_state(path)) {
-                    message = "Cannot keep paused session: " + e->scene->last_error();
-                    std::error_code ec; std::filesystem::remove(path,ec);
-                }
-            } else {
-                std::error_code ec; std::filesystem::remove(path, ec);
-            }
-        }
+        const std::string checkpoint_err = save_pause_checkpoint(e, jstr_to_std(env, checkpoint));
+        if (!checkpoint_err.empty()) message = checkpoint_err;
     }
     if (!message.empty()) LOGE("%s", message.c_str());
     return env->NewStringUTF(message.c_str());

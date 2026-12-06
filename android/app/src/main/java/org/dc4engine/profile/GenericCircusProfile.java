@@ -107,24 +107,6 @@ public final class GenericCircusProfile implements GameProfile {
     }
 
     @Override
-    public String resolveScenarioTitle(String scriptName, String language, Map<String, String> exeTitles, Map<String, String> jpToIdTitles) {
-        if (scriptName == null || scriptName.isEmpty()) return "";
-        String sLower = scriptName.toLowerCase(Locale.ROOT);
-        if (sLower.endsWith(".mes")) sLower = sLower.substring(0, sLower.length() - 4);
-        if (exeTitles != null) {
-            String jp = exeTitles.get(sLower);
-            if (jp != null && !jp.isEmpty()) {
-                if ("id".equalsIgnoreCase(language) && jpToIdTitles != null) {
-                    String id = jpToIdTitles.get(jp);
-                    if (id != null && !id.isEmpty()) return id;
-                }
-                return jp;
-            }
-        }
-        return scriptName;
-    }
-
-    @Override
     public List<String> getStandardScanPaths() {
         return Arrays.asList(
             "DC3/AdvData", "DC3/Advdata",
@@ -153,82 +135,5 @@ public final class GenericCircusProfile implements GameProfile {
             "Games/DSIF/AdvData", "Games/DSIF/Advdata",
             "AdvData", "Advdata"
         );
-    }
-
-    @Override
-    public List<File> getMovieSearchDirs(File dataRoot, String language) {
-        List<File> dirs = new ArrayList<>();
-        if (dataRoot == null) return dirs;
-        File root = dataRoot;
-        if (dataRoot.getName().equalsIgnoreCase("AdvData") || dataRoot.getName().equalsIgnoreCase("Advdata") ||
-            dataRoot.getName().equalsIgnoreCase("id_data") || dataRoot.getName().equalsIgnoreCase("eng_data")) {
-            File parent = dataRoot.getParentFile();
-            if (parent != null) root = parent;
-        }
-
-        String lang = language != null ? language.toLowerCase(Locale.ROOT) : "jp";
-
-        String[] movieSubDirs = new String[]{"MOVIE", "Movie", "movie", "MOVIES", "Movies", "movies"};
-
-        if ("id".equals(lang)) {
-            for (String idCandidate : new String[]{"id_Data", "id_data", "ID_DATA", "Id_Data", "id", "ID"}) {
-                for (String sub : movieSubDirs) {
-                    File d = new File(new File(root, idCandidate), sub);
-                    if (d.isDirectory() && !dirs.contains(d)) dirs.add(d);
-                    File d2 = new File(new File(dataRoot, idCandidate), sub);
-                    if (d2.isDirectory() && !dirs.contains(d2)) dirs.add(d2);
-                }
-            }
-        } else if ("en".equals(lang)) {
-            for (String enCandidate : new String[]{"eng_Data", "eng_data", "ENG_DATA", "Eng_Data", "en_Data", "en_data", "en", "EN"}) {
-                for (String sub : movieSubDirs) {
-                    File d = new File(new File(root, enCandidate), sub);
-                    if (d.isDirectory() && !dirs.contains(d)) dirs.add(d);
-                    File d2 = new File(new File(dataRoot, enCandidate), sub);
-                    if (d2.isDirectory() && !dirs.contains(d2)) dirs.add(d2);
-                }
-            }
-        }
-
-        for (String advCandidate : new String[]{"AdvData", "Advdata", "advdata", "ADVDATA", ""}) {
-            for (String sub : movieSubDirs) {
-                File d = advCandidate.isEmpty() ? new File(root, sub) : new File(new File(root, advCandidate), sub);
-                if (d.isDirectory() && !dirs.contains(d)) dirs.add(d);
-                File d2 = advCandidate.isEmpty() ? new File(dataRoot, sub) : new File(new File(dataRoot, advCandidate), sub);
-                if (d2.isDirectory() && !dirs.contains(d2)) dirs.add(d2);
-            }
-        }
-
-        return dirs;
-    }
-
-    @Override
-    public File resolveMovieFile(File dataRoot, String language, String assetName) {
-        if (assetName == null || assetName.isEmpty()) return null;
-        String clean = assetName.replace('\\', '/');
-        if (clean.startsWith("MOVIE/") || clean.startsWith("movie/") || clean.startsWith("Movie/")) {
-            clean = clean.substring(6);
-        }
-        int dot = clean.lastIndexOf('.');
-        String stem = dot > 0 ? clean.substring(0, dot) : clean;
-
-        String[] exts = new String[]{".mpg", ".MPG", ".mpeg", ".MPEG", ".mp4", ".MP4", ".ogv", ".mkv", ".avi"};
-
-        List<File> searchDirs = getMovieSearchDirs(dataRoot, language);
-        for (File dir : searchDirs) {
-            for (String ext : exts) {
-                File candidate = new File(dir, stem + ext);
-                if (candidate.isFile() && candidate.length() > 0) {
-                    return candidate;
-                }
-            }
-            if (dot > 0) {
-                File candidate = new File(dir, clean);
-                if (candidate.isFile() && candidate.length() > 0) {
-                    return candidate;
-                }
-            }
-        }
-        return null;
     }
 }

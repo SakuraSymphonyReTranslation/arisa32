@@ -10,17 +10,16 @@ import java.util.Map;
 
 public final class Dc2DearestMarriageProfile implements GameProfile {
     public static final String ID = "dc2dm";
-    private final GenericCircusProfile common = new GenericCircusProfile();
 
     @Override public String getId() { return ID; }
     @Override public String getDisplayName() { return "D.C. II Dearest Marriage ~Da Capo II Dearest Marriage~"; }
 
     @Override public boolean matches(File dataRoot, String titleOrPath) {
         if (dataRoot != null) {
-            File mes = Dc2PlusCommunicationProfile.child(dataRoot, "MES");
+            File mes = GameDataFiles.child(dataRoot, "MES");
             if (!mes.isDirectory())
-                mes = Dc2PlusCommunicationProfile.child(Dc2PlusCommunicationProfile.child(dataRoot, "AdvData"), "MES");
-            File main = Dc2PlusCommunicationProfile.child(mes, "main.mes");
+                mes = GameDataFiles.child(GameDataFiles.child(dataRoot, "AdvData"), "MES");
+            File main = GameDataFiles.child(mes, "main.mes");
             if (main != null && main.isFile()) {
                 try (RandomAccessFile in = new RandomAccessFile(main, "r")) {
                     long count = Integer.toUnsignedLong(Integer.reverseBytes(in.readInt()));
@@ -48,7 +47,7 @@ public final class Dc2DearestMarriageProfile implements GameProfile {
     }
     @Override public File resolveLatestSaveCopy(File dir) { return NativeSaveFiles.latestCopy(dir, "DC2DM"); }
     @Override public File resolveAutoSaveFile(File dir) {
-        File nativeSave = Dc2PlusCommunicationProfile.child(dir, "DC2DM02.dat");
+        File nativeSave = GameDataFiles.child(dir, "DC2DM02.dat");
         return nativeSave != null && nativeSave.isFile() ? nativeSave : GameProfile.super.resolveAutoSaveFile(dir);
     }
     @Override public File saveTarget(File dir, int slot) {
@@ -59,18 +58,7 @@ public final class Dc2DearestMarriageProfile implements GameProfile {
     }
     @Override public boolean isNativeSaveFile(String name) { return NativeSaveFiles.accepts(name, "DC2DM"); }
 
-    @Override public String resolveScenarioTitle(String script, String language,
-            Map<String, String> exeTitles, Map<String, String> jpToIdTitles) {
-        return common.resolveScenarioTitle(script, language, exeTitles, jpToIdTitles);
-    }
-
     @Override public List<String> getStandardScanPaths() {
         return Arrays.asList("DC2DM/AdvData", "DC2DM/Advdata", "Games/DC2DM/AdvData", "Games/DC2DM/Advdata");
-    }
-    @Override public List<File> getMovieSearchDirs(File root, String language) {
-        return common.getMovieSearchDirs(root, language);
-    }
-    @Override public File resolveMovieFile(File root, String language, String asset) {
-        return common.resolveMovieFile(root, language, asset);
     }
 }

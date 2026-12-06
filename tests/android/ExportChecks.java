@@ -24,6 +24,47 @@ public final class ExportChecks {
         }
         return entries;
     }
+    private static void checkImportFailures(File root) throws IOException {
+        File source = Files.createDirectory(new File(root, "folder-import").toPath()).toFile();
+        File nested = Files.createDirectory(new File(source, "SaveData").toPath()).toFile();
+        File dest = Files.createDirectory(new File(root, "folder-import-target").toPath()).toFile();
+        byte[] original = {1, 2};
+        byte[] replacement = {3, 4};
+        Files.write(new File(nested, "DC401.dat").toPath(), replacement);
+        Files.write(new File(source, "DC401.dat").toPath(), original);
+        Files.write(new File(source, "DC402.dat").toPath(), original);
+        Files.createFile(new File(nested, "DC403.dat").toPath());
+        File blocked = Files.createDirectory(new File(dest, "DC404.dat").toPath()).toFile();
+        File retained = new File(blocked, "retained");
+        Files.write(retained.toPath(), original);
+        Files.write(new File(nested, "DC404.dat").toPath(), replacement);
+
+        check(SaveArchive.importDirectory(source, dest) == 2, "only committed folder imports count");
+        check(Arrays.equals(Files.readAllBytes(new File(dest, "DC401.dat").toPath()), replacement),
+                "nested save wins over the duplicate at the root");
+        check(Arrays.equals(Files.readAllBytes(new File(dest, "DC402.dat").toPath()), original),
+                "root save is imported after a blocked file");
+        check(!new File(dest, "DC403.dat").exists(), "empty saves are skipped");
+        check(Arrays.equals(Files.readAllBytes(retained.toPath()), original),
+                "failed folder replacement retains destination data");
+
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (ZipOutputStream zip = new ZipOutputStream(bytes)) {
+            zip.putNextEntry(new ZipEntry(blocked.getName()));
+            zip.write(replacement);
+        }
+        boolean failed = false;
+        try {
+            SaveArchive.read(new ByteArrayInputStream(bytes.toByteArray()), dest, null, null);
+        } catch (IOException expected) {
+            failed = true;
+        }
+        check(failed && Arrays.equals(Files.readAllBytes(retained.toPath()), original),
+                "failed archive replacement retains destination data");
+        check(dest.list((dir, name) -> name.endsWith(".tmp")).length == 0,
+                "failed imports clean up their temporary files");
+    }
+
     public static void main(String[] args) throws Exception {
         File root = Files.createTempDirectory("arisa-export-check-").toFile();
         try {
@@ -90,7 +131,8 @@ public final class ExportChecks {
                 }, saves, null, null, true, (name, done, total) -> { if (name == null) completed[0] = true; });
             } catch (IOException expected) { rejected = true; }
             check(rejected && !completed[0], "failed destination never reports completion");
-            System.out.println("PASS: " + assertions + " export checks");
+            checkImportFailures(root);
+            System.out.println("PASS: " + assertions + " export and import checks");
         } finally { SaveArchive.removeTree(root); }
     }
 }

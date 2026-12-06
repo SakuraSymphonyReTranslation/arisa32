@@ -38,43 +38,28 @@ public final class Dc4Profile implements GameProfile {
     @Override
     public boolean matches(File dataRoot, String pathLower) {
         if (dataRoot == null && pathLower == null) return false;
-        String p = pathLower != null ? pathLower.toLowerCase(Locale.ROOT) : "";
+        String p = GameDataFiles.pathHint(dataRoot, pathLower);
         if (kirikiriTitle(p) != null || kirikiriFolderTitle(dataRoot) != null) return false;
         if (dataRoot != null) {
-            String abs = dataRoot.getAbsolutePath().toLowerCase(Locale.ROOT);
-            File parent = dataRoot.getParentFile();
-            if (parent != null) abs += " " + parent.getName().toLowerCase(Locale.ROOT);
-            p = p.isEmpty() ? abs : p + " " + abs;
-
-            // Reject Plus Harmony explicitly
-            if (p.contains("plus harmony") || p.contains("dc4ph") || p.contains("dc4_ph")) {
-                return false;
-            }
-            if (parent != null && (new File(parent, "DC4PHDL.exe").isFile() || new File(parent, "DC4PHLauncher.exe").isFile())) {
-                return false;
-            }
-
-            File mes = new File(dataRoot, "MES");
-            if (!mes.isDirectory()) {
-                File adv = new File(dataRoot, "AdvData");
-                if (adv.isDirectory()) mes = new File(adv, "MES");
-            }
-            if (mes.isDirectory()) {
-                if (new File(mes, "dc4_asu20190506c.mes").isFile() || new File(mes, "dc4_asu20190511b.mes").isFile()) {
-                    return false;
-                }
-                if (new File(mes, "dc4_kyo20190204a1.mes").isFile() || new File(mes, "dc4_start.mes").isFile()) {
-                    return true;
-                }
-            }
-            File grp = new File(dataRoot, "GRP");
-            File namesDat = new File(grp, "NAMES.DAT");
-            if (!namesDat.isFile()) namesDat = new File(grp, "names.dat");
-            if (namesDat.isFile() && namesDat.length() > 0 && namesDat.length() <= 65000) {
-                return true;
-            }
+            Boolean dataMatch = matchDataDir(dataRoot, p);
+            if (dataMatch != null) return dataMatch;
         }
         return (p.contains("da capo 4") || p.contains("dc4")) && !p.contains("plus harmony") && !p.contains("dc4ph");
+    }
+
+    private static Boolean matchDataDir(File dataRoot, String pathHint) {
+        if (pathHint.contains("plus harmony") || pathHint.contains("dc4ph") || pathHint.contains("dc4_ph")) return false;
+        if (GameDataFiles.hasAnyFile(dataRoot.getParentFile(), "DC4PHDL.exe", "DC4PHLauncher.exe")) return false;
+        File mes = GameDataFiles.mesDir(dataRoot);
+        if (mes.isDirectory()) {
+            if (GameDataFiles.hasAnyFile(mes, "dc4_asu20190506c.mes", "dc4_asu20190511b.mes")) return false;
+            if (GameDataFiles.hasAnyFile(mes, "dc4_kyo20190204a1.mes", "dc4_start.mes")) return true;
+        }
+        File grp = new File(dataRoot, "GRP");
+        File namesDat = new File(grp, "NAMES.DAT");
+        if (!namesDat.isFile()) namesDat = new File(grp, "names.dat");
+        if (namesDat.isFile() && namesDat.length() > 0 && namesDat.length() <= 65000) return true;
+        return null;
     }
 
     @Override
@@ -130,87 +115,5 @@ public final class Dc4Profile implements GameProfile {
             "Download/DC4/Advdata",
             "Download/D.C.4 Da Capo 4/AdvData"
         );
-    }
-
-    @Override
-    public List<File> getMovieSearchDirs(File dataRoot, String language) {
-        List<File> dirs = new ArrayList<>();
-        if (dataRoot == null) return dirs;
-        File root = dataRoot;
-        if (dataRoot.getName().equalsIgnoreCase("AdvData") || dataRoot.getName().equalsIgnoreCase("Advdata") ||
-            dataRoot.getName().equalsIgnoreCase("id_data") || dataRoot.getName().equalsIgnoreCase("eng_data")) {
-            File parent = dataRoot.getParentFile();
-            if (parent != null) root = parent;
-        }
-
-        String lang = language != null ? language.toLowerCase(Locale.ROOT) : "jp";
-
-        String[] movieSubDirs = new String[]{"MOVIE", "Movie", "movie", "MOVIES", "Movies", "movies"};
-
-        // 1. Language patch movie directories first
-        if ("id".equals(lang)) {
-            // ID PATCH -> id_Data/Movie first
-            for (String idCandidate : new String[]{"id_Data", "id_data", "ID_DATA", "Id_Data", "id", "ID"}) {
-                for (String sub : movieSubDirs) {
-                    File d = new File(new File(root, idCandidate), sub);
-                    if (d.isDirectory() && !dirs.contains(d)) dirs.add(d);
-                    File d2 = new File(new File(dataRoot, idCandidate), sub);
-                    if (d2.isDirectory() && !dirs.contains(d2)) dirs.add(d2);
-                }
-            }
-        } else if ("en".equals(lang)) {
-            // ENG PATCH -> eng_Data/Movie first
-            for (String enCandidate : new String[]{"eng_Data", "eng_data", "ENG_DATA", "Eng_Data", "en_Data", "en_data", "en", "EN"}) {
-                for (String sub : movieSubDirs) {
-                    File d = new File(new File(root, enCandidate), sub);
-                    if (d.isDirectory() && !dirs.contains(d)) dirs.add(d);
-                    File d2 = new File(new File(dataRoot, enCandidate), sub);
-                    if (d2.isDirectory() && !dirs.contains(d2)) dirs.add(d2);
-                }
-            }
-        }
-
-        // 2. Fallback to AdvData/Movie (and primary for "jp" / JP (Original))
-        for (String advCandidate : new String[]{"AdvData", "Advdata", "advdata", "ADVDATA", ""}) {
-            for (String sub : movieSubDirs) {
-                File d = advCandidate.isEmpty() ? new File(root, sub) : new File(new File(root, advCandidate), sub);
-                if (d.isDirectory() && !dirs.contains(d)) dirs.add(d);
-                File d2 = advCandidate.isEmpty() ? new File(dataRoot, sub) : new File(new File(dataRoot, advCandidate), sub);
-                if (d2.isDirectory() && !dirs.contains(d2)) dirs.add(d2);
-            }
-        }
-
-        return dirs;
-    }
-
-    @Override
-    public File resolveMovieFile(File dataRoot, String language, String assetName) {
-        if (assetName == null || assetName.isEmpty()) return null;
-        String clean = assetName.replace('\\', '/');
-        if (clean.startsWith("MOVIE/") || clean.startsWith("movie/") || clean.startsWith("Movie/")) {
-            clean = clean.substring(6);
-        }
-        int dot = clean.lastIndexOf('.');
-        String stem = dot > 0 ? clean.substring(0, dot) : clean;
-
-        // Prioritize .mpg over .mp4
-        String[] exts = new String[]{".mpg", ".MPG", ".mpeg", ".MPEG", ".mp4", ".MP4", ".ogv", ".mkv", ".avi"};
-
-        List<File> searchDirs = getMovieSearchDirs(dataRoot, language);
-        for (File dir : searchDirs) {
-            for (String ext : exts) {
-                File candidate = new File(dir, stem + ext);
-                if (candidate.isFile() && candidate.length() > 0) {
-                    return candidate;
-                }
-            }
-            if (dot > 0) {
-                File candidate = new File(dir, clean);
-                if (candidate.isFile() && candidate.length() > 0) {
-                    return candidate;
-                }
-            }
-        }
-        return null;
     }
 }

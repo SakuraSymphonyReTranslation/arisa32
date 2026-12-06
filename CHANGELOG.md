@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.8 - 2026-12-06
+
+[Bahasa Indonesia](docs/releases/v0.7.8/id.md) | [English](docs/releases/v0.7.8/en.md)
+
+- **D.C. II Dearest Marriage** menampilkan judul asli dan memutar langsung seluruh 73 lagu di Music Mode, termasuk lagu opening 068, 069, 070, dan lagu 047, sesuai layanan 213 pada `DC2DM.EXE`.
+- **Impor save Android** pada folder langsung, pemilih folder SAF, dan ZIP memakai penggantian berkas atomik sehingga save lama tetap utuh jika penyalinan gagal, serta menjaga prioritas subfolder `SaveData`/`SaveGame` di SAF.
+- **Deteksi koleksi dan profil** menyatukan pencocokan preset (`GameTitle`), pencarian video (`MovieFiles`), dan judul skenario, serta memperbaiki deteksi folder D.C. III sambil tetap memperlakukannya sebagai dasar JP dengan patch ID/EN opsional.
+- **Struktur kode** meratakan percabangan bersarang panjang pada `Arisa32Activity`, JNI, dan inti C++ (`scene.cpp`, `scene_state.cpp`, `system_menu.cpp`).
+
 ## 0.7.7 - 2026-11-28
 
 [Bahasa Indonesia](docs/releases/v0.7.7/id.md) | [English](docs/releases/v0.7.7/en.md)

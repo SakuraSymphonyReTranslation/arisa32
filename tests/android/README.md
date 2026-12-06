@@ -482,6 +482,28 @@ use a separate temporary library. As with the other instrumentation modes,
 the runner changes QA launcher preferences; back up and restore those if the
 QA installation has user settings. See `docs/dc4ph-startup-validation.md`.
 
+## SAF save folder import
+
+Build and install the isolated QA application and instrumentation with
+`update-qa.init.gradle`, then run:
+
+```powershell
+adb shell am instrument -w -e saveImportOnly true org.dc4engine.updateqa.test/org.dc4engine.UpdateDialogChecks
+```
+
+`SaveImportChecks` uses a synthetic tree provider owned by the test package
+(`SyntheticSaveDocumentsProvider`) protected by a permission the QA app does
+not hold, plus `SyntheticTreePickerActivity` to issue real cross-package
+`FLAG_GRANT_READ_URI_PERMISSION | FLAG_GRANT_PREFIX_URI_PERMISSION` grants.
+It verifies ungranted-URI rejection, cross-tree isolation, traversal across
+root, `SaveData`/`SaveGame`, `AdvData`, DC4-named folders, and nested level-2
+save directories, duplicate-filename precedence regardless of cursor order,
+0-byte files, open failures, mid-stream FUSE `EIO` read failures, blocked
+destinations at all three levels, temp-file cleanup, `directPath` fallback,
+and the `Arisa32Activity.confirmImport()` / `onActivityResult()` flow.
+Uninstall only `org.dc4engine.updateqa.test` and `org.dc4engine.updateqa` when
+finished.
+
 ## DC2DM save and progress probe
 
 Use an arm64 device, a built APK, and a local copy of the PC SaveData folder:

@@ -42,7 +42,7 @@ public interface GameProfile {
     default File resolveLatestSaveCopy(File savesDir) { return null; }
 
     default File resolveAutoSaveFile(File savesDir) {
-        return savesDir == null ? null : Dc2PlusCommunicationProfile.child(savesDir, "autosave.dc4sav");
+        return savesDir == null ? null : GameDataFiles.child(savesDir, "autosave.dc4sav");
     }
 
     /** Write target, independent of an existing legacy snapshot. -1 means quicksave. */
@@ -62,7 +62,9 @@ public interface GameProfile {
     boolean isNativeSaveFile(String filename);
 
     /** Resolves localized chapter title from script name and dictionaries. */
-    String resolveScenarioTitle(String scriptName, String language, Map<String, String> exeTitles, Map<String, String> jpToIdTitles);
+    default String resolveScenarioTitle(String scriptName, String language, Map<String, String> exeTitles, Map<String, String> jpToIdTitles) {
+        return ScenarioTitles.standardTitle(scriptName, language, exeTitles, jpToIdTitles);
+    }
 
     /** Standard scan paths relative to storage volume roots. */
     List<String> getStandardScanPaths();
@@ -73,10 +75,14 @@ public interface GameProfile {
      * - ENG PATCH ("en"): eng_Data/Movie first, fallback to AdvData/Movie.
      * - JP (Original) ("jp"): AdvData/Movie directly.
      */
-    List<File> getMovieSearchDirs(File dataRoot, String language);
+    default List<File> getMovieSearchDirs(File dataRoot, String language) {
+        return MovieFiles.searchDirs(dataRoot, language);
+    }
 
     /** Resolves movie file path prioritizing .mpg format according to patch rules. */
-    File resolveMovieFile(File dataRoot, String language, String assetName);
+    default File resolveMovieFile(File dataRoot, String language, String assetName) {
+        return MovieFiles.resolve(this, dataRoot, language, assetName);
+    }
 
     /**
      * Active rendered frame rectangle within the 1280x720 canvas.

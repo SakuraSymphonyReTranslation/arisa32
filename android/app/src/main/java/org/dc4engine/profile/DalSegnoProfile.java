@@ -29,10 +29,17 @@ public final class DalSegnoProfile implements GameProfile {
     @Override
     public File resolveDefaultFont(File dataRoot) {
         if (dataRoot == null) return null;
-        File grp = GameDataFiles.child(dataRoot, "GRP");
-        if (!grp.isDirectory()) grp = GameDataFiles.child(GameDataFiles.child(dataRoot, "AdvData"), "GRP");
-        File font = GameDataFiles.child(grp, "mplus-1c-heavy.ttf");
+        File font = fontIn(dataRoot);
+        if (font.isFile()) return font;
+        File root = GameDataFiles.gameRoot(dataRoot);
+        font = fontIn(GameDataFiles.child(root, "AdvData"));
+        if (font.isFile()) return font;
+        font = fontIn(root);
         return font.isFile() ? font : null;
+    }
+
+    private static File fontIn(File dataRoot) {
+        return GameDataFiles.child(GameDataFiles.child(dataRoot, "GRP"), "mplus-1c-heavy.ttf");
     }
 
     @Override
@@ -40,109 +47,58 @@ public final class DalSegnoProfile implements GameProfile {
         if (dataRoot == null && pathLower == null) return false;
         if (isInFuture(dataRoot, pathLower)) return false;
         if (hasNativeScenario(dataRoot)) return true;
-        if (dataRoot != null) {
-            File mes = GameDataFiles.child(dataRoot, "MES");
-            if (!mes.isDirectory()) mes = GameDataFiles.child(GameDataFiles.child(dataRoot, "AdvData"), "MES");
-            if (GameDataFiles.child(mes, "main.mes").isFile()) return false;
-        }
-        String p = pathLower != null ? pathLower : "";
-        if (dataRoot != null) {
-            String abs = dataRoot.getAbsolutePath().toLowerCase(Locale.ROOT);
-            File parent = dataRoot.getParentFile();
-            if (parent != null) abs += " " + parent.getName().toLowerCase(Locale.ROOT);
-            p = p.isEmpty() ? abs : p + " " + abs;
-        }
-
-        // Early reject: Da Capo family, D.S. in Future, etc.
-        if (p.contains("plus harmony") || p.contains("dc4") || p.contains("da capo") ||
-            Dc4Profile.kirikiriTitle(p) != null || p.contains("dc3") || p.contains("dc2") ||
-            p.contains("dcpc") || p.contains("dcas") || p.contains("dcdx") ||
-            p.contains("future") || p.contains("dsif")) {
+        if (dataRoot != null && GameDataFiles.child(GameDataFiles.mesDir(dataRoot), "main.mes").isFile()) {
             return false;
         }
-
+        String p = GameDataFiles.pathHint(dataRoot, pathLower);
+        if (isExcludedDaCapoPath(p)) return false;
         if (dataRoot != null) {
-            File parent = dataRoot.getParentFile();
-
-            // Reject if Da Capo executables exist
-            if (parent != null && (new File(parent, "DC4PHDL.exe").isFile() ||
-                                   new File(parent, "DC4PHLauncher.exe").isFile() ||
-                                   new File(parent, "DC4.exe").isFile() ||
-                                   new File(parent, "DC4Launcher.exe").isFile())) {
-                return false;
-            }
-            if (new File(dataRoot, "DC4PHDL.exe").isFile() ||
-                new File(dataRoot, "DC4PHLauncher.exe").isFile() ||
-                new File(dataRoot, "DC4.exe").isFile() ||
-                new File(dataRoot, "DC4Launcher.exe").isFile()) {
-                return false;
-            }
-
-            // Reject if MES scripts are Da Capo scripts
-            File mes = new File(dataRoot, "MES");
-            if (!mes.isDirectory()) {
-                File adv = new File(dataRoot, "AdvData");
-                if (!adv.isDirectory()) adv = new File(dataRoot, "Advdata");
-                if (adv.isDirectory()) mes = new File(adv, "MES");
-            }
-            if (mes.isDirectory()) {
-                File[] mesFiles = mes.listFiles();
-                if (mesFiles != null) {
-                    for (File mf : mesFiles) {
-                        String mn = mf.getName().toLowerCase(Locale.ROOT);
-                        if (mn.startsWith("dc4_") || mn.startsWith("dc3_") || mn.startsWith("dc2_") || mn.startsWith("dc_")) {
-                            return false;
-                        }
-                    }
-                }
-            }
-
-            // 1. Executable checks for Dal Segno
-            if (parent != null && (new File(parent, "DSAO.exe").isFile() ||
-                                   new File(parent, "DSAO_directX_check.exe").isFile())) {
-                return true;
-            }
-            if (new File(dataRoot, "DSAO.exe").isFile() ||
-                new File(dataRoot, "DSAO_directX_check.exe").isFile()) {
-                return true;
-            }
-
-            // 2. MES scripts check (ds_*.mes or Dal Segno bytecode version 0x009F9A)
-            if (mes.isDirectory()) {
-                File[] mesFiles = mes.listFiles();
-                if (mesFiles != null) {
-                    for (File mf : mesFiles) {
-                        String mn = mf.getName().toLowerCase(Locale.ROOT);
-                        if (mf.isFile() && mn.equals("ds_1129b_cm.mes")) {
-                            return true;
-                        }
-                    }
-                }
-            }
-
-            // 3. MangaGamer Dal Segno asset checks: only if path or assets clearly indicate Dal Segno
-            boolean hasDsPath = p.contains("dal segno") || p.contains("dsao") || p.contains("[mangagamer] d.s.");
-            if (hasDsPath) {
-                File grp = new File(dataRoot, "GRP");
-                if (!grp.isDirectory()) {
-                    File adv = new File(dataRoot, "AdvData");
-                    if (!adv.isDirectory()) adv = new File(dataRoot, "Advdata");
-                    if (adv.isDirectory()) grp = new File(adv, "GRP");
-                }
-                if (grp.isDirectory()) {
-                    File sys = new File(grp, "SYSTEM");
-                    if (!sys.isDirectory()) sys = new File(grp, "system");
-                    if (sys.isDirectory() && (new File(sys, "mangagamer.CRX").isFile() || new File(sys, "mangagamer.crx").isFile())) {
-                        return true;
-                    }
-                    if (new File(grp, "mplus-1c-heavy.ttf").isFile()) {
-                        return true;
-                    }
-                }
-            }
+            Boolean dataMatch = matchDataDir(dataRoot, p);
+            if (dataMatch != null) return dataMatch;
         }
+        return isDalSegnoPath(p);
+    }
 
+    private static boolean isExcludedDaCapoPath(String p) {
+        return p.contains("plus harmony") || p.contains("dc4") || p.contains("da capo") || p.contains("d.c.")
+                || Dc4Profile.kirikiriTitle(p) != null || p.contains("dc3") || p.contains("dc2")
+                || p.contains("dcpc") || p.contains("dcas") || p.contains("dcdx")
+                || p.contains("future") || p.contains("dsif");
+    }
+
+    private static boolean isDalSegnoPath(String p) {
         return p.contains("dal segno") || p.contains("dsao") || p.contains("[mangagamer] d.s.");
+    }
+
+    private static Boolean matchDataDir(File dataRoot, String pathHint) {
+        File parent = dataRoot.getParentFile();
+        String[] dc4Exes = {"DC4PHDL.exe", "DC4PHLauncher.exe", "DC4.exe", "DC4Launcher.exe"};
+        if (GameDataFiles.hasAnyFile(parent, dc4Exes) || GameDataFiles.hasAnyFile(dataRoot, dc4Exes)) {
+            return false;
+        }
+        File mes = GameDataFiles.mesDir(dataRoot);
+        if (GameDataFiles.hasEntryWithPrefix(mes, "dc4_", "dc3_", "dc2_", "dc_")) return false;
+        String[] dsExes = {"DSAO.exe", "DSAO_directX_check.exe"};
+        if (GameDataFiles.hasAnyFile(parent, dsExes) || GameDataFiles.hasAnyFile(dataRoot, dsExes)) {
+            return true;
+        }
+        if (mes.isDirectory() && GameDataFiles.child(mes, "ds_1129b_cm.mes").isFile()) return true;
+        if (isDalSegnoPath(pathHint) && hasMangaGamerAssets(dataRoot)) return true;
+        return null;
+    }
+
+    private static boolean hasMangaGamerAssets(File dataRoot) {
+        File grp = new File(dataRoot, "GRP");
+        if (!grp.isDirectory()) {
+            File adv = new File(dataRoot, "AdvData");
+            if (!adv.isDirectory()) adv = new File(dataRoot, "Advdata");
+            if (adv.isDirectory()) grp = new File(adv, "GRP");
+        }
+        if (!grp.isDirectory()) return false;
+        File sys = new File(grp, "SYSTEM");
+        if (!sys.isDirectory()) sys = new File(grp, "system");
+        if (sys.isDirectory() && GameDataFiles.hasAnyFile(sys, "mangagamer.CRX", "mangagamer.crx")) return true;
+        return new File(grp, "mplus-1c-heavy.ttf").isFile();
     }
 
     @Override
@@ -194,24 +150,6 @@ public final class DalSegnoProfile implements GameProfile {
     @Override
     public boolean isNativeSaveFile(String name) {
         return NativeSaveFiles.accepts(name, "DSAO");
-    }
-
-    @Override
-    public String resolveScenarioTitle(String scriptName, String language, Map<String, String> exeTitles, Map<String, String> jpToIdTitles) {
-        if (scriptName == null || scriptName.isEmpty()) return "";
-        String sLower = scriptName.toLowerCase(Locale.ROOT);
-        if (sLower.endsWith(".mes")) sLower = sLower.substring(0, sLower.length() - 4);
-        if (exeTitles != null) {
-            String jp = exeTitles.get(sLower);
-            if (jp != null && !jp.isEmpty()) {
-                if ("id".equalsIgnoreCase(language) && jpToIdTitles != null) {
-                    String id = jpToIdTitles.get(jp);
-                    if (id != null && !id.isEmpty()) return id;
-                }
-                return jp;
-            }
-        }
-        return scriptName;
     }
 
     public static boolean isInFuture(File root, String titleOrPath) {
@@ -279,12 +217,7 @@ public final class DalSegnoProfile implements GameProfile {
     public List<File> getMovieSearchDirs(File dataRoot, String language) {
         List<File> dirs = new ArrayList<>();
         if (dataRoot == null) return dirs;
-        File root = dataRoot;
-        if (dataRoot.getName().equalsIgnoreCase("AdvData") || dataRoot.getName().equalsIgnoreCase("Advdata") ||
-            dataRoot.getName().equalsIgnoreCase("id_data") || dataRoot.getName().equalsIgnoreCase("eng_data")) {
-            File parent = dataRoot.getParentFile();
-            if (parent != null) root = parent;
-        }
+        File root = GameDataFiles.gameRoot(dataRoot);
 
         String[] movieSubDirs = new String[]{"MOVIE", "Movie", "movie", "MOVIES", "Movies", "movies"};
         for (String sub : movieSubDirs) {
