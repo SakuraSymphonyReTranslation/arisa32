@@ -427,6 +427,30 @@ bool is_dc2pc_game(const std::string& data_dir) {
            fs::is_regular_file(case_path(mes, "ed_erk.mes"), ec);
 }
 
+bool is_dc2fl_game(const std::string& data_dir) {
+    if (data_dir.empty()) return false;
+    const auto mes = case_path(absolute_path(data_dir), "MES");
+    if (mes.empty()) return false;
+    std::error_code ec;
+    if (!fs::is_regular_file(case_path(mes, "sce_sel.mes"), ec) ||
+        !fs::is_regular_file(case_path(mes, "sce_sel01.mes"), ec))
+        return false;
+    std::ifstream in(case_path(mes, "main.mes"), std::ios::binary | std::ios::ate);
+    if (!in || in.tellg() < 8) return false;
+    const auto size = in.tellg();
+    in.seekg(0);
+    unsigned char count_bytes[4];
+    if (!in.read(reinterpret_cast<char*>(count_bytes), 4)) return false;
+    const uint32_t count = uint32_t(count_bytes[0]) | (uint32_t(count_bytes[1]) << 8) |
+        (uint32_t(count_bytes[2]) << 16) | (uint32_t(count_bytes[3]) << 24);
+    const uint64_t offset = 4 + uint64_t(count) * 4;
+    if (count > 0x100000 || offset + 2 > uint64_t(size)) return false;
+    in.seekg(std::streamoff(offset));
+    unsigned char version[2];
+    return in.read(reinterpret_cast<char*>(version), 2) &&
+           version[0] == 0x69 && version[1] == 0x9C;
+}
+
 bool is_dalsegno_in_future_game(const std::string& data_dir) {
     const auto path = folded(data_dir);
     if (path.find("dsif") != std::string::npos || path.find("in future") != std::string::npos ||

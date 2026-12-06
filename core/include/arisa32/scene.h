@@ -588,7 +588,8 @@ private:
     void sync_dalsegno_audio_setting(uint16_t bank, uint16_t index);
     void update_dalsegno_music();
     bool touch_dalsegno_music_scroll(int action, int x, int y);
-    bool restore_dc2pc_pc_save(const std::vector<uint8_t>& bytes, std::string* error, bool ty = false);
+    bool restore_dc2pc_pc_save(const std::vector<uint8_t>& bytes, std::string* error,
+                               bool ty = false, bool fl = false);
     bool restore_dc2dm_pc_save(const std::vector<uint8_t>& bytes, std::string* error);
     bool capture_dalsegno_pc_save(std::vector<uint8_t>* bytes, std::string* error);
     bool restore_dalsegno_pc_save(const std::vector<uint8_t>& bytes, std::string* error);

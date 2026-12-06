@@ -4907,11 +4907,12 @@ UiButton SceneRunner::dc2pc_choice_button(size_t index) const {
 void SceneRunner::draw_dc2pc_choices() {
     const auto& choices = vm_.choices();
     const bool dc2ty = mes_.version == 0x5F69;
+    const bool dc2fl = mes_.version == 0x9C69;
     const int offset_y = dc2dm_ui_ ? 240 - int(choices.size()) * 30 - 64 : 0;
     for (size_t i = 0; i < choices.size(); ++i) {
         const auto b = dc2pc_choice_button(i);
         const bool hover = choice_at(pointer_x_, pointer_y_) == int(i);
-        const int state = hover ? ((dc2dm_ui_ || dc2ty) && pointer_down_ ? 2 : 1) : 0;
+        const int state = hover ? ((dc2dm_ui_ || dc2ty || dc2fl) && pointer_down_ ? 2 : 1) : 0;
         const ChoiceUi* ui = i < dc2pc_choices_.size() ? &dc2pc_choices_[i] : nullptr;
         if (ui && !ui->state[state].empty()) {
             for (size_t n = 0; n < ui->state[state].size(); ++n) {

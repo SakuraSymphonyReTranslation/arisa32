@@ -5,6 +5,7 @@
 #include "arisa32/dc2dm_music_titles.h"
 #include "dc2pc_music.h"
 #include "dc2ty_music.h"
+#include "dc2fl_music.h"
 #include <algorithm>
 #include <array>
 #include <unordered_map>
@@ -269,11 +270,14 @@ constexpr MenuProfile DC2PCMenu{
     dc4::MesProfileId::DC2PC, 800, 600, 0, 23, "", "extra", "option", "init_menu"};
 constexpr MenuProfile DC2TYMenu{
     dc4::MesProfileId::DC2TY, 800, 600, 0, 5, "main", "extra", "option", "init_menu"};
+constexpr MenuProfile DC2FLMenu{
+    dc4::MesProfileId::DC2FL, 800, 600, 0, 20, "main", "extra", "option", "init_menu"};
 constexpr MenuProfile DC2DMMenu{
     dc4::MesProfileId::ClassicDM, 1024, 576, 0, 23, "start_main", "ex_main", "option", "menu1"};
 struct Script {
     bool dc2pc = false;
     bool dc2ty = false;
+    bool dc2fl = false;
     bool dc2dm = false;
     uint32_t version = 0;
     std::vector<Command> code;
@@ -398,9 +402,10 @@ void dc2pc_gallery_bitmap(const dc4scene::Image& image, int width, int height,
 }
 
 struct SystemMenu::Impl {
-    // dc2pc selects the shared 800x600 control layout; dc2ty owns game identity.
+    // dc2pc selects the shared 800x600 control layout; dc2ty/dc2fl own game identity.
     bool dc2pc = false;
     bool dc2ty = false;
+    bool dc2fl = false;
     bool dc2dm = false;
     const MenuProfile* profile = &ModernMenu;
     std::string title_script = "title_00";
@@ -561,7 +566,7 @@ struct SystemMenu::Impl {
         }
         if ((dc2pc || dc2dm) && b == 100 && i >= 100) return 0;
         if (b == 99 && i == 4) return get(99,1);
-        if (!dc2ty && b == 99 && i == 20) return latest;
+        if (!dc2ty && !dc2fl && b == 99 && i == 20) return latest;
         if (b == 99 && i == 21) return quick;
         if (b == 99 && i == 22) return automatic;
         if (dc4_profile && b == 100 && i >= 101 && i <= 108)
@@ -601,8 +606,8 @@ struct SystemMenu::Impl {
         if ((dc2pc || dc2dm) && b == 100 && i >= 100) return;
         vars[{b,i}] = value;
         if ((b==94 || b==95) && i==50) for(int character=0;character<18;++character)vars[{b,character}]=value;
-        if (!dc2dm && !dc2ty && b == 100 && i == 49) vars[{99,11}] = value;
-        if (!dc2dm && !dc2ty && b == 99 && i == 11) vars[{100,49}] = value;
+        if (!dc2dm && !dc2ty && !dc2fl && b == 100 && i == 49) vars[{99,11}] = value;
+        if (!dc2dm && !dc2ty && !dc2fl && b == 99 && i == 11) vars[{100,49}] = value;
     }
     dc4scene::Image* image(const std::string& raw) const {
         std::string name = key(raw);
@@ -638,7 +643,9 @@ struct SystemMenu::Impl {
         result.version = mes.version;
         result.dc2pc = mes.dialect == dc4::MesDialect::ClassicDC2 && mes.version == 0x9969;
         result.dc2ty = mes.dialect == dc4::MesDialect::ClassicDC2 && mes.version == 0x5F69;
-        result.dc2pc = result.dc2pc || result.dc2ty;
+        result.dc2fl = mes.dialect == dc4::MesDialect::ClassicDC2 &&
+                       (mes.version == 0x9C69 || mes.version == 0x6C69);
+        result.dc2pc = result.dc2pc || result.dc2ty || result.dc2fl;
         result.dc2dm = mes.dialect == dc4::MesDialect::ClassicDM;
         dc4::MesStream stream(mes); Command c;
         while (stream.next(&c) && c.op) {
@@ -1368,6 +1375,40 @@ struct SystemMenu::Impl {
 
     void menu_transfer(Opcode, RunState& context, const Command& c) {
         const std::string dest = key(c.str);
+        if (dc2fl) {
+            if (dest == "main") {
+                story_select = false;
+                page = context.entry == "extra" ? Page::Extras : Page::Title;
+                context.finish(run(dest, page == Page::Extras ? "extra" : "main", false,
+                                   context.transfer_depth + 1));
+                return;
+            }
+            if (dest == "sce_sel" || dest == "sce_sel01" || dest == "sce_sel02" || dest == "sce_sel03") {
+                story_select = true;
+                script_name = dest;
+                if (dest != "sce_sel") put(3, 0, 0);
+                context.finish(run(dest, "main", false, context.transfer_depth + 1));
+                return;
+            }
+            if (dest == "option") {
+                if (page != Page::Config) config_return = page;
+                page = Page::Config;
+                context.finish(run(dest, context.entry, context.action, context.transfer_depth + 1));
+                return;
+            }
+            if (dest.rfind("cg_", 0) == 0 || dest.rfind("sce_", 0) == 0 || dest == "music") {
+                story_select = false;
+                page = dest == "music" ? Page::Music : dest.rfind("cg_", 0) == 0 ? Page::Gallery : Page::Scenes;
+                context.finish(run(dest, context.entry, false, context.transfer_depth + 1));
+                return;
+            }
+            if (dest == "load") { context.finish({Type::Load}); return; }
+            if (dest == "save") { context.finish({Type::Save}); return; }
+            story_select = false;
+            context.finish({page == Page::Scenes ? Type::StartScene : Type::NewGame,
+                            -1, c.str, context.entry});
+            return;
+        }
         if (dc2ty && dest == "main") {
             page = context.entry == "extra" ? Page::Extras : Page::Title;
             context.finish(run(dest, page == Page::Extras ? "extra" : "main", false,
@@ -1461,7 +1502,7 @@ struct SystemMenu::Impl {
                 widgets[size_t(context.control)].voice = c.str;
             return;
         }
-        if (context.source->dc2ty && c.raw_op == 0x3D) {
+        if ((context.source->dc2ty || context.source->dc2fl) && c.raw_op == 0x3D) {
             if (context.control >= 0) widgets[size_t(context.control)].voice = c.str;
             return;
         }
@@ -1783,13 +1824,15 @@ struct SystemMenu::Impl {
         put(9, 91, 1);
         clear_layout();
         if (dc2ty && story_select) { story_picker(); return; }
+        if (dc2fl && story_select) { run(script_name, "main", false); return; }
         switch (page) {
         case Page::Title:
             // Main selects the authored DC2PC title variant from progression flags.
             run("main", profile->title_entry, false);
             break;
         case Page::Extras:
-            run(dc2pc && !dc2ty ? title_script : "main", dc2pc && !dc2ty ? "rextra" : profile->extras_entry, false);
+            run(dc2pc && !dc2ty && !dc2fl ? title_script : "main",
+                dc2pc && !dc2ty && !dc2fl ? "rextra" : profile->extras_entry, false);
             break;
         case Page::Config:
             if (dc2pc) {
@@ -1891,11 +1934,12 @@ struct SystemMenu::Impl {
         if (widget.vertical) {
             const int maximum = std::max(0,widget.slider_count-1);
             const int position = std::clamp(y-thumb_grab,widget.slider_left,widget.slider_right);
-            widgets[size_t(id)].thumb_position=dc2pc && !dc2ty && page==Page::Music ? -1 : position;
+            widgets[size_t(id)].thumb_position=dc2pc && !dc2ty && !dc2fl && page==Page::Music ? -1 : position;
             const int value = std::clamp(int(std::lround(double(position-widget.slider_left)*maximum /
                               (widget.slider_right-widget.slider_left))),0,maximum);
             if (value != get(widget.slider_bank,widget.slider_index)) {
                 put(widget.slider_bank,widget.slider_index,value);
+                if (dc2fl && page == Page::Music) put(99, 246, value);
                 legacy_list_rows();
             }
             return {};
@@ -1932,6 +1976,7 @@ bool SystemMenu::load(const std::string& data_dir,std::string* error) {
     p_->confirm.load(data_dir);
     p_->dc2pc = false;
     p_->dc2ty = false;
+    p_->dc2fl = false;
     p_->title_intro = p_->story_select = false;
     p_->profile_loaded = p_->native_settings_imported = false;
     p_->story_duration = 0; p_->story_outgoing.clear();
@@ -1961,11 +2006,12 @@ bool SystemMenu::load(const std::string& data_dir,std::string* error) {
         if (error) *error = p_->last_error;
         return p_->last_error.empty();
     }
-    if (main && main->dc2pc && (main->dc2ty || p_->script("title_00"))) {
+    if (main && main->dc2pc && (main->dc2ty || main->dc2fl || p_->script("title_00"))) {
         p_->dc2pc = true;
         p_->dc2ty = main->dc2ty;
-        p_->profile = p_->dc2ty ? &DC2TYMenu : &DC2PCMenu;
-        p_->title_script = p_->dc2ty ? "main" : "title_00";
+        p_->dc2fl = main->dc2fl;
+        p_->profile = p_->dc2fl ? &DC2FLMenu : p_->dc2ty ? &DC2TYMenu : &DC2PCMenu;
+        p_->title_script = (p_->dc2ty || p_->dc2fl) ? "main" : "title_00";
         for(const auto& v : {std::pair<int,int>{7,25},{8,25},{9,29},{11,8},{12,1},{13,0},{16,8},{17,0},{20,1}})
             p_->vars[{99,v.first}]=v.second;
         if (!p_->names()) { if(error)*error="Invalid classic DAT/names.dat"; return false; }
@@ -2002,10 +2048,11 @@ bool SystemMenu::load(const std::string& data_dir,std::string* error) {
     p_->ready = true; p_->progress_vars(); open(Page::Title); if(error)error->clear(); return true;
 }
 bool SystemMenu::loaded() const { return p_->ready; }
-bool SystemMenu::is_dc2pc() const { return p_->dc2pc && !p_->dc2ty; }
+bool SystemMenu::is_dc2pc() const { return p_->dc2pc && !p_->dc2ty && !p_->dc2fl; }
 bool SystemMenu::is_dc2ty() const { return p_->dc2ty; }
+bool SystemMenu::is_dc2fl() const { return p_->dc2fl; }
 std::string SystemMenu::startup_movie() const {
-    if (!p_->dc2ty) return {};
+    if (!p_->dc2ty && !p_->dc2fl) return {};
     const auto* start=p_->script("start");
     if (start) for(const auto& command:start->code)
         if(command.opcode()==Opcode::MOVIE) return command.str;
@@ -2015,11 +2062,11 @@ void SystemMenu::open_title_intro() {
     open(Page::Title);
     p_->title_intro_elapsed=0;
     p_->title_trail={}; p_->title_trail_step=-1;
-    p_->title_intro=p_->dc2ty && p_->visual_effects_enabled && p_->get(99,10)!=0;
+    p_->title_intro=(p_->dc2ty || p_->dc2fl) && p_->visual_effects_enabled && p_->get(99,10)!=0;
 }
 bool SystemMenu::title_intro_active() const { return p_->title_intro; }
 bool SystemMenu::title_voice_ready() const {
-    return p_->dc2ty && (!p_->title_intro || p_->title_intro_elapsed>=p_->title_intro_ms()-600);
+    return (p_->dc2ty || p_->dc2fl) && (!p_->title_intro || p_->title_intro_elapsed>=p_->title_intro_ms()-600);
 }
 bool SystemMenu::story_picker_active() const { return p_->story_select; }
 SystemMenuPage SystemMenu::page() const { return p_->page; }
@@ -2068,10 +2115,12 @@ void SystemMenu::open(SystemMenuPage page) {
     p_->dc2pc_gallery_rows={};
     if (page == Page::Gallery || page == Page::Scenes) {
         if(p_->dc2pc){p_->put(3,3,0);p_->put(206,80,0);}
+        if(p_->dc2fl && page == Page::Scenes) p_->put(3,8,0);
         p_->put(3,5,0); p_->put(3,6,0);
         p_->put(3,0,0);
-        p_->script_name = page == Page::Gallery ? (p_->dc2ty ? "cg_hyd" : p_->dc2pc ? "cg_otome" : p_->dc2dm ? "cgmode" : "cg_asa")
-                                              : (p_->dc2ty ? "sce_hyd" : p_->dc2pc ? "sce_otome" : p_->dc2dm ? "scemode" : "sce_asa");
+        p_->script_name = page == Page::Gallery
+            ? (p_->dc2fl ? "cg_akn" : p_->dc2ty ? "cg_hyd" : p_->dc2pc ? "cg_otome" : p_->dc2dm ? "cgmode" : "cg_asa")
+            : (p_->dc2fl ? "sce_akn" : p_->dc2ty ? "sce_hyd" : p_->dc2pc ? "sce_otome" : p_->dc2dm ? "scemode" : "sce_asa");
     }
     if (page == Page::Music) {
         p_->put(3,11,p_->music_selected < 0); p_->put(99,179,1);
@@ -2137,7 +2186,7 @@ Action SystemMenu::pointer_up(int x,int y) {
         const auto voice=p_->widgets[size_t(pressed)].voice;
         const auto tag=p_->widgets[size_t(pressed)].tag;
         auto out=p_->slider(pressed,x,y); cancel_pointer();
-        if (p_->dc2ty && tag=="voiceMenu") return activate(tag);
+        if ((p_->dc2ty || p_->dc2fl) && tag=="voiceMenu") return activate(tag);
         if (p_->dc2dm && !voice.empty()) return {Type::PlayVoice,-1,voice,{}};
         return out;
     }
@@ -2193,11 +2242,17 @@ void SystemMenu::scroll(int delta) {
             p_->rebuild(); return;
         }
         if(p_->dc2pc) {
-            p_->put(3,25,std::clamp(p_->get(3,25)+delta*2,0,std::max(0,int(p_->legacy_items.size())-int(p_->legacy_rows.size()))));
+            const int next_top = std::clamp(p_->get(3,25)+delta*2,0,std::max(0,int(p_->legacy_items.size())-int(p_->legacy_rows.size())));
+            p_->put(3,25,next_top);
+            if (p_->dc2fl) p_->put(99,246,next_top);
             p_->rebuild(); return;
         }
         p_->music_top=std::clamp(p_->music_top+delta,0,p_->music_max_scroll()); p_->rebuild();
     } else if (p_->page==Page::Gallery || p_->page==Page::Scenes) {
+        if(p_->dc2fl && p_->page==Page::Scenes) {
+            p_->run(p_->script_name, delta>0 ? "next" : "back", true);
+            return;
+        }
         if(p_->dc2pc && p_->page==Page::Scenes) {
             p_->put(206,80,std::clamp(p_->get(206,80)+delta*2,0,std::max(0,int(p_->legacy_items.size())-int(p_->legacy_rows.size()))));
             for(auto& widget:p_->widgets)if(widget.vertical)widget.thumb_position=-1;
@@ -2214,12 +2269,27 @@ Action SystemMenu::back() {
     if (p_->story_duration) return {};
     if (p_->title_intro) { p_->title_intro=false; cancel_pointer(); return {}; }
     if (p_->story_select) {
+        if (p_->dc2fl) {
+            if (p_->script_name != "sce_sel") {
+                p_->script_name = "sce_sel";
+                p_->rebuild();
+            } else {
+                open(Page::Title);
+            }
+            return {};
+        }
         if (p_->story_selected>=0) { p_->begin_story_transition(); p_->story_selected=-1; p_->rebuild(); }
         else open(Page::Title);
         return {};
     }
     if(confirming())return answer_confirmation(false);
     cancel_pointer();
+    if (p_->dc2fl && p_->page == Page::Config) {
+        for (const auto& widget : p_->widgets) {
+            if (widget.tag == "vreturn") return activate("vreturn");
+            if (widget.tag == "otm") return activate("menu");
+        }
+    }
     if (p_->dc2pc && p_->page == Page::Config &&
         std::any_of(p_->widgets.begin(),p_->widgets.end(),[](const Widget& widget) { return widget.tag == "init"; }))
         return activate("menu");
@@ -2253,7 +2323,8 @@ Action SystemMenu::activate(const std::string& tag) {
     if (confirming()) return {};
     if (p_->title_intro) { p_->title_intro=false; p_->rebuild(); return {}; }
     const MenuTag menu_tag = resolve_menu_tag(tag);
-    if (p_->dc2pc && p_->page == Page::Scenes && (menu_tag == MenuTag::SelStatUp || menu_tag == MenuTag::SelStatDown)) {
+    if (p_->dc2pc && (p_->page == Page::Scenes || (p_->dc2fl && p_->page == Page::Music)) &&
+        (menu_tag == MenuTag::SelStatUp || menu_tag == MenuTag::SelStatDown)) {
         cancel_pointer();
         scroll(menu_tag == MenuTag::SelStatUp ? -1 : 1);
         return {};
@@ -2264,7 +2335,7 @@ Action SystemMenu::activate(const std::string& tag) {
         kind = ConfirmKind::NewGame;
         break;
     case MenuTag::StartGame:
-        if (!p_->dc2ty && (!p_->dc2dm || p_->page != Page::Title || p_->get(100, 1) == 0))
+        if (!p_->dc2ty && !p_->dc2fl && (!p_->dc2dm || p_->page != Page::Title || p_->get(100, 1) == 0))
             kind = ConfirmKind::NewGame;
         break;
     case MenuTag::DcRoute:
@@ -2385,6 +2456,33 @@ bool SystemMenu::activate_dc2ty(const std::string& tag, Action& out) {
     return false;
 }
 
+bool SystemMenu::activate_dc2fl(const std::string& tag, Action& out) {
+    const MenuTag menu_tag = resolve_menu_tag(tag);
+    if (p_->page == Page::Title && menu_tag == MenuTag::StartGame) {
+        p_->story_select = true;
+        p_->script_name = "sce_sel";
+        p_->put(3, 0, 0);
+        p_->rebuild();
+        out = {Type::PlayVoice, -1, system_voice(7), {}};
+        return true;
+    }
+    if (p_->story_select && menu_tag == MenuTag::Return) {
+        if (p_->script_name != "sce_sel") {
+            p_->script_name = "sce_sel";
+            p_->rebuild();
+        } else {
+            open(Page::Title);
+        }
+        out = {};
+        return true;
+    }
+    if (menu_tag == MenuTag::Load) { out = {Type::Load, -1, {}, {}, 8}; return true; }
+    if (tag == "cg") { open(Page::Gallery); out = {}; return true; }
+    if (tag == "scene") { open(Page::Scenes); out = {}; return true; }
+    if (tag == "bgm") { open(Page::Music); out = {}; return true; }
+    return false;
+}
+
 bool SystemMenu::activate_dc2dm(const std::string& tag, Action& out) {
     if (p_->page == Page::Music && tag.rfind("#dm:loop", 0) == 0 && tag.size() == 9) {
         const int mode = tag.back() - '0';
@@ -2468,7 +2566,7 @@ Action SystemMenu::activate_dc2pc(const std::string& tag) {
 
     const auto before = p_->vars;
     std::string button_voice;
-    if (p_->dc2ty) {
+    if (p_->dc2ty || p_->dc2fl) {
         for (const auto& widget : p_->widgets)
             if (widget.tag == tag) { button_voice = widget.voice; break; }
     }
@@ -2501,7 +2599,7 @@ Action SystemMenu::activate_dc2pc(const std::string& tag) {
     }
 
     auto out = p_->run(p_->script_name, tag, true);
-    if (out.type == Type::NewGame && !p_->dc2ty)
+    if (out.type == Type::NewGame && !p_->dc2ty && !p_->dc2fl)
         out.voice_event = tag == "dc" ? 20 : tag == "alfine" ? 21 : 7;
     if (p_->page == Page::Config && before != p_->vars && out.type == Type::None)
         out.type = Type::SettingsChanged;
@@ -2676,6 +2774,7 @@ Action SystemMenu::activate_confirmed(const std::string& tag) {
     if (tag.empty() || p_->story_duration) return {};
     Action out{};
     if (p_->dc2ty && activate_dc2ty(tag, out)) return out;
+    if (p_->dc2fl && activate_dc2fl(tag, out)) return out;
     if (p_->dc2dm && activate_dc2dm(tag, out)) return out;
     if (p_->dc2pc) return activate_dc2pc(tag);
     return activate_modern(tag);
@@ -2738,11 +2837,29 @@ void SystemMenu::draw(int mx,int my,bool down,const dc4scene::FontRenderer& font
     if (p_->title_intro) {
         frame->assign(FrameBytes,0);
         for(size_t i=3;i<frame->size();i+=4)(*frame)[i]=255;
-        const std::string prefix=p_->get(100,0)?"system/title_dback":"system/title_rback";
         const uint32_t elapsed=p_->title_intro_elapsed, transition=p_->title_transition_ms();
         const uint32_t pan_start=1600+transition, pan_end=pan_start+p_->title_pan_ms();
         const uint32_t sharp_start=pan_end+255+800;
         const Rect viewport=p_->destination({0,0,800,600});
+        if (p_->dc2fl) {
+            auto fl_bg=[&](const char* name,int y,int alpha=255) {
+                if (auto* source=p_->image(name)) blit(*source,{0,y,800,600},viewport,frame,alpha);
+            };
+            if (elapsed<800) fl_bg("system/title_back00",0);
+            else if (elapsed<800+transition) {
+                fl_bg("system/title_back00",0);
+                fl_bg("system/title_back01",0,int((elapsed-800)*255/transition));
+            } else if (elapsed<sharp_start) {
+                if (elapsed<=pan_start) fl_bg("system/title_back01",0);
+                else if(const auto* pan=p_->title_pan_image("system/title_back01",elapsed-pan_start))
+                    blit(*pan,{0,0,800,600},viewport,frame);
+            } else {
+                fl_bg("system/title_back02",0);
+                fl_bg("system/title_back03",0,std::min(255,int((elapsed-sharp_start)*255/transition)));
+            }
+            return;
+        }
+        const std::string prefix=p_->get(100,0)?"system/title_dback":"system/title_rback";
         auto background=[&](const char* variant,int y,int alpha=255) {
             if (auto* source=p_->image(prefix+variant)) blit(*source,{0,y,800,600},viewport,frame,alpha);
         };
@@ -2804,6 +2921,14 @@ void SystemMenu::draw(int mx,int my,bool down,const dc4scene::FontRenderer& font
     if(p_->dc2pc) for (const auto& widget : p_->widgets) if (widget.vertical) {
         const int count=std::max(1,widget.slider_count-1);
         const int value=std::clamp(p_->get(widget.slider_bank,widget.slider_index),0,count);
+        if (p_->dc2fl && p_->page == Page::Music) {
+            // DC2FL Music scrollbar is 16px wide (raw55: x=742..758); thumb is 16x16 at (72,216) in music_chip.
+            const int top = widget.thumb_position >= 0 ? widget.thumb_position
+                : widget.slider_left + value * (widget.slider_right - widget.slider_left) / count;
+            if (auto* img = p_->image(widget.slider_image))
+                blit(*img, {72, 216, 16, 16}, p_->destination({widget.hit.x, top, 16, 16}), frame);
+            continue;
+        }
         if (!p_->dc2ty && p_->page == Page::Music) {
             // The native Music thumb is a 16px chip, offset four pixels from raw55's hit rectangle.
             const int top=widget.slider_left+value*(widget.slider_right-widget.slider_left)/count;
@@ -2963,7 +3088,7 @@ void SystemMenu::draw(int mx,int my,bool down,const dc4scene::FontRenderer& font
             y+=c.size+4;
         }
     }
-    if (p_->dc2pc && !p_->dc2ty && p_->page == Page::Music) {
+    if (p_->dc2pc && !p_->dc2ty && !p_->dc2fl && p_->page == Page::Music) {
         const int selected = p_->get(3,5);
         if (selected >= 0 && size_t(selected) < Dc2PcMusicTitles.size()) {
             // Native title text is clipped to (96,100)..(428,118), with a one-pixel shadow.
@@ -2997,6 +3122,22 @@ void SystemMenu::draw(int mx,int my,bool down,const dc4scene::FontRenderer& font
             blit(title,{0,0,title.w,title.h},dst,frame);
         }
     }
+    if (p_->dc2fl && p_->page == Page::Music) {
+        const int selected = p_->get(3,5);
+        if (selected >= 0 && size_t(selected) < Dc2FlMusicTitles.size()) {
+            const auto dst = p_->destination({56,98,372,18});
+            dc4scene::Image title;
+            title.w = dst.w; title.h = dst.h;
+            title.rgba.assign(size_t(title.w)*title.h*4,0);
+            const float scale = float(H)/p_->profile->canvas_height;
+            const auto text = Dc2FlMusicTitles[size_t(selected)];
+            font.rasterize_line(text,13,15,&title.rgba,title.w,title.h,
+                                16,0,false,0,false,0,0,scale,false);
+            font.rasterize_line(text,12,14,&title.rgba,title.w,title.h,
+                                16,0xFFFFFF,false,0,false,0,0,scale,false);
+            blit(title,{0,0,title.w,title.h},dst,frame);
+        }
+    }
     if(p_->page==Page::Music && !p_->movie_menu && !p_->dc2pc && !p_->dc2dm) {
         // Scroll thumb supplied by MUSICCHIP (0x74 state -1).
         if(auto* img=p_->image("system/musicchip"))blit(*img,{902,30,24,23},{1072,266+p_->music_top*267/std::max(1,p_->music_max_scroll()),24,23},frame);
@@ -3025,7 +3166,7 @@ SystemConfig SystemMenu::config() const {
         c.music_volume=std::clamp(v(7)*100/29,0,100);c.se_volume=std::clamp(v(8)*100/29,0,100);
         c.voice_volume=std::clamp(v(9)*100/29,0,100);c.window_opacity=std::clamp(v(11)*100/15,0,100);
         c.text_speed=(v(13)==1 || v(13)==3)?11:std::clamp(v(12)*11/3,0,11);c.effect_speed=v(16);
-        if (p_->dc2ty) for(int actor=0;actor<16;++actor)c.character_muted[size_t(actor)]=p_->get(100,60+actor)!=0;
+        if (p_->dc2ty || p_->dc2fl) for(int actor=0;actor<16;++actor)c.character_muted[size_t(actor)]=p_->get(100,60+actor)!=0;
     }
     if(p_->dc2dm) {
         c.music_volume=std::clamp(v(7)*100/29,0,100);c.se_volume=std::clamp(v(8)*100/29,0,100);
@@ -3047,7 +3188,7 @@ int SystemMenu::page_voice_event() const {
     return 0;
 }
 int SystemMenu::page_voice_event(SystemMenuPage previous) const {
-    if (p_->dc2ty && (p_->page == Page::Title || previous == Page::Config ||
+    if ((p_->dc2ty || p_->dc2fl) && (p_->page == Page::Title || previous == Page::Config ||
         (p_->page == Page::Extras && previous != Page::Title))) return 0;
     if (p_->dc2dm && (p_->page == Page::Title || previous == Page::Config ||
         (p_->page == Page::Extras && previous != Page::Title))) return 0;
@@ -3055,6 +3196,29 @@ int SystemMenu::page_voice_event(SystemMenuPage previous) const {
 }
 std::string SystemMenu::system_voice(int event_id) const {
     if (event_id <= 0) return {};
+    if (p_->dc2fl) {
+        static const char* actors[]={"otm","yme","mnt","kko","nnk","anz","akn","mya","myk","erk","ais","mhr","wtr","sgn","skr","hrm"};
+        const int actor=p_->get(100,56);
+        if (actor<0 || actor>=16) return {};
+        int event=0;
+        switch(event_id) {
+        case 1: case 2: event=2; break;
+        case 7: event=3; break;
+        case 8: case 13: event=8; break;
+        case 10: event=9; break;
+        case 14: event=13; break;
+        case 15: event=11; break;
+        case 16: event=12; break;
+        case 17: event=10; break;
+        case 18: event=16; break;
+        case 22: event=14; break;
+        case 23: event=15; break;
+        default: return {};
+        }
+        char buffer[64];
+        std::snprintf(buffer,sizeof(buffer),"VOICE/system/%s_sys%d",actors[actor],event);
+        return buffer;
+    }
     if (p_->dc2ty) {
         static const char* actors[]={"otm","yme","kko","anz","akn","mhr","myk","yki","mik","myu","skr","sgn","wtr","kmk","mki","hrm"};
         const int actor=p_->get(100,56);
@@ -3161,7 +3325,7 @@ void SystemMenu::initialize_scene(dc4scene::SceneRunner& scene,bool replay) cons
         scene.set_variable(3,30,replay?1:0);
         scene.set_variable(99,12,p_->get(99,12));
         scene.set_variable(99,20,p_->get(99,20));
-        if (p_->dc2ty) {
+        if (p_->dc2ty || p_->dc2fl) {
             scene.set_variable(3,32,p_->get(3,32));
             for(int actor=0;actor<16;++actor)
                 scene.set_variable(100,uint16_t(60+actor),p_->get(100,60+actor));
@@ -3169,7 +3333,7 @@ void SystemMenu::initialize_scene(dc4scene::SceneRunner& scene,bool replay) cons
     }
 }
 void SystemMenu::restore_scene_progress(dc4scene::SceneRunner& scene) const {
-    if (p_->dc2dm || p_->dc2ty) {
+    if (p_->dc2dm || p_->dc2ty || p_->dc2fl) {
         for (int i = 0; i < 100; ++i)
             scene.set_variable(100, uint16_t(i), i<p_->profile->progress_end ? std::max(scene.variable(100,uint16_t(i)),p_->get(100,i)) : p_->get(100,i));
         return;
@@ -3215,6 +3379,53 @@ bool SystemMenu::save_profile(const std::string& path,std::string* error)const {
 }
 bool SystemMenu::profile_requires_save()const{return p_->dc4_profile_requires_save;}
 bool SystemMenu::load_system_dat(const std::string& path, std::string* error) {
+    if (p_->dc2fl) {
+        std::vector<uint8_t> bytes;
+        if (!dc4::read_asset(path,&bytes) || bytes.size()!=0x7F0) {
+            if (error) *error="Unsupported or truncated DC2FL system data";
+            return false;
+        }
+        for(size_t i=0xD4;i<0x7F0;++i)if(bytes[i]>1) {
+            if(error)*error="Invalid DC2FL catalogue flag";
+            return false;
+        }
+        if(bytes[0x70+56]>=16) {
+            if(error)*error="Invalid DC2FL system voice selection";
+            return false;
+        }
+        static const struct { int index, offset; uint32_t maximum; } settings[]={
+            {5,0x40,1},{6,0x44,255},{7,0x2C,29},{8,0x34,29},{9,0x3C,29},
+            {10,0x10,1},{11,0x08,15},{12,0x18,3},{13,0x04,3},{14,0x24,1},
+            {15,0x30,1},{16,0x0C,1000000},{17,0x20,1},{18,0x14,255},{20,0x1C,1}
+        };
+        const auto setting_value=[&](int offset) {
+            return uint32_t(bytes[offset]) | uint32_t(bytes[offset+1])<<8 |
+                   uint32_t(bytes[offset+2])<<16 | uint32_t(bytes[offset+3])<<24;
+        };
+        for(const auto& setting:settings)if(setting_value(setting.offset)>setting.maximum) {
+            if(error)*error="Invalid DC2FL system setting";
+            return false;
+        }
+        for(int i=0;i<20;++i)
+            p_->put(100,i,std::max(p_->get(100,i),int(bytes[0x70+i])));
+        if (!p_->profile_loaded && !p_->native_settings_imported) {
+            for(int i=20;i<100;++i)p_->put(100,i,bytes[0x70+i]);
+            for(const auto& setting:settings)p_->put(99,setting.index,int(setting_value(setting.offset)));
+        }
+        p_->native_settings_imported = true;
+        const auto catalogue=[&](int bank,size_t offset,int count,const auto& names,auto& seen) {
+            for(int i=0;i<count;++i)if(bytes[offset+i]) {
+                p_->put(bank,i,1);
+                if(size_t(i)<names.size())seen.insert(key(names[size_t(i)]));
+            }
+        };
+        catalogue(97,0xD8,std::min(597,int(p_->cg_names.size())),p_->cg_names,p_->seen_cg);
+        catalogue(98,0x358,std::min(360,int(p_->scene_names.size())),p_->scene_names,p_->seen_scene);
+        p_->progress_vars();
+        if (p_->ready) p_->rebuild();
+        if (error) error->clear();
+        return true;
+    }
     if (p_->dc2ty) {
         std::vector<uint8_t> bytes;
         if (!dc4::read_asset(path,&bytes) || bytes.size()!=0x738) {

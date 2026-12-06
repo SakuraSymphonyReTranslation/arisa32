@@ -16,14 +16,24 @@ inline std::string save_lower(std::string value) {
     std::transform(value.begin(), value.end(), value.begin(), [](unsigned char c){return char(std::tolower(c));});
     return value;
 }
-inline std::string native_save_prefix(uint32_t version) {
-    return version==0x5F69 ? "dc2ty" : version==0x9969 ? "DC2PC" : version==0x9D72 ? "DC2DM" : version==0xAAB6 ? "DC4" : version==0xABB6 ? "DC4PHDL" : (version & 0xFFFF)==0x9F9A ? "DSAO" : "";
+inline bool is_classic_dc2_version(uint32_t version) {
+    return version == 0x9969 || version == 0x5F69 || version == 0x9C69;
 }
-// DC2PC/TY have quick 00, latest-copy 01, then three regular rows on page 1
+inline std::string native_save_prefix(uint32_t version) {
+    if (version == 0x5F69) return "dc2ty";
+    if (version == 0x9969) return "DC2PC";
+    if (version == 0x9C69) return "DC2FL";
+    if (version == 0x9D72) return "DC2DM";
+    if (version == 0xAAB6) return "DC4";
+    if (version == 0xABB6) return "DC4PHDL";
+    if ((version & 0xFFFF) == 0x9F9A) return "DSAO";
+    return "";
+}
+// DC2PC/TY/FL have quick 00, latest-copy 01, then three regular rows on page 1
 // and five rows per later page, with an eight-record page stride.
 inline int native_save_number(uint32_t version,int logical) {
     if(version==0x9D72)return logical==0 ? 1 : logical+3;
-    if(version!=0x9969 && version!=0x5F69)return logical+2;
+    if(!is_classic_dc2_version(version))return logical+2;
     if(logical==0)return 0;
     return logical<=3?logical+1:8+((logical-4)/5)*8+(logical-4)%5;
 }
@@ -38,7 +48,7 @@ inline int save_slot_number(const std::string& filename, uint32_t version) {
     const auto digits=name.substr(legacy?4:prefix.size(),name.size()-(legacy?11:prefix.size()+4));
     if(digits.empty() || digits.size()>3 || !std::all_of(digits.begin(),digits.end(),[](unsigned char c){return std::isdigit(c)!=0;})) return -1;
     int logical=std::stoi(digits);
-    if(native && (version==0x9969 || version==0x5F69)) {
+    if(native && is_classic_dc2_version(version)) {
         const int physical=logical;
         if(physical==0)return 0;
         if(physical>=2 && physical<=4)logical=physical-1;
@@ -96,6 +106,7 @@ inline std::filesystem::path latest_save(const std::filesystem::path& directory,
         const int slot=save_slot_number(filename,version);
         if(slot<1 && !(version==0x9969 && save_lower(filename)=="dc2pc01.dat") &&
            !(version==0x5F69 && save_lower(filename)=="dc2ty01.dat") &&
+           !(version==0x9C69 && save_lower(filename)=="dc2fl01.dat") &&
            !(version==0x9D72 && save_lower(filename)=="dc2dm03.dat") &&
            !((version & 0xFFFF)==0x9F9A && save_lower(filename)=="dsao00.dat"))continue;
         if(slot<1) {native[0]=i->path();continue;}
@@ -106,8 +117,9 @@ inline std::filesystem::path latest_save(const std::filesystem::path& directory,
     for(int i=0;i<=100;++i) {const auto& path=native[i].empty()?legacy[i]:native[i];if(path.empty())continue;
         const auto time=std::filesystem::last_write_time(path,ec);
         if(ec){ec.clear();continue;}
-        const auto minute=version==0x5F69?dc2ty_save_minute(path,time):0;
-        const bool newer=version==0x5F69 && minute!=latest_minute?minute>latest_minute:time>latest;
+        const bool use_embedded_minute = version == 0x5F69 || version == 0x9C69;
+        const auto minute = use_embedded_minute ? dc2ty_save_minute(path, time) : 0;
+        const bool newer = use_embedded_minute && minute != latest_minute ? minute > latest_minute : time > latest;
         if(result.empty()||newer){result=path;latest=time;latest_minute=minute;}}
     return result;
 }

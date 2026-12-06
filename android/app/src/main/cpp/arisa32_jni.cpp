@@ -178,12 +178,13 @@ void apply_config(Engine* e) {
             e->scene->set_variable(99,12,e->menu.variable(99,12));
             e->scene->set_variable(99,20,e->menu.variable(99,20));
         }
+        const bool classic_16_actors = e->menu.is_dc2ty() || e->menu.is_dc2fl();
         for (size_t i = 0; i < c.character_volume.size(); ++i) {
-            int vol = e->menu.is_dc2ty() ? c.character_volume[i]
+            int vol = classic_16_actors ? c.character_volume[i]
                 : (c.character_volume[i] > 0 ? c.character_volume[i] : 100);
             e->scene->set_character_volume(i, vol, c.character_muted[i]);
         }
-        if (!e->menu.is_dc2ty()) e->scene->set_character_volume(15, 100, false);
+        if (!classic_16_actors) e->scene->set_character_volume(15, 100, false);
     }
 }
 
@@ -303,7 +304,7 @@ bool play_system_voice(Engine* e, int event_id) {
     if (!cfg.voice_enabled || !cfg.master_enabled) return false;
     std::string asset = e->menu.system_voice(event_id);
     if (asset.empty()) return false;
-    if (e->menu.is_dc2ty() && e->scene) e->scene->prepare_system_voice();
+    if ((e->menu.is_dc2ty() || e->menu.is_dc2fl()) && e->scene) e->scene->prepare_system_voice();
     e->audio.set_channel_user_volume(8, 100);
     const bool played = play_row_voice(e, asset);
     if (played) LOGI("system voice event=%d asset=%s", event_id, asset.c_str());
@@ -431,12 +432,14 @@ void refresh_menu_saves(Engine* e) {
     std::string parent_dir = std::filesystem::path(e->data_dir).parent_path().string();
     for (const auto& dir : {e->save_dir, e->data_dir, parent_dir}) {
         if (dir.empty()) continue;
+        const bool ci_system_dat = e->menu.is_dc2ty() || e->menu.is_dc2fl();
         const std::vector<std::string> paths = e->menu.is_dc2ty()
             ? std::vector<std::string>{"/system.dat", "/savegame/system.dat", "/savedata/system.dat",
                 "/advdata/savegame/system.dat", "/dacapo2_ty/dacapo2_ty/system.dat"}
-            : std::vector<std::string>{"/system.dat", "/SAVEDATA/system.dat", "/savedata/system.dat"};
+            : std::vector<std::string>{"/system.dat", "/SAVEDATA/system.dat", "/savedata/system.dat",
+                "/AdvData/SaveData/system.dat"};
         for (const auto& sub : paths) {
-            const auto path = e->menu.is_dc2ty() ? dc4::resolve_asset(dir + sub) : dir + sub;
+            const auto path = ci_system_dat ? dc4::resolve_asset(dir + sub) : dir + sub;
             if (std::filesystem::exists(path)) {
                 e->menu.load_system_dat(path);
             }
@@ -595,7 +598,7 @@ std::string restore_save(Engine* e, const std::string& path) {
             finish_restore(e,true);
             e->menu.set_in_game(true);
         });
-        if (e->menu.is_dc2dm() || e->menu.is_dc2ty()) e->presentation_wait_voice = play_system_voice(e,23);
+        if (e->menu.is_dc2dm() || e->menu.is_dc2ty() || e->menu.is_dc2fl()) e->presentation_wait_voice = play_system_voice(e,23);
         return {};
     }
     if (!e->scene->load_state(path)) return "Load failed: " + e->scene->last_error();
@@ -678,12 +681,15 @@ void return_to_title_now(Engine* e) {
         advance_scene(e);
         return;
     }
+    const bool dc2fl_replay_exit = e->menu.is_dc2fl() && (e->replay || (e->scene && e->scene->variable(9, 7) == 1));
     e->in_game = false;
     e->replay = false;
     e->scene->finish_replay();
     e->menu.set_in_game(false);
-    open_menu(e, P::Title);
-    if (e->menu.is_dc2ty()) {
+    open_menu(e, dc2fl_replay_exit ? P::Scenes : P::Title);
+    if (dc2fl_replay_exit) {
+        e->menu.resume_scenes();
+    } else if (e->menu.is_dc2ty() || e->menu.is_dc2fl()) {
         e->menu.open_title_intro();
         e->startup_title_voice_pending = true;
     }
@@ -736,7 +742,7 @@ void finish_scenario_menu(Engine* e, dc4ui::SystemMenuPage page) {
     e->scene->finish_replay();
     e->audio.stop_all(); e->menu_music = false;
     save_profile(e); open_menu(e,page);
-    if (page == dc4ui::SystemMenuPage::Title && e->menu.is_dc2ty()) {
+    if (page == dc4ui::SystemMenuPage::Title && (e->menu.is_dc2ty() || e->menu.is_dc2fl())) {
         e->menu.open_title_intro();
         e->startup_title_voice_pending = true;
     }
@@ -908,7 +914,7 @@ std::string menu_action(Engine* e, const dc4ui::SystemMenuAction& action) {
     case A::PlayVoice:
         apply_config(e);
         save_profile(e);
-        if (e->menu.is_dc2ty() && e->scene) e->scene->prepare_system_voice();
+        if ((e->menu.is_dc2ty() || e->menu.is_dc2fl()) && e->scene) e->scene->prepare_system_voice();
         e->audio.set_channel_user_volume(8, 100);
         return play_row_voice(e,action.asset) ? "" : "Voice unavailable";
     case A::PlayMusic: {
@@ -1139,7 +1145,7 @@ Java_org_dc4engine_Dc4Activity_dc4Init(JNIEnv* env, jobject thiz, jstring data_d
         e->in_game = true;
     } else {
         std::string parent_dir = std::filesystem::path(e->data_dir).parent_path().string();
-        const bool classic_dc2 = e->menu.is_dc2pc() || e->menu.is_dc2ty();
+        const bool classic_dc2 = e->menu.is_dc2pc() || e->menu.is_dc2ty() || e->menu.is_dc2fl();
         const auto load_android_profiles = [&] {
             for (const auto& dir : {e->data_dir, e->save_dir})
                 if (std::filesystem::exists(dir + "/system-profile.dat"))
@@ -1809,7 +1815,7 @@ static jstring save_with_icon(JNIEnv* env, jstring path, int icon) {
     if (!e || !e->scene || e->paused || !e->in_game) return env->NewStringUTF("Start a game before saving");
     if (e->presentation.active()) return env->NewStringUTF("Scene transition in progress");
     const auto version = e->scene->save_format_version();
-    const bool native_icon = (version == 0x9969 || version == 0x5F69) && icon >= 0 && icon < 16;
+    const bool native_icon = (version == 0x9969 || version == 0x5F69 || version == 0x9C69) && icon >= 0 && icon < 16;
     const int previous_icon = e->scene->variable(9,20);
     if (native_icon) e->scene->set_variable(9,20,icon);
     if (!e->scene->save_state(jstr_to_std(env, path))) {
@@ -1817,7 +1823,7 @@ static jstring save_with_icon(JNIEnv* env, jstring path, int icon) {
         return env->NewStringUTF(("Save failed: " + e->scene->last_error()).c_str());
     }
     sync_progress(e); save_profile(e);
-    if (e->menu.is_dc2dm() || e->menu.is_dc2ty()) play_system_voice(e,22);
+    if (e->menu.is_dc2dm() || e->menu.is_dc2ty() || e->menu.is_dc2fl()) play_system_voice(e,22);
     return env->NewStringUTF("");
 }
 

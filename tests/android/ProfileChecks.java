@@ -16,6 +16,7 @@ import org.dc4engine.profile.GenericCircusProfile;
 import org.dc4engine.profile.Dc4Profile;
 import org.dc4engine.profile.Dc4PlusHarmonyProfile;
 import org.dc4engine.profile.GameProfileRegistry;
+import org.dc4engine.profile.GameTitle;
 import org.dc4engine.profile.GameFonts;
 import org.dc4engine.profile.GameSaveDirectory;
 import org.dc4engine.profile.SaveMetadata;
@@ -760,11 +761,14 @@ public final class ProfileChecks {
             check(ds.resolveDefaultFont(outerData.toFile()).equals(outerFont.toFile()),
                     "Dal Segno fallback finds native font in the outer game directory");
             check(GameFonts.resolve(ds,fontData,"",fallbackFont.toFile()).equals(fallbackFont.toString()), "missing native font keeps MS Gothic fallback");
-            check(GameProfileRegistry.getAllProfiles().size() == 7, "all seven profiles registered");
+            check(GameProfileRegistry.getAllProfiles().size() == 8, "all eight profiles registered");
             check(GameProfileRegistry.getAllStandardScanPaths().contains("DC2PC/AdvData"), "DC2PC scan path");
             check(GameProfileRegistry.getAllStandardScanPaths().contains("Games/DC2DM/AdvData"), "DC2DM scan path");
             check(GameProfileRegistry.getAllStandardScanPaths().contains("Games/DC2TY/AdvData"), "DC2TY scan path");
+            check(GameProfileRegistry.getAllStandardScanPaths().contains("Games/DC2FL/AdvData"), "DC2FL scan path");
             checkMovieAndTitleResolution(root);
+            checkDc2FallInLoveProfile(root);
+            checkJapaneseTitlesAndExes(root);
             System.out.println("PASS: " + assertions + " profile checks");
         } finally {
             try (var paths = Files.walk(root)) {
@@ -822,5 +826,104 @@ public final class ProfileChecks {
                 "GenericCircusProfile translates scenario title");
         check("Prolog".equals(ds.resolveScenarioTitle("EP02.MES", "id", exeTitles, idMap)),
                 "DalSegnoProfile shares standard scenario title translation");
+    }
+
+    private static void checkDc2FallInLoveProfile(Path root) throws Exception {
+        Path advData = Files.createDirectories(root.resolve("dc2fl-fixture/AdvData"));
+        Path mes = Files.createDirectories(advData.resolve("MES"));
+        Files.write(mes.resolve("main.mes"), new byte[]{1, 0, 0, 0, 2, 0, 0, 0, 0x69, (byte) 0x9C, 0});
+        Files.write(mes.resolve("sce_sel.mes"), new byte[]{0, 0, 0, 0, 0x69, (byte) 0x9C, 0});
+
+        GameProfile resolved = GameProfileRegistry.resolveProfile(advData.toFile(), "Unknown Folder");
+        check("dc2fl".equals(resolved.getId()), "0x9C69 + sce_sel.mes resolves Dc2FallInLoveProfile");
+        check("SaveData".equals(resolved.getSaveSubdir()), "DC2FL uses SaveData subdir");
+        check("DC2FL".equals(resolved.getSaveFilePrefix()), "DC2FL save prefix");
+        check(resolved.extractSlotNumber("DC2FL00.dat") == 0, "DC2FL00.dat is quicksave");
+        check(resolved.extractSlotNumber("DC2FL01.dat") == -1, "DC2FL01.dat is latest-copy");
+        check(resolved.extractSlotNumber("DC2FL02.dat") == 1, "DC2FL02.dat is slot 1");
+        check(resolved.extractSlotNumber("DC2FL08.dat") == 4, "DC2FL08.dat is page 2 slot 4");
+        check(resolved.isNativeSaveFile("DC2FL01.dat.arisa"), "DC2FL companion accepted");
+        check(SaveArchive.isSaveFile("DC2FL01.dat.arisa"), "SaveArchive accepts DC2FL .arisa companion");
+        check(SaveArchive.isSaveFile("DC2FL02.dat.icon"), "SaveArchive accepts DC2FL .icon companion");
+
+        // Existing library entry saved with profile=circus_generic + titleId=dc2fl must auto-upgrade to dc2fl.
+        Path libDir = Files.createDirectories(root.resolve("dc2fl-lib-upgrade"));
+        String id = "131c7513d21cc7a13e51fdddbad71d02ba1036208c4ab2da39f7bf7613cfadd2";
+        Files.writeString(libDir.resolve("library.properties"),
+                "ids=" + id + "\n"
+                        + id + ".path=" + advData.toString().replace("\\", "\\\\") + "\n"
+                        + id + ".title=D.C. II Fall in Love ~Da Capo II Fall in Love~\n"
+                        + id + ".titleId=dc2fl\n"
+                        + id + ".profile=circus_generic\n");
+        GameLibrary upgradedLib = new GameLibrary(libDir.toFile());
+        GameLibrary.Entry upgradedEntry = upgradedLib.find(id);
+        check(upgradedEntry != null && "dc2fl".equals(upgradedEntry.profile().getId()),
+                "Legacy circus_generic DC2FL library entry auto-upgrades to dc2fl profile");
+    }
+
+    private static void checkJapaneseTitlesAndExes(Path root) throws Exception {
+        String[][] jpFolders = {
+                {"dc4ph", "D.C.4 Plus Harmony \uff5e\u30c0\u30fb\u30ab\u30fc\u30dd4\uff5e \u30d7\u30e9\u30b9\u30cf\u30fc\u30e2\u30cb\u30fc"},
+                {"dc4", "D.C.4 \uff5e\u30c0\u30fb\u30ab\u30fc\u30dd4\uff5e"},
+                {"dc3pp", "D.C.III P.P. \uff5e\u30c0\u30fb\u30ab\u30fc\u30ddIII\uff5e \u30d7\u30e9\u30c1\u30ca\u30d1\u30fc\u30c8\u30ca\u30fc"},
+                {"dc3wy", "D.C.III With You \uff5e\u30c0\u30fb\u30ab\u30fc\u30ddIII\uff5e \u30a6\u30a3\u30ba\u30e6\u30fc"},
+                {"dc3dd", "D.C.III DreamDays \uff5e\u30c0\u30fb\u30ab\u30fc\u30ddIII\uff5e \u30c9\u30ea\u30fc\u30e0\u30c7\u30a4\u30ba"},
+                {"dc3r", "D.C.III R \uff5e\u30c0\u30fb\u30ab\u30fc\u30ddIII\u30a2\u30fc\u30eb\uff5e"},
+                {"dc3r", "D.C.\u2162 R \uff5e\u30c0\u30fb\u30ab\u30fc\u30dd\u2162\u30a2\u30fc\u30eb\uff5eX-rated"},
+                {"dc3", "D.C.III \uff5e\u30c0\u30fb\u30ab\u30fc\u30ddIII\uff5e"},
+                {"dc3", "\uff24\uff0e\uff23\uff0e\u2162 \uff5e\u30c0\u30fb\u30ab\u30fc\u30dd\u2162\uff5e"},
+                {"dc2sc", "D.C.II Spring Celebration \uff5e\u30c0\u30fb\u30ab\u30fc\u30ddII\uff5e \u30b9\u30d7\u30ea\u30f3\u30b0 \u30bb\u30ec\u30d6\u30ec\u30a4\u30b7\u30e7\u30f3"},
+                {"dc2pc", "D.C.II P.C. \uff5e\u30c0\u30fb\u30ab\u30fc\u30ddII\uff5e \u30d7\u30e9\u30b9\u30b3\u30df\u30e5\u30cb\u30b1\u30fc\u30b7\u30e7\u30f3"},
+                {"dc2pc", "\u30c0\u30fb\u30ab\u30fc\u30dd\u2161 \u30d7\u30e9\u30b9\u30b3\u30df\u30e5\u30cb\u30b1\u30fc\u30b7\u30e7\u30f3"},
+                {"dc2ty", "D.C.II To You \uff5e\u30c0\u30fb\u30ab\u30fc\u30ddII\uff5e \u30c8\u30a5\u30fc\u30e6\u30fc"},
+                {"dc2fl", "D.C.II Fall in Love \uff5e\u30c0\u30fb\u30ab\u30fc\u30ddII\uff5e \u30d5\u30a9\u30fc\u30ea\u30f3\u30e9\u30d6"},
+                {"dc2fl", "\u30c0\u30fb\u30ab\u30fc\u30ddII \u30d5\u30a9\u30fc\u30a4\u30f3\u30e9\u30d6"},
+                {"dc2dm", "D.C.II Dearest Marriage \uff5e\u30c0\u30fb\u30ab\u30fc\u30ddII\uff5e \u30c7\u30a3\u30a2\u30ec\u30b9\u30c8\u30de\u30ea\u30c3\u30b8"},
+                {"dc2", "D.C.II \uff5e\u30c0\u30fb\u30ab\u30fc\u30ddII\uff5e"},
+                {"dc2", "\uff24\uff0e\uff23\uff0e\u2161 \uff5e\u30c0\u30fb\u30ab\u30fc\u30dd\u2161\uff5e"},
+                {"dcws", "D.C. White Season \uff5e\u30c0\u30fb\u30ab\u30fc\u30dd \u30db\u30ef\u30a4\u30c8\u30b7\u30fc\u30ba\u30f3\uff5e"},
+                {"dcsv", "D.C. Summer Vacation \uff5e\u30c0\u30fb\u30ab\u30fc\u30dd \u30b5\u30de\u30fc\u30d0\u30b1\u30fc\u30b7\u30e7\u30f3\uff5e"},
+                {"dcas", "D.C. After Seasons \uff5e\u30c0\u30fb\u30ab\u30fc\u30dd\uff5e \u30a2\u30d5\u30bf\u30fc\u30b7\u30fc\u30ba\u30f3\u30ba"},
+                {"dcdx", "D.C. Dream X'mas \uff5e\u30c0\u30fb\u30ab\u30fc\u30dd\uff5e \u30c9\u30ea\u30fc\u30e0\u30af\u30ea\u30b9\u30de\u30b9"},
+                {"dcpc", "D.C.P.C. \uff5e\u30c0\u30fb\u30ab\u30fc\u30dd\uff5e \u30d7\u30e9\u30b9\u30b3\u30df\u30e5\u30cb\u30b1\u30fc\u30b7\u30e7\u30f3"},
+                {"dc", "D.C. \uff5e\u30c0\u30fb\u30ab\u30fc\u30dd\uff5e"},
+                {"dsif", "\u30c0\u30eb\u30bb\u30fc\u30cb\u30e7 \u30a4\u30f3 \u30d5\u30e5\u30fc\u30c1\u30e3\u30fc"},
+                {"dal_segno", "\u30c0\u30eb\u30bb\u30fc\u30cb\u30e7"}
+        };
+        Path jpBase = Files.createDirectories(root.resolve("jp-titles"));
+        for (int i = 0; i < jpFolders.length; ++i) {
+            Path adv = Files.createDirectories(jpBase.resolve("slot-" + i).resolve(jpFolders[i][1]).resolve("AdvData"));
+            GameTitle detected = GameTitle.detect(adv.toFile());
+            check(detected != null && jpFolders[i][0].equals(detected.id),
+                    "JP folder detects " + jpFolders[i][0] + " for " + jpFolders[i][1]
+                            + " (got " + (detected == null ? "null" : detected.id) + ")");
+        }
+
+        String[][] exes = {
+                {"dc4ph", "DC4PHDL.exe"}, {"dc4", "DC4.exe"}, {"dc3pp", "DC3PP.exe"},
+                {"dc3wy", "DC3WY.exe"}, {"dc3dd", "DC3DD.exe"}, {"dc3r", "DC3R.exe"},
+                {"dc3r", "DC3RX.exe"}, {"dc3", "DC3.exe"}, {"dc2sc", "DC2SC.exe"},
+                {"dc2pc", "DC2PC.exe"}, {"dc2ty", "DC2TY.exe"}, {"dc2fl", "DC2FL.exe"},
+                {"dc2dm", "DC2DM.exe"}, {"dc2", "DC2.exe"}, {"dcws", "DCWS.exe"},
+                {"dcsv", "DCSV.exe"}, {"dcas", "DCAS.exe"}, {"dcdx", "DCDX.exe"},
+                {"dcpc", "DCPC.exe"}, {"dc", "DC.exe"}, {"dsif", "DSIF.exe"},
+                {"dal_segno", "DSAO.exe"}
+        };
+        Path exeBase = Files.createDirectories(root.resolve("exe-titles"));
+        for (int i = 0; i < exes.length; ++i) {
+            Path gameDir = Files.createDirectories(exeBase.resolve("neutral-" + i));
+            Path adv = Files.createDirectories(gameDir.resolve("AdvData"));
+            Files.write(gameDir.resolve(exes[i][1]), new byte[]{0x4D, 0x5A});
+            GameTitle detected = GameTitle.detect(adv.toFile());
+            check(detected != null && exes[i][0].equals(detected.id),
+                    "Original EXE detects " + exes[i][0] + " from " + exes[i][1]
+                            + " (got " + (detected == null ? "null" : detected.id) + ")");
+        }
+        check(GameTitle.byId("dc3r").displayName.equals(
+                GameTitle.legacyDisplayName("D.C.\u2162 R \uff5e\u30c0\u30fb\u30ab\u30fc\u30dd\u2162\u30a2\u30fc\u30eb\uff5e")),
+                "legacyDisplayName resolves Japanese DC3R with Unicode Roman numeral");
+        check(GameTitle.byId("dc2fl").displayName.equals(
+                GameTitle.legacyDisplayName("D.C.II \uff5e\u30c0\u30fb\u30ab\u30fc\u30ddII\uff5e \u30d5\u30a9\u30fc\u30ea\u30f3\u30e9\u30d6")),
+                "legacyDisplayName resolves Japanese DC2FL");
     }
 }

@@ -422,7 +422,7 @@ bool SceneRunner::capture_pc_save(std::vector<uint8_t>* destination, std::string
     if ((mes_.version & 0xFFFF) == 0x9F9A) return capture_dalsegno_pc_save(destination, capture_error);
     try {
         if (!destination) throw std::runtime_error("missing native save destination");
-        const bool ty = mes_.version == 0x5F69;
+        const bool ty = mes_.version == 0x5F69 || mes_.version == 0x9C69;
         const bool classic = ty || mes_.version == 0x9969;
         const bool dm = mes_.version == 0x9D72;
         if (!classic && !dm && mes_.version != 0xAAB6 && mes_.version != 0xABB6)
@@ -1205,8 +1205,8 @@ bool SceneRunner::save_state(const std::string& filename) {
             const auto companion_path = ds ? target.parent_path()/(target.stem().string()+".arisa.dat") : std::filesystem::path(target.string()+".arisa");
             atomic_write(companion_path,companion.bytes);
             atomic_write(target,native);
-            if ((mes_.version==0x5F69 || ds) && dc4::save_slot_number(target.filename().string(),mes_.version)>0) {
-                const std::string latest_name = ds ? "DSAO00.dat" : "dc2ty01.dat";
+            if ((mes_.version==0x5F69 || mes_.version==0x9C69 || ds) && dc4::save_slot_number(target.filename().string(),mes_.version)>0) {
+                const std::string latest_name = ds ? "DSAO00.dat" : mes_.version == 0x9C69 ? "DC2FL01.dat" : "dc2ty01.dat";
                 auto latest=target.parent_path()/latest_name;
                 std::error_code ec;
                 for (std::filesystem::directory_iterator i(target.parent_path().empty()?".":target.parent_path(),ec),end;
@@ -1271,7 +1271,9 @@ bool SceneRunner::restore_pc_save(const std::vector<uint8_t>& bytes, std::string
         (identity.load_file(dc4::resolve_asset(data_ + "/MES/main.mes")) && identity.version == 0x9969))
         return restore_dc2pc_pc_save(bytes, restore_error);
     if (mes_.version == 0x5F69 || identity.version == 0x5F69)
-        return restore_dc2pc_pc_save(bytes, restore_error, true);
+        return restore_dc2pc_pc_save(bytes, restore_error, true, false);
+    if (mes_.version == 0x9C69 || identity.version == 0x9C69)
+        return restore_dc2pc_pc_save(bytes, restore_error, false, true);
     if ((mes_.version & 0xFFFF) == 0x9F9A || (identity.version & 0xFFFF) == 0x9F9A)
         return restore_dalsegno_pc_save(bytes, restore_error);
     try {
@@ -1595,10 +1597,11 @@ bool SceneRunner::restore_dc2dm_pc_save(const std::vector<uint8_t>& bytes, std::
     } catch(const std::exception& error) {if(restore_error)*restore_error=error.what();return false;}
 }
 
-bool SceneRunner::restore_dc2pc_pc_save(const std::vector<uint8_t>& bytes, std::string* restore_error, bool ty) {
+bool SceneRunner::restore_dc2pc_pc_save(const std::vector<uint8_t>& bytes, std::string* restore_error, bool ty, bool fl) {
     try {
-        const std::string game = ty ? "DC2TY" : "DC2PC";
-        if (bytes.size() != (ty ? 0x2944 : 0x2B20))
+        const bool compact = ty || fl;
+        const std::string game = fl ? "DC2FL" : ty ? "DC2TY" : "DC2PC";
+        if (bytes.size() != (compact ? 0x2944 : 0x2B20))
             throw std::runtime_error("truncated or unsupported " + game + " PC save");
         const auto integer = [&](size_t offset) { Reader in{bytes, offset}; return in.u32(); };
         const auto name = [&](size_t offset) {
@@ -1617,7 +1620,8 @@ bool SceneRunner::restore_dc2pc_pc_save(const std::vector<uint8_t>& bytes, std::
         if (script.find('.') == std::string::npos) script += ".mes";
         SceneRunner candidate(data_);
         if (!candidate.load_script(data_ + "/MES/" + script)) throw std::runtime_error(candidate.last_error_);
-        if (candidate.mes_.version != (ty ? 0x5F69 : 0x9969))
+        const uint32_t expected_version = fl ? 0x9C69 : ty ? 0x5F69 : 0x9969;
+        if (candidate.mes_.version != expected_version)
             throw std::runtime_error("PC save scenario is not " + game);
         // Native PC offsets differ between translations. The raw03/raw04 line
         // identifiers survive those changes, including saves paused at choice.
@@ -1636,8 +1640,8 @@ bool SceneRunner::restore_dc2pc_pc_save(const std::vector<uint8_t>& bytes, std::
             commands.push_back(c);
         }
         if (target == size_t(-1)) throw std::runtime_error("saved DC2PC checkpoint is unavailable in this scenario");
-        if (ty && (checkpoint>=candidate.mes_.labels.size() || candidate.mes_.labels[checkpoint].offset!=commands[target].pos+commands[target].size))
-            throw std::runtime_error("saved DC2TY checkpoint table does not match the scenario");
+        if (compact && (checkpoint>=candidate.mes_.labels.size() || candidate.mes_.labels[checkpoint].offset!=commands[target].pos+commands[target].size))
+            throw std::runtime_error("saved " + game + " checkpoint table does not match the scenario");
         // Only placement operations are reconstructed, never past story flow,
         // assignments or achievement side effects. Saved assets are authoritative.
         for (size_t i = 0; i < target; ++i)
@@ -1690,7 +1694,7 @@ bool SceneRunner::restore_dc2pc_pc_save(const std::vector<uint8_t>& bytes, std::
             if (body.empty()) continue;
             candidate.load_bst(i, body, i+4);
             if (!candidate.sprites_[i].img.valid()) throw std::runtime_error("saved DC2PC sprite is unavailable: " + body);
-            const auto expression=(!ty || i < 4) ? name(0x384+i*128) : std::string{};
+            const auto expression=(!compact || i < 4) ? name(0x384+i*128) : std::string{};
             if(!expression.empty() && !candidate.load_bst_expression(i,expression))
                 throw std::runtime_error("saved DC2PC expression is unavailable: "+expression);
             const size_t at=0x14D0+i*52;
@@ -1702,7 +1706,7 @@ bool SceneRunner::restore_dc2pc_pc_save(const std::vector<uint8_t>& bytes, std::
                 sprite.scale=scale/100.f;sprite.x=int32_t(integer(at+24));sprite.y=int32_t(integer(at+28));
             }
         }
-        if (ty) {
+        if (compact) {
             if (integer(0x15D4)) throw std::runtime_error("unsupported DC2TY background-plane chips");
             if (integer(0x14B8) || integer(0x14BC) || integer(0x14C0) || integer(0x14C4) || integer(0x14C8) || integer(0x14CC))
                 throw std::runtime_error("unsupported DC2TY background offset");
@@ -1762,7 +1766,7 @@ bool SceneRunner::restore_dc2pc_pc_save(const std::vector<uint8_t>& bytes, std::
         scene_dirty_ = true; scene_end_ = false; message_visible_ = true; preserve_scene_ = false;
         comu_visible_ = comu_group_ = false; comu_items_.clear();
         reset_restore_transients();
-        if (ty) {
+        if (compact) {
             for (int slot=6;slot<=10;++slot) {
                 sheets_.erase(slot);
                 if (candidate.sheets_.count(slot)) sheets_[slot]=std::move(candidate.sheets_[slot]);
@@ -2420,7 +2424,7 @@ void SceneRunner::reset_restore_transients() {
         // Interview/other menu controls are ephemeral and never belong to a
         // story save. Reload the authored story toolbar even if sheet37 exists.
         load_ui_script(data_ + "/MES/start.mes");
-        show_message_window(mes_.version == 0x5F69 ? "SYSTEM/MESSWIN.CRX" : "SYSTEM/MESWIN.CRX");
+        show_message_window((mes_.version == 0x5F69 || mes_.version == 0x9C69) ? "SYSTEM/MESSWIN.CRX" : "SYSTEM/MESWIN.CRX");
         taskbar_visible_ = true;
     } else if (mes_.dialect == dc4::MesDialect::ClassicDM || (mes_.version & 0xFFFF) == 0x9F9A) {
         load_ui_script(data_ + "/MES/start.mes");

@@ -8,6 +8,7 @@ public final class GameProfileRegistry {
     private static final Dc4Profile DC4_PROFILE = new Dc4Profile();
     private static final Dc2PlusCommunicationProfile DC2PC_PROFILE = new Dc2PlusCommunicationProfile();
     private static final Dc2ToYouProfile DC2TY_PROFILE = new Dc2ToYouProfile();
+    private static final Dc2FallInLoveProfile DC2FL_PROFILE = new Dc2FallInLoveProfile();
     private static final Dc2DearestMarriageProfile DC2DM_PROFILE = new Dc2DearestMarriageProfile();
     private static final Dc4PlusHarmonyProfile DC4PH_PROFILE = new Dc4PlusHarmonyProfile();
     private static final GenericCircusProfile GENERIC_PROFILE = new GenericCircusProfile();
@@ -16,6 +17,7 @@ public final class GameProfileRegistry {
         DAL_SEGNO_PROFILE,
         DC2PC_PROFILE,
         DC2TY_PROFILE,
+        DC2FL_PROFILE,
         DC2DM_PROFILE,
         DC4PH_PROFILE,
         DC4_PROFILE,
@@ -62,6 +64,7 @@ public final class GameProfileRegistry {
         set.addAll(DC4_PROFILE.getStandardScanPaths());
         set.addAll(DC2PC_PROFILE.getStandardScanPaths());
         set.addAll(DC2TY_PROFILE.getStandardScanPaths());
+        set.addAll(DC2FL_PROFILE.getStandardScanPaths());
         set.addAll(DC2DM_PROFILE.getStandardScanPaths());
         set.addAll(GENERIC_PROFILE.getStandardScanPaths());
         return new ArrayList<>(set);

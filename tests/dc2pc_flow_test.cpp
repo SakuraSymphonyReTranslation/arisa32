@@ -255,11 +255,12 @@ void synthetic_button_wait(const std::filesystem::path& root) {
     }
     const auto& ty=dc4::mes_opcode_profile(dc4::MesDialect::ClassicDC2,0x5F69);
     CHECK(ty.opcodes[0x3B].operation==dc4::Opcode::ENTRY);
-    for (uint32_t version : {0x3B69,0x9C69}) {
-        const auto& classic=dc4::mes_opcode_profile(dc4::MesDialect::ClassicDC2,version);
-        CHECK(classic.id==dc4::MesProfileId::ClassicDC2);
-        CHECK(classic.opcodes[0x3B].operation==dc4::Opcode::LEGACY_ENTRY);
-    }
+    const auto& fl=dc4::mes_opcode_profile(dc4::MesDialect::ClassicDC2,0x9C69);
+    CHECK(fl.id==dc4::MesProfileId::DC2FL);
+    CHECK(fl.opcodes[0x3B].operation==dc4::Opcode::ENTRY);
+    const auto& classic=dc4::mes_opcode_profile(dc4::MesDialect::ClassicDC2,0x3B69);
+    CHECK(classic.id==dc4::MesProfileId::ClassicDC2);
+    CHECK(classic.opcodes[0x3B].operation==dc4::Opcode::LEGACY_ENTRY);
     const auto& dm=dc4::mes_opcode_profile(dc4::MesDialect::ClassicDM,0x9D72);
     CHECK(dm.opcodes[0x3B].operation==dc4::Opcode::MOVIE);
 }

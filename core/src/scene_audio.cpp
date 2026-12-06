@@ -102,6 +102,8 @@ void SceneAudio::apply_character_volume(const std::string& name) {
     static const char* modern_actors[] = {"asa","nin","sor","hyr","sii","miu","tiy","sgn","kan","izu","ktr","che"};
     static const char* ty_actors[] = {"otm","yme","kko","anz","akn","mhr","myk","yki",
                                     "mik","myu","skr","sgn","wtr","kmk","mki","hrm"};
+    static const char* fl_actors[] = {"otm","yme","mnt","kko","nnk","anz","akn","mya",
+                                    "myk","erk","ais","mhr","wtr","sgn","skr","hrm"};
     const std::string normal = lower(name);
     if (normal.rfind("sys", 0) == 0 || normal.find("/sys") != std::string::npos || normal.find("\\sys") != std::string::npos) {
         prepare_system_voice();
@@ -127,14 +129,14 @@ void SceneAudio::apply_character_volume(const std::string& name) {
             actor = tag.substr(0, 3);
         }
     }
-    if (!dc2ty_) {
+    if (!dc2ty_ && !dc2fl_) {
         // DC4's ASU/ASA and HYR/HIY aliases share their respective actor control.
         if (actor == "asu") actor = "asa";
         if (actor == "hiy") actor = "hyr";
     }
     if (voice_character_ >= 15 && !actor.empty()) {
-        const auto actors = dc2ty_ ? ty_actors : modern_actors;
-        const size_t actor_count = dc2ty_ ? 16 : 12;
+        const auto actors = dc2fl_ ? fl_actors : dc2ty_ ? ty_actors : modern_actors;
+        const size_t actor_count = (dc2fl_ || dc2ty_) ? 16 : 12;
         for (size_t i = 0; i < actor_count; ++i) if (actor == actors[i]) voice_character_ = i;
     }
     if (audio_) {
@@ -296,6 +298,12 @@ bool SceneAudio::read_voice(const std::string& name, std::vector<uint8_t>* bytes
                  : read_asset(resolve(data_, audio_name(name)), bytes);
 }
 bool SceneAudio::play_voice(const std::string& name) {
+    if (name == "-") {
+        if (audio_) audio_->stop_group(AudioGroup::Voice);
+        state_.last_voice_name.clear();
+        last_voice_.clear();
+        return true;
+    }
     if (!safe_resource_name(name)) { fail("invalid voice resource name"); return false; }
     if (!audio_) {
         state_.last_voice_name = name;

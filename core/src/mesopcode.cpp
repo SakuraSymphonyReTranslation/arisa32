@@ -157,6 +157,12 @@ const auto dc2ty = [] {
     p.name = "dc2ty";
     return p;
 }();
+const auto dc2fl = [] {
+    auto p = dc2pc;
+    p.id = MesProfileId::DC2FL;
+    p.name = "dc2fl";
+    return p;
+}();
 const auto dalsegno = [] {
     auto p = make_profile(MesProfileId::DalSegno, "dal-segno", 3, 0x39, 0x41, 0x5F, 0x63);
     for (auto& op : p.opcodes)
@@ -240,9 +246,12 @@ const auto dalsegno = [] {
 
 const MesOpcodeProfile& mes_opcode_profile(MesDialect dialect, uint32_t version) {
     switch (dialect) {
-    case MesDialect::ClassicDC2:
-        if ((version & 0xFFFF) == 0x5F69) return dc2ty;
-        return (version & 0xFFFF) == 0x9969 ? dc2pc : classic;
+    case MesDialect::ClassicDC2: {
+        const uint16_t ver16 = uint16_t(version & 0xFFFF);
+        if (ver16 == 0x5F69) return dc2ty;
+        if (ver16 == 0x9C69 || ver16 == 0x6C69) return dc2fl;
+        return ver16 == 0x9969 ? dc2pc : classic;
+    }
     case MesDialect::ClassicDM:
         return marriage;
     default:

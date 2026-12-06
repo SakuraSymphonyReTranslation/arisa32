@@ -8,9 +8,14 @@ import java.util.Map;
 /** Native PC numbering; legacy snapshots remain a fallback when no PC file exists. */
 final class NativeSaveFiles {
     private NativeSaveFiles() {}
+    private static boolean isClassicDc2(String prefix) {
+        return prefix.equalsIgnoreCase("DC2PC")
+                || prefix.equalsIgnoreCase("DC2TY")
+                || prefix.equalsIgnoreCase("DC2FL");
+    }
     private static int physical(String prefix, int first, int logical) {
         if (prefix.equalsIgnoreCase("DC2DM") && logical == 0) return 1;
-        if (!prefix.equalsIgnoreCase("DC2PC") && !prefix.equalsIgnoreCase("DC2TY")) return logical+first-1;
+        if (!isClassicDc2(prefix)) return logical+first-1;
         if (logical==0) return 0;
         return logical<=3 ? logical+1 : 8+((logical-4)/5)*8+(logical-4)%5;
     }
@@ -29,7 +34,7 @@ final class NativeSaveFiles {
             if (physical == 1) return 0;
             return physical >= 4 && physical <= 103 ? physical-3 : -1;
         }
-        if (prefix.equalsIgnoreCase("DC2PC") || prefix.equalsIgnoreCase("DC2TY")) {
+        if (isClassicDc2(prefix)) {
             if (physical==0) return 0;
             if (physical>=2 && physical<=4) return physical-1;
             if (physical<8 || physical%8>4) return -1;

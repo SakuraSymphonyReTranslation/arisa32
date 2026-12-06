@@ -11,6 +11,7 @@ import org.dc4engine.profile.GameDataFiles;
 import org.dc4engine.profile.GameProfile;
 import org.dc4engine.profile.GameProfileRegistry;
 import org.dc4engine.profile.GameTitle;
+import org.dc4engine.profile.GenericCircusProfile;
 
 /** Small, atomically persisted catalogue. All paths are real filesystem paths. */
 final class GameLibrary {
@@ -81,6 +82,10 @@ final class GameLibrary {
             String profileId = p.getProperty(id + ".profile");
             GameProfile storedProfile = GameProfileRegistry.getProfileById(profileId);
             if (storedProfile.getId().equalsIgnoreCase(profileId)) e.profile = storedProfile;
+            if (e.profile != null && GenericCircusProfile.ID.equals(e.profile.getId())) {
+                GameProfile upgraded = upgradeGenericProfile(e);
+                if (upgraded != null) e.profile = upgraded;
+            }
             boolean nativeEnglish = isNativeEnglish(e);
             e.language = p.getProperty(id + ".language", nativeEnglish ? "en" : "jp");
             if (nativeEnglish && ("jp".equals(e.language) || e.language.isEmpty())) e.language = "en";
@@ -103,6 +108,18 @@ final class GameLibrary {
             entries.add(e);
         }
     }
+    private static GameProfile upgradeGenericProfile(Entry e) {
+        if (e.gameTitle != null) {
+            GameProfile byTitle = GameProfileRegistry.getProfileById(e.gameTitle.id);
+            if (byTitle.getId().equalsIgnoreCase(e.gameTitle.id)) return byTitle;
+        }
+        if (e.path != null && !e.path.isEmpty()) {
+            GameProfile detected = GameProfileRegistry.resolveProfile(new File(e.path), e.title);
+            if (!GenericCircusProfile.ID.equals(detected.getId())) return detected;
+        }
+        return null;
+    }
+
     private static void restoreLegacyTitle(Entry e) {
         boolean normalize = e.title.isEmpty() || e.title.startsWith("D.C.4") || e.title.startsWith("D.S.") ||
                 e.title.contains("\u30c0\u30fb\u30ab\u30fc\u30dd") || e.title.contains("\u30d5\u30a9\u30fc\u30c1\u30e5\u30cd\u30a4\u30c8") || e.title.contains("Archives");
