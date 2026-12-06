@@ -1140,7 +1140,7 @@ bool SceneRunner::dispatch_timing_command(const dc4::MesCommand& c) {
             dc2pc_wait_reference_valid_ = true;
             return true;
         }
-        if (c.dc2ty && dc2ty_draw_pending_) {
+        if ((c.dc2ty || c.dc2fl || c.dc2sc) && dc2ty_draw_pending_) {
             // TY 0x41DFB6 publishes authored drawing before a wait. The
             // timer-arm branch above returns without publishing anything.
             compose_scene();
@@ -1420,7 +1420,7 @@ bool SceneRunner::dispatch_ui_chip_command(const dc4::MesCommand& c) {
             }
         } else {
             scene_chips_.push_back(pending_scene_chip_);
-            if (c.dc2ty) dc2ty_draw_pending_ = true;
+            if (c.dc2ty || c.dc2fl || c.dc2sc) dc2ty_draw_pending_ = true;
         }
         pending_scene_blit_ = false;
         scene_dirty_ = true;
@@ -1448,7 +1448,7 @@ bool SceneRunner::dispatch_ui_chip_command(const dc4::MesCommand& c) {
 
 void SceneRunner::handle_transition_command(const dc4::MesCommand& c, bool modern_dc4) {
     if (c.dc2dm && mes_.version == 0x9D72 && start_dc2dm_transition(c.p1, c.p2)) return;
-    if (c.dc2ty && start_dc2ty_transition(c.p1, c.p2)) return;
+    if ((c.dc2ty || c.dc2fl || c.dc2sc) && start_dc2ty_transition(c.p1, c.p2)) return;
     if (c.classic_dc2()) {
         start_dc2pc_transition(c.p1);
         return;
@@ -1555,7 +1555,7 @@ void SceneRunner::handle_background_command(const dc4::MesCommand& c, bool moder
         if (c.ds && !ds_replay_active_ && background != layers_.end() && background->second.name == c.str)
             award_dalsegno_cg(c.str);
         scene_chips_.clear();
-        if (c.dc2ty) dc2ty_draw_pending_ = true;
+        if (c.dc2ty || c.dc2fl || c.dc2sc) dc2ty_draw_pending_ = true;
         if (c.dc2dm) {
             scene_chip_origin_x_ = scene_chip_origin_y_ = 0;
             scene_chip_source_x_ = scene_chip_source_y_ = 0;
@@ -2918,9 +2918,9 @@ void SceneRunner::finish_dc2pc_transition() {
 }
 
 void SceneRunner::draw_dc2pc_transition() {
+    if (dc2pc_transition_active_ && dc2pc_transition_mode_ == 14) { draw_dc2ty_circles(); return; }
     frame_ = dc2pc_displayed_frame_;
     if (!dc2pc_transition_active_ || dc2pc_transition_mode_ == 0 || dc2pc_transition_mode_ == 13) return;
-    if (dc2pc_transition_mode_ == 14) { draw_dc2ty_circles(); return; }
     if (dc2pc_transition_mode_ == 20) {
         const auto& effect = dc2ty_transition_;
         const int alpha = std::min(256, (int(dc2pc_transition_elapsed_ms_ / effect.tick_ms) + 1) * effect.step);
@@ -2953,11 +2953,11 @@ bool SceneRunner::Dc2tyCircleTile::advance() {
     return life > 0;
 }
 
-bool SceneRunner::start_dc2ty_title_exit(const std::vector<uint8_t>& outgoing) {
-    if (mes_.version != 0x5F69 || outgoing.size() != frame_.size()) return false;
+bool SceneRunner::start_dc2ty_title_exit(const std::vector<uint8_t>& outgoing, int parameter) {
+    if ((mes_.version != 0x5F69 && mes_.version != 0x9C69 && mes_.version != 0x3B69) || outgoing.size() != frame_.size()) return false;
     finish_dc2pc_transition();
     dc2pc_displayed_frame_ = outgoing;
-    return start_dc2ty_transition(14, 4);
+    return start_dc2ty_transition(14, parameter);
 }
 
 bool SceneRunner::update_dc2ty_title_exit(uint32_t elapsed_ms) {
@@ -2994,7 +2994,8 @@ void SceneRunner::update_dc2pc_transition(uint32_t elapsed_ms) {
 
 bool SceneRunner::start_dc2ty_transition(int mode, int parameter) {
     if (mode != 13 && mode != 14 && mode != 20) return false;
-    if (mode == 14 && (variable(99, 20) == 0 || (parameter != 4 && parameter != 5))) {
+    const bool sc_sparkle = mes_.version == 0x3B69 && parameter == 9;
+    if (mode == 14 && (variable(99, 20) == 0 || (parameter != 4 && parameter != 5 && !sc_sparkle))) {
         start_dc2pc_transition(2);
         return true;
     }
@@ -3039,13 +3040,17 @@ bool SceneRunner::start_dc2ty_transition(int mode, int parameter) {
         effect.tick_ms = parameter >= 8 ? (parameter - 7) * 40 : 40;
         dc2pc_transition_duration_ms_ = (256 / effect.step) * effect.tick_ms;
     } else {
-        std::string error;
-        if (!load_grp_crx("system\\eff", &effect.atlas, &error) || effect.atlas.w < 800 || effect.atlas.h < 32) {
-            dc2pc_transition_active_ = false;
-            dc2ty_transition_ = {};
-            start_dc2pc_transition(2);
-            return true;
+        if (!dc2ty_eff_atlas_.valid()) {
+            std::string error;
+            if (!load_grp_crx("system\\eff", &dc2ty_eff_atlas_, &error) || dc2ty_eff_atlas_.w < 800 || dc2ty_eff_atlas_.h < 32) {
+                dc2ty_eff_atlas_ = {};
+                dc2pc_transition_active_ = false;
+                dc2ty_transition_ = {};
+                start_dc2pc_transition(2);
+                return true;
+            }
         }
+        effect.atlas = dc2ty_eff_atlas_;
         effect.tiles.resize(25 * 19);
         for (size_t i = 0; i < effect.tiles.size(); ++i) {
             auto& tile = effect.tiles[i];
@@ -3063,6 +3068,11 @@ bool SceneRunner::start_dc2ty_transition(int mode, int parameter) {
                 effect_random(32768);
                 if (effect_random(2) == 0) tile.vx = (effect_random(32) - 32) * 1024;
                 tile.vy = (32 - (effect_random(32768) & 0x30)) * 1024;
+            } else if (sc_sparkle) {
+                tile.age = -effect_random(18);
+                tile.life = 14 + effect_random(22);
+                tile.vx = (effect_random(16) - 8) * 1024;
+                tile.vy = (8 + effect_random(18)) * 1024;
             } else {
                 tile.age = -int(i % 25) - 2 * int(i / 25);
                 tile.vx = (2 - (effect_random(32768) & 8)) * 1024;
@@ -3104,12 +3114,27 @@ void SceneRunner::tick_dc2ty_transition() {
         if (!first) for (auto& alpha : effect.mask) alpha = int16_t(alpha + effect.progress);
         effect.progress = std::min(effect.progress, 16);
         // Native 0x4117D0 blends into the last displayed result, not a frozen source.
-        for (int y = 0; y < kScreenH; ++y) for (int x = 160; x < kScreenW - 160; ++x) {
-            const int alpha = std::clamp(int(effect.mask[size_t(y * 5 / 6) * 800 + (x - 160) * 5 / 6]), 0, 16);
-            const size_t pixel = (size_t(y) * kScreenW + x) * 4;
-            for (int c = 0; c < 3; ++c)
-                dc2pc_displayed_frame_[pixel + c] = uint8_t((int(dc2pc_displayed_frame_[pixel + c]) * (16 - alpha) +
-                    int(dc2pc_transition_target_[pixel + c]) * alpha) >> 4);
+        static const auto x_lut = [] {
+            std::array<uint16_t, 960> lut{};
+            for (int i = 0; i < 960; ++i) lut[size_t(i)] = uint16_t((i * 5) / 6);
+            return lut;
+        }();
+        for (int y = 0; y < kScreenH; ++y) {
+            const int16_t* mask_row = effect.mask.data() + size_t((y * 5) / 6) * 800;
+            uint8_t* dst = dc2pc_displayed_frame_.data() + (size_t(y) * kScreenW + 160) * 4;
+            const uint8_t* tgt = dc2pc_transition_target_.data() + (size_t(y) * kScreenW + 160) * 4;
+            for (int dx = 0; dx < 960; ++dx, dst += 4, tgt += 4) {
+                const int alpha = std::clamp(int(mask_row[x_lut[size_t(dx)]]), 0, 16);
+                if (alpha == 0) continue;
+                if (alpha == 16) {
+                    dst[0] = tgt[0]; dst[1] = tgt[1]; dst[2] = tgt[2];
+                    continue;
+                }
+                const int inv = 16 - alpha;
+                dst[0] = uint8_t((int(dst[0]) * inv + int(tgt[0]) * alpha) >> 4);
+                dst[1] = uint8_t((int(dst[1]) * inv + int(tgt[1]) * alpha) >> 4);
+                dst[2] = uint8_t((int(dst[2]) * inv + int(tgt[2]) * alpha) >> 4);
+            }
         }
         return;
     }
@@ -3127,25 +3152,78 @@ void SceneRunner::tick_dc2ty_transition() {
 
 void SceneRunner::draw_dc2ty_circles() {
     auto& effect = dc2ty_transition_;
-    std::fill(effect.canvas.rgba.begin(), effect.canvas.rgba.end(), 0);
-    for (size_t i = 3; i < effect.canvas.rgba.size(); i += 4) effect.canvas.rgba[i] = 255;
+    const int current_tick = int(dc2pc_transition_elapsed_ms_ / 40);
+    if (effect.last_drawn_tick == current_tick && effect.cached_frame.size() == frame_.size()) {
+        frame_ = effect.cached_frame;
+        return;
+    }
+    static constexpr uint8_t kBlackRgba[4] = {0, 0, 0, 255};
+    uint32_t black_px = 0;
+    std::memcpy(&black_px, kBlackRgba, 4);
+    auto* canvas_px = reinterpret_cast<uint32_t*>(effect.canvas.rgba.data());
+    std::fill_n(canvas_px, size_t(800) * 600, black_px);
     for (const auto& tile : effect.tiles) {
         if (tile.life <= 0) continue;
         const int left = tile.x / 1024, top = tile.y / 1024;
         const int origin_x = tile.origin_x / 1024, origin_y = tile.origin_y / 1024;
         const int opacity = std::min(16, tile.life);
-        for (int y = std::max(0, -top); y < std::min({32, 600 - origin_y, 600 - top}); ++y)
-            for (int x = std::max(0, -left); x < std::min(32, 800 - left); ++x) {
-                const auto* source = effect.source.rgba.data() + (size_t(origin_y + y) * 800 + origin_x + x) * 4;
-                if (source[3] == 0) continue;
-                auto* target = effect.canvas.rgba.data() + (size_t(top + y) * 800 + left + x) * 4;
-                for (int c = 0; c < 3; ++c)
-                    target[c] = uint8_t((int(target[c]) * (16 - opacity) + int(source[c]) * opacity) >> 4);
+        const int y_start = std::max(0, -top);
+        const int y_end = std::min({32, 600 - origin_y, 600 - top});
+        const int x_start = std::max(0, -left);
+        const int x_end = std::min(32, 800 - left);
+        if (opacity == 16) {
+            for (int y = y_start; y < y_end; ++y) {
+                const uint8_t* src_row = effect.source.rgba.data() + (size_t(origin_y + y) * 800 + origin_x + x_start) * 4;
+                uint8_t* dst_row = effect.canvas.rgba.data() + (size_t(top + y) * 800 + left + x_start) * 4;
+                for (int x = x_start; x < x_end; ++x, src_row += 4, dst_row += 4) {
+                    if (src_row[3] == 0) continue;
+                    dst_row[0] = src_row[0];
+                    dst_row[1] = src_row[1];
+                    dst_row[2] = src_row[2];
+                }
             }
+        } else {
+            const int inv = 16 - opacity;
+            for (int y = y_start; y < y_end; ++y) {
+                const uint8_t* src_row = effect.source.rgba.data() + (size_t(origin_y + y) * 800 + origin_x + x_start) * 4;
+                uint8_t* dst_row = effect.canvas.rgba.data() + (size_t(top + y) * 800 + left + x_start) * 4;
+                for (int x = x_start; x < x_end; ++x, src_row += 4, dst_row += 4) {
+                    if (src_row[3] == 0) continue;
+                    dst_row[0] = uint8_t((int(dst_row[0]) * inv + int(src_row[0]) * opacity) >> 4);
+                    dst_row[1] = uint8_t((int(dst_row[1]) * inv + int(src_row[1]) * opacity) >> 4);
+                    dst_row[2] = uint8_t((int(dst_row[2]) * inv + int(src_row[2]) * opacity) >> 4);
+                }
+            }
+        }
     }
-    frame_ = dc2pc_transition_target_;
-    blit(&frame_, kScreenW, kScreenH, 160, 0, effect.canvas, 1.2f, 255);
-    clip_dc2pc_viewport(frame_);
+    if (effect.cached_frame.size() != frame_.size()) {
+        effect.cached_frame.resize(frame_.size());
+        auto* cached_px = reinterpret_cast<uint32_t*>(effect.cached_frame.data());
+        std::fill_n(cached_px, size_t(kScreenW) * kScreenH, black_px);
+    }
+    static const auto x_lut = [] {
+        std::array<uint16_t, 960> lut{};
+        for (int i = 0; i < 960; ++i) lut[size_t(i)] = uint16_t((i * 5) / 6);
+        return lut;
+    }();
+    int prev_sy = -1;
+    uint8_t* prev_dst = nullptr;
+    for (int y = 0; y < kScreenH; ++y) {
+        const int sy = (y * 5) / 6;
+        uint8_t* dst_row = effect.cached_frame.data() + (size_t(y) * kScreenW + 160) * 4;
+        if (sy == prev_sy && prev_dst) {
+            std::memcpy(dst_row, prev_dst, size_t(960) * 4);
+            continue;
+        }
+        const uint8_t* src_row = effect.canvas.rgba.data() + size_t(sy) * 800 * 4;
+        for (int dx = 0; dx < 960; ++dx) {
+            std::memcpy(dst_row + size_t(dx) * 4, src_row + size_t(x_lut[size_t(dx)]) * 4, 4);
+        }
+        prev_sy = sy;
+        prev_dst = dst_row;
+    }
+    effect.last_drawn_tick = current_tick;
+    frame_ = effect.cached_frame;
 }
 
 void SceneRunner::draw_dc2dm_scene_controls() {
@@ -3894,7 +3972,7 @@ void SceneRunner::compose_scene() {
             const int base_y = int(std::lround(centre_y - float(s.img.h) * s.scale / 2));
             if (dc4::mes_uses_classic_dc2(mes_.dialect, mes_.version)) {
                 int dx = base_x, dy = base_y;
-                if (s.scale == 1) {
+                if (s.scale == 1 && mes_.version != 0x3B69) {
                     if (s.canvas_w > 882) dx += s.x - (s.canvas_w*100/882)*s.x/100;
                     if (s.canvas_h > 756) dy += s.y - (s.canvas_h*100/756)*s.y/100;
                 }
@@ -4908,11 +4986,12 @@ void SceneRunner::draw_dc2pc_choices() {
     const auto& choices = vm_.choices();
     const bool dc2ty = mes_.version == 0x5F69;
     const bool dc2fl = mes_.version == 0x9C69;
+    const bool dc2sc = mes_.version == 0x3B69;
     const int offset_y = dc2dm_ui_ ? 240 - int(choices.size()) * 30 - 64 : 0;
     for (size_t i = 0; i < choices.size(); ++i) {
         const auto b = dc2pc_choice_button(i);
         const bool hover = choice_at(pointer_x_, pointer_y_) == int(i);
-        const int state = hover ? ((dc2dm_ui_ || dc2ty || dc2fl) && pointer_down_ ? 2 : 1) : 0;
+        const int state = hover ? ((dc2dm_ui_ || dc2ty || dc2fl || dc2sc) && pointer_down_ ? 2 : 1) : 0;
         const ChoiceUi* ui = i < dc2pc_choices_.size() ? &dc2pc_choices_[i] : nullptr;
         if (ui && !ui->state[state].empty()) {
             for (size_t n = 0; n < ui->state[state].size(); ++n) {
@@ -4933,7 +5012,7 @@ void SceneRunner::draw_dc2pc_choices() {
         const bool dm_latin = dc2dm_ui_ && dc2dm_latin_text(sjis_to_utf16(choices[i].text));
         auto text = display_text(choices[i].text, 22, dm_latin).text;
         if (dc4::is_latin()) std::replace(text.begin(), text.end(), u'\u3000', u' ');
-        if (dc2ty && dc2ty_choice_text(&text)) {
+        if ((dc2ty || dc2fl || dc2sc) && dc2ty_choice_text(&text)) {
             const int panel_width = int(std::lround(b.w / 1.2)), panel_height = int(std::lround(b.h / 1.2));
             auto label = dc2ty_choice_label(*font_, text, panel_width - 25, std::min(28, panel_height - 9));
             if (label.valid()) {

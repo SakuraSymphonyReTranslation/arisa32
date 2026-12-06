@@ -183,6 +183,10 @@ if(BUILD_TESTING)
     target_link_libraries(dc2fl_menu_test PRIVATE arisa32_core)
     add_test(NAME dc2fl_menu_test COMMAND dc2fl_menu_test
         "${CMAKE_CURRENT_SOURCE_DIR}/android/app/src/main/assets/fonts/MSGOTHIC.TTC")
+    add_executable(dc2sc_menu_test tests/dc2sc_menu_test.cpp)
+    target_link_libraries(dc2sc_menu_test PRIVATE arisa32_core)
+    add_test(NAME dc2sc_menu_test COMMAND dc2sc_menu_test
+        "${CMAKE_CURRENT_SOURCE_DIR}/android/app/src/main/assets/fonts/MSGOTHIC.TTC")
     add_executable(confirm_dialog_test tests/confirm_dialog_test.cpp)
     target_link_libraries(confirm_dialog_test PRIVATE dc4core)
     add_test(NAME confirm_dialog_test COMMAND confirm_dialog_test)

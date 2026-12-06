@@ -4,7 +4,7 @@
 
 Arisa32 is a C++17 reimplementation of the CIRCUS adv32 visual novel runtime for the Da Capo and Dal Segno series. It runs on Windows with SDL2 and on Android with NativeActivity + JNI, reading MES scripts, CRX/CRM artwork, and XPCM audio directly from an installed game.
 
-Arisa32 **v0.7.8** fixes missing opening track titles and playback in D.C. II Dearest Marriage Music Mode, hardens Android save imports with atomic file replacement across direct folders, SAF, and ZIP archives, and unifies game library preset detection. [Latest release](https://github.com/SakuraSymphonyReTranslation/arisa32/releases/tag/v0.7.8) · [Release notes](docs/releases/v0.7.8/en.md) · [Version history](CHANGELOG.md)
+Arisa32 **v0.7.9** adds dedicated profiles and compatibility for **D.C. II Spring Celebration** and **D.C. II Fall in Love**, Japanese/Unicode folder and original `.exe` detection across all 21 titles, and smoother Android transition and save-load rendering. [Latest release](https://github.com/SakuraSymphonyReTranslation/arisa32/releases/tag/v0.7.9) · [Release notes](docs/releases/v0.7.9/en.md) · [Version history](CHANGELOG.md)
 
 > [!IMPORTANT]
 > Large Language Models (LLMs) generated all source code, system architecture, adv32 MES opcode reverse engineering, asset decoders, Android/JNI interfaces, and documentation in this repository.
@@ -36,7 +36,7 @@ Arisa32 recognizes 21 official CIRCUS adv32 titles from the Da Capo and Dal Segn
 - `D.C. II ~Da Capo II~`
 - `D.C. II Spring Celebration ~Da Capo II Spring Celebration~`
 - `D.C. II P.C. ~Da Capo II Plus Communication~`
-- `D.C. II To You ~Da Capo II To You~` (beta)
+- `D.C. II To You ~Da Capo II To You~`
 - `D.C. II Fall in Love ~Da Capo II Fall in Love~`
 - `D.C. II Dearest Marriage ~Da Capo II Dearest Marriage~`
 
@@ -148,10 +148,10 @@ The build produces a universal APK containing ARM64 and ARMv7. In PowerShell, us
 
 Prebuilt APKs are available on [GitHub Releases](https://github.com/SakuraSymphonyReTranslation/arisa32/releases):
 
-| v0.7.8 APK | Minimum Android | Use |
+| v0.7.9 APK | Minimum Android | Use |
 | --- | --- | --- |
-| `Arisa32-v0.7.8.apk` | 5.0 / API 21 | Release build for normal use |
-| `Arisa32-v0.7.8-debug.apk` | 5.0 / API 21 | Debug build for testing and diagnosis |
+| `Arisa32-v0.7.9.apk` | 5.0 / API 21 | Release build for normal use |
+| `Arisa32-v0.7.9-debug.apk` | 5.0 / API 21 | Debug build for testing and diagnosis |
 
 Both APKs are universal, each containing ARM64 and ARMv7. `SHA256SUMS.txt` contains checksums for both APKs.
 
@@ -186,11 +186,12 @@ The save format depends on the game:
 | Game | Format |
 | --- | --- |
 | D.C. II P.C., D.C.4, D.C.4 Plus Harmony | Native PC `.dat` files, with `.dat.arisa` companions for additional Arisa32 state |
+| D.C. II Spring Celebration, D.C. II Fall in Love | Native PC `.dat` (`DC2SC00..30.dat` / `DC2FL00..30.dat`) + `.dat.arisa` files; cross-compatible between PC and Android |
 | D.C. II Dearest Marriage | Native PC `.dat` + `.dat.arisa` files; existing portable saves remain loadable |
 | D.C. II To You | Native PC `.dat` + `.dat.arisa` files with the compatibility limits below; existing portable saves remain loadable |
 | Profiles without native PC save support | Portable `.dc4sav` files, with preview and metadata files |
 
-Arisa32 can read and write the PC save format for the five titles above. The `.dat.arisa` companion stores additional state, including BGM and looping sound-effect playback positions. The position within a dialogue voice is not saved; voice replay starts from the beginning. PC games ignore this companion. Arisa32 can still load `.dat` files without it, but music may restart and some additional state will be unavailable.
+Arisa32 can read and write the PC save format for the seven titles above. The `.dat.arisa` companion stores additional state, including BGM and looping sound-effect playback positions. The position within a dialogue voice is not saved; voice replay starts from the beginning. PC games ignore this companion. Arisa32 can still load `.dat` files without it, but music may restart and some additional state will be unavailable.
 
 For DC2TY, quicksave uses `dc2ty00.dat`, the latest manual-save copy uses `dc2ty01.dat`, and the 48 manual slots follow PC numbering: `02` through `04` on the first page, `08` through `12` on the second, then groups with an eight-number page stride. Save/Load rows show scenario titles and character icons. Tests confirm that the original readers and loader accept the save structure in isolated emulation; full scene restoration in the PC application has not been verified. Import rejects conditional overlays, background-plane chips, and nonzero background/pan offsets. See [DC2TY save limits and validation](docs/dc2ty-save-compatibility.md).
 

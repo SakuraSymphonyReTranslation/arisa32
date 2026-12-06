@@ -10,6 +10,7 @@ final class NativeSaveFiles {
     private NativeSaveFiles() {}
     private static boolean isClassicDc2(String prefix) {
         return prefix.equalsIgnoreCase("DC2PC")
+                || prefix.equalsIgnoreCase("DC2SC")
                 || prefix.equalsIgnoreCase("DC2TY")
                 || prefix.equalsIgnoreCase("DC2FL");
     }

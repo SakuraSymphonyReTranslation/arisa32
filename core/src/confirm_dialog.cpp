@@ -110,11 +110,13 @@ bool ConfirmDialog::load(const std::string& data_dir, std::string* error) {
     if(error)error->clear();
     const std::string dir = data_dir + "/GRP/SYSTEM";
     dc2pc_ = dc4::asset_exists(dir + "/common_load_chip00.crx");
+    const bool dc2sc_yn = dc2pc_ && dc4::is_dc2sc_game(data_dir) && dc4::asset_exists(dir + "/yn_chip00.crx");
     dalsegno_ = dc4::is_dalsegno_game(data_dir);
     dc4::MesFile main;
     dc2dm_ = main.load_file(data_dir + "/MES/main.mes") &&
         dc4::mes_opcode_profile(main.dialect, main.version).id == dc4::MesProfileId::ClassicDM;
-    const std::string name = dc2pc_ ? "common_load_chip00.crx" :
+    const std::string name = dc2sc_yn ? "yn_chip00.crx" :
+        dc2pc_ ? "common_load_chip00.crx" :
         dc2dm_ ? "ADVMENU_CHIP.CRX" : "ADVMENUCHIP.CRX";
     const std::string resolved = dc4::find_file_ci(dir, name);
     const std::string path = dc4::resolve_asset(dir + "/" + (resolved.empty() ? name : resolved));
@@ -135,7 +137,7 @@ bool ConfirmDialog::load(const std::string& data_dir, std::string* error) {
     chip_.w = info.width;
     chip_.h = info.height;
     loaded_ = chip_.valid() && chip_.w >= (dc2pc_ ? 456 : dc2dm_ ? 748 : dalsegno_ ? 776 : kBoxW) &&
-        chip_.h >= (dc2pc_ ? 272 : dc2dm_ ? 224 : dalsegno_ ? 369 : kBoxH);
+        chip_.h >= (dc2sc_yn ? 128 : dc2pc_ ? 272 : dc2dm_ ? 224 : dalsegno_ ? 369 : kBoxH);
     if (!loaded_ && error) *error = "Incomplete confirmation atlas " + name;
     return loaded_;
 }
@@ -347,10 +349,11 @@ void ConfirmDialog::draw(int mouse_x, int mouse_y, bool down,
             }
             blit_subimage(scaled,0,0,scaled.w,scaled.h,160+int(std::lround(x*1.2)),int(std::lround(y*1.2)),frame);
         };
-        native_blit(208,144,248,128,276,236);
+        const int base_y = chip_.h >= 272 ? 144 : 0;
+        native_blit(208,base_y,248,128,276,236);
         const bool yes=hit_yes(mouse_x,mouse_y),no=hit_no(mouse_x,mouse_y);
-        native_blit(0,144+(yes?(down?64:32):0),104,32,296,315);
-        native_blit(104,144+(no?(down?64:32):0),104,32,400,315);
+        native_blit(0,base_y+(yes?(down?64:32):0),104,32,296,315);
+        native_blit(104,base_y+(no?(down?64:32):0),104,32,400,315);
         int size=29;
         while(size>12 && font.text_width(message_,float(size))>260)--size;
         draw_text(font,message_,640-font.text_width(message_,float(size))/2,312,size,0xFFFFFF,frame);

@@ -76,11 +76,11 @@ public:
     }
     bool draw(std::vector<uint8_t>* output) const {
         if (!active() || frame_.empty()) return false;
-        *output = frame_;
         if (outgoing_draw_ && phase_ == Phase::Out && elapsed_ >= wait_) {
             outgoing_draw_(output);
             return true;
         }
+        *output = frame_;
         if (circles_ && phase_ == Phase::Out && elapsed_ > wait_) {
             draw_circles(output, std::min(24u, (elapsed_ - wait_) / 40));
             return true;

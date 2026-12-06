@@ -654,7 +654,8 @@ public final class ProfileChecks {
             check(GameProfileRegistry.resolveProfile(null, "DC4 Plus Harmony").getId().equals("dc4ph"), "Plus Harmony precedence");
             check(GameProfileRegistry.resolveProfile(null, "DC4").getId().equals("dc4"), "DC4 retained");
             check(GameProfileRegistry.resolveProfile(null, "DC2PC").getId().equals("dc2pc"), "DC2PC name fallback");
-            check(GameProfileRegistry.resolveProfile(null, "Da Capo II Spring Celebration").getId().equals("circus_generic"), "other titles retain generic profile");
+            check(GameProfileRegistry.resolveProfile(null, "Da Capo II Spring Celebration").getId().equals("dc2sc"), "DC2SC name fallback");
+            check(GameProfileRegistry.resolveProfile(null, "D.C. III ~Da Capo III~").getId().equals("circus_generic"), "other titles retain generic profile");
             for (String title : new String[]{"D.C. II ~Da Capo II~",
                     "D.C. II Spring Celebration ~Da Capo II Spring Celebration~",
                     "D.C. II To You ~Da Capo II To You~",
@@ -761,13 +762,15 @@ public final class ProfileChecks {
             check(ds.resolveDefaultFont(outerData.toFile()).equals(outerFont.toFile()),
                     "Dal Segno fallback finds native font in the outer game directory");
             check(GameFonts.resolve(ds,fontData,"",fallbackFont.toFile()).equals(fallbackFont.toString()), "missing native font keeps MS Gothic fallback");
-            check(GameProfileRegistry.getAllProfiles().size() == 8, "all eight profiles registered");
+            check(GameProfileRegistry.getAllProfiles().size() == 9, "all nine profiles registered");
             check(GameProfileRegistry.getAllStandardScanPaths().contains("DC2PC/AdvData"), "DC2PC scan path");
             check(GameProfileRegistry.getAllStandardScanPaths().contains("Games/DC2DM/AdvData"), "DC2DM scan path");
             check(GameProfileRegistry.getAllStandardScanPaths().contains("Games/DC2TY/AdvData"), "DC2TY scan path");
             check(GameProfileRegistry.getAllStandardScanPaths().contains("Games/DC2FL/AdvData"), "DC2FL scan path");
+            check(GameProfileRegistry.getAllStandardScanPaths().contains("Games/DC2SC/AdvData"), "DC2SC scan path");
             checkMovieAndTitleResolution(root);
             checkDc2FallInLoveProfile(root);
+            checkDc2SpringCelebrationProfile(root);
             checkJapaneseTitlesAndExes(root);
             System.out.println("PASS: " + assertions + " profile checks");
         } finally {
@@ -859,6 +862,39 @@ public final class ProfileChecks {
         GameLibrary.Entry upgradedEntry = upgradedLib.find(id);
         check(upgradedEntry != null && "dc2fl".equals(upgradedEntry.profile().getId()),
                 "Legacy circus_generic DC2FL library entry auto-upgrades to dc2fl profile");
+    }
+
+    private static void checkDc2SpringCelebrationProfile(Path root) throws Exception {
+        Path advData = Files.createDirectories(root.resolve("dc2sc-fixture/AdvData"));
+        Path mes = Files.createDirectories(advData.resolve("MES"));
+        Files.write(mes.resolve("title_01.mes"), new byte[]{1, 0, 0, 0, 2, 0, 0, 0, 0x69, 0x3B, 0});
+        Files.write(mes.resolve("story_select.mes"), new byte[]{0, 0, 0, 0, 0x69, 0x3B, 0});
+        Files.write(mes.resolve("scr_bgm.mes"), new byte[]{0, 0, 0, 0, 0x69, 0x3B, 0});
+
+        GameProfile resolved = GameProfileRegistry.resolveProfile(advData.toFile(), "Unknown Folder");
+        check("dc2sc".equals(resolved.getId()), "0x3B69 + story_select/scr_bgm resolves Dc2SpringCelebrationProfile");
+        check("SaveData".equals(resolved.getSaveSubdir()), "DC2SC uses SaveData subdir");
+        check("DC2SC".equals(resolved.getSaveFilePrefix()), "DC2SC save prefix");
+        check(resolved.extractSlotNumber("DC2SC00.dat") == 0, "DC2SC00.dat is quicksave");
+        check(resolved.extractSlotNumber("DC2SC01.dat") == -1, "DC2SC01.dat is latest-copy");
+        check(resolved.extractSlotNumber("DC2SC02.dat") == 1, "DC2SC02.dat is slot 1");
+        check(resolved.extractSlotNumber("DC2SC08.dat") == 4, "DC2SC08.dat is page 2 slot 4");
+        check(resolved.isNativeSaveFile("DC2SC01.dat.arisa"), "DC2SC companion accepted");
+        check(SaveArchive.isSaveFile("DC2SC01.dat.arisa"), "SaveArchive accepts DC2SC .arisa companion");
+        check(SaveArchive.isSaveFile("DC2SC02.dat.icon"), "SaveArchive accepts DC2SC .icon companion");
+
+        Path libDir = Files.createDirectories(root.resolve("dc2sc-lib-upgrade"));
+        String id = "242d8624e32dd8b24f62feeecbe82e13cb2147319d5bc3eb40f8cf8724dfbee3";
+        Files.writeString(libDir.resolve("library.properties"),
+                "ids=" + id + "\n"
+                        + id + ".path=" + advData.toString().replace("\\", "\\\\") + "\n"
+                        + id + ".title=D.C. II Spring Celebration ~Da Capo II Spring Celebration~\n"
+                        + id + ".titleId=dc2sc\n"
+                        + id + ".profile=circus_generic\n");
+        GameLibrary upgradedLib = new GameLibrary(libDir.toFile());
+        GameLibrary.Entry upgradedEntry = upgradedLib.find(id);
+        check(upgradedEntry != null && "dc2sc".equals(upgradedEntry.profile().getId()),
+                "Legacy circus_generic DC2SC library entry auto-upgrades to dc2sc profile");
     }
 
     private static void checkJapaneseTitlesAndExes(Path root) throws Exception {

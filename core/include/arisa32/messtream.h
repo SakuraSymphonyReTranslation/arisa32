@@ -12,6 +12,7 @@ struct MesCommand {
     bool dc2pc = false; // Exact MES 0x9969 profile; retain the raw opcode.
     bool dc2ty = false;
     bool dc2fl = false;
+    bool dc2sc = false;
     bool dc2dm = false;
     bool ds = false;
     CmdKind kind = CmdKind::Nop;
@@ -23,7 +24,7 @@ struct MesCommand {
     std::string str;                    // Str / ParamStr / Text (decoded)
     size_t size = 0;                    // total bytes consumed incl. opcode
     Opcode opcode() const { return static_cast<Opcode>(op); }
-    bool classic_dc2() const { return dc2pc || dc2ty || dc2fl; }
+    bool classic_dc2() const { return dc2pc || dc2ty || dc2fl || dc2sc; }
 };
 
 // Adapt recovered game operations to the engine's service vocabulary.

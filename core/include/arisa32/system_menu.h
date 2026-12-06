@@ -47,6 +47,7 @@ public:
     bool is_dc2pc() const;
     bool is_dc2ty() const;
     bool is_dc2fl() const;
+    bool is_dc2sc() const;
     bool is_dc2dm() const;
     std::string startup_movie() const;
     void open_title_intro();
@@ -114,6 +115,8 @@ private:
     SystemMenuAction activate_confirmed(const std::string& tag);
     bool activate_dc2ty(const std::string& tag, SystemMenuAction& out);
     bool activate_dc2fl(const std::string& tag, SystemMenuAction& out);
+    bool activate_dc2sc(const std::string& tag, SystemMenuAction& out);
+    void open_dc2sc_gallery_thumb(const std::string& tag);
     bool activate_dc2dm(const std::string& tag, SystemMenuAction& out);
     SystemMenuAction activate_dc2pc(const std::string& tag);
     SystemMenuAction activate_modern(const std::string& tag);

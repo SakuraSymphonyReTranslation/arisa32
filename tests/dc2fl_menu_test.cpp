@@ -299,8 +299,21 @@ void verify_real_dc2fl(const std::string& data_dir, const std::string& font_path
     const std::string pc_save = data_dir + "/SaveData/DC2FL01.dat";
     if (fs::is_regular_file(pc_save)) {
         dc4scene::SceneRunner runner(data_dir);
+        runner.set_animation_enabled(true);
         CHECK(runner.load_state(pc_save), "SceneRunner loads real PC save DC2FL01.dat: " + runner.last_error());
         CHECK(runner.script_name() == "aft_1009_c1_erk.mes", "Restored script is aft_1009_c1_erk.mes");
+        runner.set_variable(99, 20, 1);
+        runner.draw(-1);
+        const std::vector<uint8_t> outgoing = runner.frame();
+        for (int param : {4, 5}) {
+            CHECK(runner.start_dc2ty_title_exit(outgoing, param),
+                  "DC2FL transition 0x0D(14," + std::to_string(param) + ") starts");
+            runner.update_dc2ty_title_exit(400);
+            std::vector<uint8_t> mid;
+            runner.draw_dc2ty_title_exit(&mid);
+            CHECK(mid != outgoing, "DC2FL transition 0x0D(14," + std::to_string(param) + ") visibly animates frame");
+            runner.update_dc2ty_title_exit(5000);
+        }
     }
 
     // 5. Story script execution + VOICE.DAT playback

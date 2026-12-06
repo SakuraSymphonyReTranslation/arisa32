@@ -95,7 +95,8 @@ stats
 
 # Release distribution artifacts
 dist-*/
-release_notes_*.md
+/release_notes_*.md
+/RELEASE_NOTES_*.md
 
 # Agent and AI artifacts
 .agents/

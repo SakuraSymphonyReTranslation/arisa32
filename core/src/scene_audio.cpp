@@ -104,6 +104,8 @@ void SceneAudio::apply_character_volume(const std::string& name) {
                                     "mik","myu","skr","sgn","wtr","kmk","mki","hrm"};
     static const char* fl_actors[] = {"otm","yme","mnt","kko","nnk","anz","akn","mya",
                                     "myk","erk","ais","mhr","wtr","sgn","skr","hrm"};
+    static const char* sc_actors[] = {"otm","yme","mnt","kko","nnk","anz","akn","mya",
+                                    "myk","wtr","sgn","skr","yzu","hiv","mik","hrm"};
     const std::string normal = lower(name);
     if (normal.rfind("sys", 0) == 0 || normal.find("/sys") != std::string::npos || normal.find("\\sys") != std::string::npos) {
         prepare_system_voice();
@@ -129,14 +131,14 @@ void SceneAudio::apply_character_volume(const std::string& name) {
             actor = tag.substr(0, 3);
         }
     }
-    if (!dc2ty_ && !dc2fl_) {
+    if (!dc2ty_ && !dc2fl_ && !dc2sc_) {
         // DC4's ASU/ASA and HYR/HIY aliases share their respective actor control.
         if (actor == "asu") actor = "asa";
         if (actor == "hiy") actor = "hyr";
     }
     if (voice_character_ >= 15 && !actor.empty()) {
-        const auto actors = dc2fl_ ? fl_actors : dc2ty_ ? ty_actors : modern_actors;
-        const size_t actor_count = (dc2fl_ || dc2ty_) ? 16 : 12;
+        const auto actors = dc2sc_ ? sc_actors : dc2fl_ ? fl_actors : dc2ty_ ? ty_actors : modern_actors;
+        const size_t actor_count = (dc2sc_ || dc2fl_ || dc2ty_) ? 16 : 12;
         for (size_t i = 0; i < actor_count; ++i) if (actor == actors[i]) voice_character_ = i;
     }
     if (audio_) {
@@ -467,6 +469,8 @@ bool SceneAudio::dispatch(const MesCommand& c) {
         // DC2DM 0x37 only preloads; our play_voice decodes synchronously.
         if (c.dc2dm && c.raw_op == 0x37) return true;
         dc2ty_ = c.dc2ty;
+        if (c.dc2fl) dc2fl_ = true;
+        if (c.dc2sc) dc2sc_ = true;
         play_voice(c.str);
         return true;
     }

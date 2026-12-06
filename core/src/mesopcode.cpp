@@ -161,6 +161,18 @@ const auto dc2fl = [] {
     auto p = dc2pc;
     p.id = MesProfileId::DC2FL;
     p.name = "dc2fl";
+    p.opcodes[0x11].operation = Opcode::STOP_BGM;
+    p.opcodes[0x5B].operation = Opcode::PLAY_SE;
+    return p;
+}();
+const auto dc2sc = [] {
+    auto p = dc2pc;
+    p.id = MesProfileId::DC2SC;
+    p.name = "dc2sc";
+    p.opcodes[0x11].operation = Opcode::STOP_BGM;
+    p.opcodes[0x51].operation = Opcode::CONTROL_CAPTION;
+    p.opcodes[0x51].transform = OperandTransform::StaticState;
+    p.opcodes[0x5B].operation = Opcode::PLAY_SE;
     return p;
 }();
 const auto dalsegno = [] {
@@ -250,6 +262,7 @@ const MesOpcodeProfile& mes_opcode_profile(MesDialect dialect, uint32_t version)
         const uint16_t ver16 = uint16_t(version & 0xFFFF);
         if (ver16 == 0x5F69) return dc2ty;
         if (ver16 == 0x9C69 || ver16 == 0x6C69) return dc2fl;
+        if (ver16 == 0x3B69) return dc2sc;
         return ver16 == 0x9969 ? dc2pc : classic;
     }
     case MesDialect::ClassicDM:

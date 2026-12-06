@@ -492,7 +492,7 @@ void MesVm::write_variable(uint16_t bank, uint16_t index, int32_t value) {
         return;
     }
     if (dc2pc) {
-        const bool classic_screen_setting = (mes_->version == 0x5F69 || mes_->version == 0x9C69) && index == 20;
+        const bool classic_screen_setting = (mes_->version == 0x5F69 || mes_->version == 0x9C69 || mes_->version == 0x3B69) && index == 20;
         if (bank == 99 && (!system_read_only(index) || classic_screen_setting)) variables_[{bank,index}] = value;
         return;
     }

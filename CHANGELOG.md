@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.9 - 2026-12-06
+
+[Bahasa Indonesia](docs/releases/v0.7.9/id.md) | [English](docs/releases/v0.7.9/en.md)
+
+- **D.C. II Spring Celebration \~Da Capo II Spring Celebration\~** kini memiliki profil khusus (`dc2sc`, dialek MES `0x3B69`): pemilih cerita 3 kategori beserta sub-menu dan perilaku BGM asli PC, penempatan sprite `1260x1080` yang akurat, Scene Replay dengan judul kartu, Music Mode dengan judul lagu aktif, konfirmasi `yn_chip00.CRX`, efek transisi `0x0D`, serta save PC `DC2SC00..30.dat` + `.dat.arisa` lintas PC dan Android.
+- **D.C. II Fall in Love \~Da Capo II Fall in Love\~** kini memiliki profil khusus (`dc2fl`, dialek MES `0x9C69`/`0x6C69`): opening movie dan pan latar judul, pemilih Start 3 kategori, Config 16 karakter System Voice, CG Mode, Scene Replay, Music Mode dengan scrollbar drag, Side Menu (`advmenu.mes` normal dan Scene Replay), efek transisi `0x0D` (`13`/`14`/`20`), opcode audio `0x11`/`0x5B`, serta save PC `DC2FL00..30.dat` + `.dat.arisa`.
+- **Optimasi transisi & load save** menghilangkan jeda awal dan frame skip pada transisi partikel/layar DC2FL dan DC2SC di Android ARM64 melalui cache per-tick 40 ms, upscale integer LUT, cache atlas `system\eff.CRX`, reset clock pasca-pemuatan aset, dan pembatasan langkah frame transisi.
+- **Deteksi 21 game & status D.C. II To You**: menambahkan normalisasi NFKC judul resmi Jepang dan deteksi `.exe` asli untuk seluruh 21 judul CIRCUS adv32, menghapus label `(beta)` pada **D.C. II To You \~Da Capo II To You\~**, serta merapikan arsip `RELEASE_NOTES_v0.x.x.md` dari root repositori ke `docs/release-notes/`.
+
 ## 0.7.8 - 2026-12-06
 
 [Bahasa Indonesia](docs/releases/v0.7.8/id.md) | [English](docs/releases/v0.7.8/en.md)

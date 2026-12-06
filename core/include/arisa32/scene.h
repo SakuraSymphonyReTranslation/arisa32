@@ -299,7 +299,7 @@ public:
     bool open_dalsegno_title(int reveal_chars = -1);
     // Seed the first authored DC2DM transition after load_script, before advance.
     bool seed_dc2dm_presentation(const std::vector<uint8_t>& rgba);
-    bool start_dc2ty_title_exit(const std::vector<uint8_t>& outgoing);
+    bool start_dc2ty_title_exit(const std::vector<uint8_t>& outgoing, int parameter = 4);
     bool update_dc2ty_title_exit(uint32_t elapsed_ms);
     void draw_dc2ty_title_exit(std::vector<uint8_t>* outgoing);
     // After seeding presentation, adopt the title asset the host kept playing on channel 0.
@@ -589,7 +589,7 @@ private:
     void update_dalsegno_music();
     bool touch_dalsegno_music_scroll(int action, int x, int y);
     bool restore_dc2pc_pc_save(const std::vector<uint8_t>& bytes, std::string* error,
-                               bool ty = false, bool fl = false);
+                               bool ty = false, bool fl = false, bool sc = false);
     bool restore_dc2dm_pc_save(const std::vector<uint8_t>& bytes, std::string* error);
     bool capture_dalsegno_pc_save(std::vector<uint8_t>* bytes, std::string* error);
     bool restore_dalsegno_pc_save(const std::vector<uint8_t>& bytes, std::string* error);
@@ -853,11 +853,13 @@ private:
         bool advance();
     };
     struct Dc2tyTransition {
-        int step = 1, progress = 0, tick_ms = 40;
+        int step = 1, progress = 0, tick_ms = 40, last_drawn_tick = -1;
         std::vector<int16_t> mask;
         std::vector<Dc2tyCircleTile> tiles;
         Image source, atlas, canvas;
+        std::vector<uint8_t> cached_frame;
     } dc2ty_transition_;
+    Image dc2ty_eff_atlas_;
     struct Dc2dmTransition {
         std::vector<uint8_t> source, target, initial_source;
         bool active = false, pending = false, black = false;

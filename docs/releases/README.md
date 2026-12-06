@@ -6,6 +6,7 @@ Ketentuan pengguna: setiap deskripsi rilis harus tersedia lengkap dalam Bahasa I
 
 | Versi | Bahasa Indonesia | English |
 | --- | --- | --- |
+| v0.7.9 | [Catatan rilis](v0.7.9/id.md) | [Release notes](v0.7.9/en.md) |
 | v0.7.8 | [Catatan rilis](v0.7.8/id.md) | [Release notes](v0.7.8/en.md) |
 | v0.7.7 | [Catatan rilis](v0.7.7/id.md) | [Release notes](v0.7.7/en.md) |
 | v0.7.6 | [Catatan rilis](v0.7.6/id.md) | [Release notes](v0.7.6/en.md) |
@@ -38,7 +39,7 @@ Ketentuan pengguna: setiap deskripsi rilis harus tersedia lengkap dalam Bahasa I
 3. Setelah pemilih bahasa, tambahkan satu judul tingkat pertama (`#`) yang menyebut Arisa32, versi, dan ringkasan dalam bahasa dokumen. Judul ini juga digunakan pada dialog pembaruan aplikasi. Tulis catatan rilis lengkap dalam satu bahasa per dokumen. Pertahankan nama aset, angka validasi, status beta, dan batasan yang sama pada kedua bahasa.
 4. Gunakan tautan absolut untuk laporan, unduhan, dan halaman lain yang perlu dibuka dari aplikasi. Tautan pemilih bahasa tetap relatif agar navigasi antardokumen bekerja di GitHub.
 5. Commit dan push kedua dokumen ke `main` sebelum menerbitkan rilis. Aplikasi mengambil dokumen berdasarkan bahasa aplikasi dari `https://raw.githubusercontent.com/SakuraSymphonyReTranslation/arisa32/main/docs/releases/<tag>/<id|en>.md`. Sesuaikan pengaturan Bahasa Aplikasi untuk menguji kedua versi.
-6. Untuk body rilis GitHub, gunakan isi lengkap `id.md` dengan baris pertama diganti menjadi `**Bahasa Indonesia** | [English](https://github.com/SakuraSymphonyReTranslation/arisa32/blob/main/docs/releases/<tag>/en.md)`. Ubah tautan relatif lain menjadi URL absolut jika ada. Catatan Inggris tetap berada pada dokumen tersendiri.
+6. Untuk body rilis GitHub, simpan arsipnya di `docs/release-notes/release_notes_<tag>.md` (lihat [arsip catatan rilis](../release-notes/README.md)) dengan isi lengkap `id.md` dan baris pertama diganti menjadi `**Bahasa Indonesia** | [English](https://github.com/SakuraSymphonyReTranslation/arisa32/blob/main/docs/releases/<tag>/en.md)`. Ubah tautan relatif lain menjadi URL absolut jika ada. Catatan Inggris tetap berada pada dokumen tersendiri.
 7. Periksa kedua dokumen, tautan bahasa, nama APK/checksum, dan tampilan catatan panjang pada dialog pembaruan. Tambahkan versi baru pada tabel di atas.
 
 Dokumen lama mencatat keadaan fitur pada versi tersebut. Contohnya, catatan v0.5.0 menyebut LibVLC, sementara v0.6.1 mencatat perpindahan ke FFmpeg. Batasan dari rilis lama tidak otomatis menggambarkan versi terbaru.

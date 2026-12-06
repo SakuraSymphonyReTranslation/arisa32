@@ -32,6 +32,7 @@ int romanized_face_id(const std::u16string& name);
 bool is_dc4_or_dc4ph_game(const std::string& data_dir);
 bool is_dc2pc_game(const std::string& data_dir);
 bool is_dc2fl_game(const std::string& data_dir);
+bool is_dc2sc_game(const std::string& data_dir);
 bool is_dalsegno_game(const std::string& data_dir);
 bool is_dalsegno_in_future_game(const std::string& data_dir);
 bool is_kotori_song_movie(const std::string& asset);

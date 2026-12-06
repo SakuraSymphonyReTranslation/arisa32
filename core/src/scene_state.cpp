@@ -422,7 +422,7 @@ bool SceneRunner::capture_pc_save(std::vector<uint8_t>* destination, std::string
     if ((mes_.version & 0xFFFF) == 0x9F9A) return capture_dalsegno_pc_save(destination, capture_error);
     try {
         if (!destination) throw std::runtime_error("missing native save destination");
-        const bool ty = mes_.version == 0x5F69 || mes_.version == 0x9C69;
+        const bool ty = mes_.version == 0x5F69 || mes_.version == 0x9C69 || mes_.version == 0x3B69;
         const bool classic = ty || mes_.version == 0x9969;
         const bool dm = mes_.version == 0x9D72;
         if (!classic && !dm && mes_.version != 0xAAB6 && mes_.version != 0xABB6)
@@ -539,9 +539,17 @@ bool SceneRunner::capture_pc_save(std::vector<uint8_t>* destination, std::string
                 u32(at,uint32_t(sprite.cur_x));u32(at+4,uint32_t(sprite.cur_y));u32(at+8,uint32_t(std::lround(sprite.scale*100)));
                 u32(at+12,uint32_t(sprite.cur_x));u32(at+16,uint32_t(sprite.cur_y));u32(at+20,uint32_t(std::lround(sprite.scale*100)));
                 u32(at+24,uint32_t(sprite.x));u32(at+28,uint32_t(sprite.y));
-                u32(at+32,uint32_t(std::lround(sprite.frame_cx-sprite.img.w/2.f)));
-                u32(at+36,uint32_t(std::lround(sprite.frame_cy-sprite.img.h/2.f)));
-                u32(at+40,uint32_t(sprite.canvas_w));u32(at+44,uint32_t(sprite.canvas_h));
+                if (mes_.version == 0x3B69) {
+                    const int draw_x = int(std::lround(sprite.cur_x + sprite.x * (1.0f - sprite.scale)));
+                    const int draw_y = int(std::lround(sprite.cur_y + sprite.y * (1.0f - sprite.scale)));
+                    u32(at+32,uint32_t(draw_x));u32(at+36,uint32_t(draw_y));
+                    u32(at+40,uint32_t(std::lround(sprite.canvas_w * sprite.scale)));
+                    u32(at+44,uint32_t(std::lround(sprite.canvas_h * sprite.scale)));
+                } else {
+                    u32(at+32,uint32_t(std::lround(sprite.frame_cx-sprite.img.w/2.f)));
+                    u32(at+36,uint32_t(std::lround(sprite.frame_cy-sprite.img.h/2.f)));
+                    u32(at+40,uint32_t(sprite.canvas_w));u32(at+44,uint32_t(sprite.canvas_h));
+                }
             }
             for(int bank=0;bank<10;++bank) for(int i=0;i<100;++i) out[0xFF0+bank*100+i]=uint8_t(variable(bank,i));
             // Native bank 9 fields 21..25 hold the slot date, populated after
@@ -1205,8 +1213,8 @@ bool SceneRunner::save_state(const std::string& filename) {
             const auto companion_path = ds ? target.parent_path()/(target.stem().string()+".arisa.dat") : std::filesystem::path(target.string()+".arisa");
             atomic_write(companion_path,companion.bytes);
             atomic_write(target,native);
-            if ((mes_.version==0x5F69 || mes_.version==0x9C69 || ds) && dc4::save_slot_number(target.filename().string(),mes_.version)>0) {
-                const std::string latest_name = ds ? "DSAO00.dat" : mes_.version == 0x9C69 ? "DC2FL01.dat" : "dc2ty01.dat";
+            if ((mes_.version==0x5F69 || mes_.version==0x9C69 || mes_.version==0x3B69 || ds) && dc4::save_slot_number(target.filename().string(),mes_.version)>0) {
+                const std::string latest_name = ds ? "DSAO00.dat" : mes_.version == 0x3B69 ? "DC2SC01.dat" : mes_.version == 0x9C69 ? "DC2FL01.dat" : "dc2ty01.dat";
                 auto latest=target.parent_path()/latest_name;
                 std::error_code ec;
                 for (std::filesystem::directory_iterator i(target.parent_path().empty()?".":target.parent_path(),ec),end;
@@ -1273,7 +1281,10 @@ bool SceneRunner::restore_pc_save(const std::vector<uint8_t>& bytes, std::string
     if (mes_.version == 0x5F69 || identity.version == 0x5F69)
         return restore_dc2pc_pc_save(bytes, restore_error, true, false);
     if (mes_.version == 0x9C69 || identity.version == 0x9C69)
-        return restore_dc2pc_pc_save(bytes, restore_error, false, true);
+        return restore_dc2pc_pc_save(bytes, restore_error, false, true, false);
+    if (mes_.version == 0x3B69 ||
+        (identity.load_file(dc4::resolve_asset(data_ + "/MES/title_01.mes")) && identity.version == 0x3B69))
+        return restore_dc2pc_pc_save(bytes, restore_error, false, false, true);
     if ((mes_.version & 0xFFFF) == 0x9F9A || (identity.version & 0xFFFF) == 0x9F9A)
         return restore_dalsegno_pc_save(bytes, restore_error);
     try {
@@ -1597,10 +1608,10 @@ bool SceneRunner::restore_dc2dm_pc_save(const std::vector<uint8_t>& bytes, std::
     } catch(const std::exception& error) {if(restore_error)*restore_error=error.what();return false;}
 }
 
-bool SceneRunner::restore_dc2pc_pc_save(const std::vector<uint8_t>& bytes, std::string* restore_error, bool ty, bool fl) {
+bool SceneRunner::restore_dc2pc_pc_save(const std::vector<uint8_t>& bytes, std::string* restore_error, bool ty, bool fl, bool sc) {
     try {
-        const bool compact = ty || fl;
-        const std::string game = fl ? "DC2FL" : ty ? "DC2TY" : "DC2PC";
+        const bool compact = ty || fl || sc;
+        const std::string game = sc ? "DC2SC" : fl ? "DC2FL" : ty ? "DC2TY" : "DC2PC";
         if (bytes.size() != (compact ? 0x2944 : 0x2B20))
             throw std::runtime_error("truncated or unsupported " + game + " PC save");
         const auto integer = [&](size_t offset) { Reader in{bytes, offset}; return in.u32(); };
@@ -1620,7 +1631,7 @@ bool SceneRunner::restore_dc2pc_pc_save(const std::vector<uint8_t>& bytes, std::
         if (script.find('.') == std::string::npos) script += ".mes";
         SceneRunner candidate(data_);
         if (!candidate.load_script(data_ + "/MES/" + script)) throw std::runtime_error(candidate.last_error_);
-        const uint32_t expected_version = fl ? 0x9C69 : ty ? 0x5F69 : 0x9969;
+        const uint32_t expected_version = sc ? 0x3B69 : fl ? 0x9C69 : ty ? 0x5F69 : 0x9969;
         if (candidate.mes_.version != expected_version)
             throw std::runtime_error("PC save scenario is not " + game);
         // Native PC offsets differ between translations. The raw03/raw04 line
@@ -2424,7 +2435,7 @@ void SceneRunner::reset_restore_transients() {
         // Interview/other menu controls are ephemeral and never belong to a
         // story save. Reload the authored story toolbar even if sheet37 exists.
         load_ui_script(data_ + "/MES/start.mes");
-        show_message_window((mes_.version == 0x5F69 || mes_.version == 0x9C69) ? "SYSTEM/MESSWIN.CRX" : "SYSTEM/MESWIN.CRX");
+        show_message_window((mes_.version == 0x5F69 || mes_.version == 0x9C69 || mes_.version == 0x3B69) ? "SYSTEM/MESSWIN.CRX" : "SYSTEM/MESWIN.CRX");
         taskbar_visible_ = true;
     } else if (mes_.dialect == dc4::MesDialect::ClassicDM || (mes_.version & 0xFFFF) == 0x9F9A) {
         load_ui_script(data_ + "/MES/start.mes");

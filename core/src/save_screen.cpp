@@ -196,6 +196,7 @@ bool SaveScreen::load(const std::string& data_dir, std::string* error) {
         dc4::mes_uses_classic_dc2(start.dialect,start.version);
     dc2ty_ = dc2pc_ && start.version == 0x5F69;
     dc2fl_ = dc2pc_ && start.version == 0x9C69;
+    dc2sc_ = dc2pc_ && start.version == 0x3B69;
     dc4::MesFile main;
     dc2dm_ = main.load_file(data_dir + "/MES/main.mes") &&
         main.dialect == dc4::MesDialect::ClassicDM && main.version == 0x009D72;
@@ -212,7 +213,7 @@ bool SaveScreen::load(const std::string& data_dir, std::string* error) {
            !read_crx(data_dir,"saveandload_chip00.CRX",576,288,&chip,error) ||
            !read_crx(data_dir,"charactericom.CRX",896,480,&system_goto,error) ||
            !read_crx(data_dir,"common_load_chip00.CRX",456,272,&common_chip_,error))return false;
-        if((dc2ty_ || dc2fl_) &&
+        if((dc2ty_ || dc2fl_ || dc2sc_) &&
            (!read_crx(data_dir,"save_BG01.CRX",800,600,&save_back_later_,error) ||
             !read_crx(data_dir,"load_BG01.CRX",800,600,&load_back_later_,error)))return false;
         save_back_=std::move(save_back);load_back_=std::move(load_back);
@@ -295,9 +296,9 @@ int SaveScreen::slot_index(int page, int visible_index) {
 }
 
 int SaveScreen::dc2pc_slot_index(int visible) const {
-    const bool paged_later = dc2ty_ || dc2fl_;
+    const bool paged_later = dc2ty_ || dc2fl_ || dc2sc_;
     if (visible < 0 || visible >= 5 || ((!paged_later || page_ == 0) && visible < 2)) return -1;
-    // TY/FL reserve Quick/New only on page one: three manual rows, then nine pages of five.
+    // TY/FL/SC reserve Quick/New only on page one: three manual rows, then nine pages of five.
     return page_ * (paged_later ? 5 : 3) + visible - 2;
 }
 
@@ -318,7 +319,7 @@ SaveAction SaveScreen::visible_slot_action(int visible) const {
         return quick_ ? SaveAction{SaveActionType::QuickLoad} : SaveAction{};
     }
     if ((dc2dm_ && page_ == 0 && visible < 3) ||
-        (dc2pc_ && (!(dc2ty_ || dc2fl_) || page_ == 0) && visible < 2)) {
+        (dc2pc_ && (!(dc2ty_ || dc2fl_ || dc2sc_) || page_ == 0) && visible < 2)) {
         if (visible == 0) {
             if (mode_ == SaveMode::Save) return {SaveActionType::QuickSave};
             return quick_ ? SaveAction{SaveActionType::QuickLoad} : SaveAction{};
@@ -418,7 +419,7 @@ SaveAction SaveScreen::hit_test(int x, int y) const {
         if(contains(nx,ny,171,437,243,477))return {SaveActionType::Page,(page_+9)%10};
         if(contains(nx,ny,280,437,352,477))return {SaveActionType::Page,(page_+1)%10};
         if(contains(nx,ny,233,531,345,563))return {SaveActionType::Back};
-        if(!(dc2ty_ || dc2fl_) || page_==0) {
+        if(!(dc2ty_ || dc2fl_ || dc2sc_) || page_==0) {
             if(contains(nx,ny,444,97,732,169) && (mode_==SaveMode::Save || quick_))return {mode_==SaveMode::Save?SaveActionType::QuickSave:SaveActionType::QuickLoad};
             if(contains(nx,ny,444,182,732,254) && mode_==SaveMode::Load && latest_)return {SaveActionType::LatestLoad};
         }
@@ -894,7 +895,7 @@ void SaveScreen::draw_dc2pc(const std::vector<SaveSlot>& slots,int mx,int my,boo
                 blend(image.rgba.data()+(size_t(iy)*image.w+ix)*4,frame->data()+(size_t(dy+py)*kWidth+dx+px)*4);
         }
     };
-    const bool special_rows = !(dc2ty_ || dc2fl_) || page_ == 0;
+    const bool special_rows = !(dc2ty_ || dc2fl_ || dc2sc_) || page_ == 0;
     const auto& background = mode_ == SaveMode::Save
         ? (special_rows ? save_back_ : save_back_later_)
         : (special_rows ? load_back_ : load_back_later_);

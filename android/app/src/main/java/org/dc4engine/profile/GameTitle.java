@@ -31,7 +31,7 @@ public final class GameTitle {
     };
     private static final Pattern DA_CAPO_II = Pattern.compile("(?:^|[\\W_])(?:ii|2)(?:$|[\\W_])");
     private static final Pattern MULTI_SPACE = Pattern.compile("\\s+");
-    private static final String[] SCRIPT_PROFILES = {"dc2pc", "dc2ty", "dc2fl", "dc2dm"};
+    private static final String[] SCRIPT_PROFILES = {"dc2sc", "dc2pc", "dc2ty", "dc2fl", "dc2dm"};
 
     private static final GameTitle[] TITLES = {
             DC4PH,
@@ -63,7 +63,7 @@ public final class GameTitle {
                     "D.C. III/AdvData", "Games/DC3/AdvData"),
             new GameTitle("dc2sc", "D.C. II Spring Celebration ~Da Capo II Spring Celebration~",
                     "D.C.II Spring Celebration \uff5e\u30c0\u30fb\u30ab\u30fc\u30ddII\uff5e \u30b9\u30d7\u30ea\u30f3\u30b0 \u30bb\u30ec\u30d6\u30ec\u30a4\u30b7\u30e7\u30f3",
-                    "DC2SC.exe", "dc2sc",
+                    "DC2SC.exe|DC2SCDVD.exe", "dc2sc",
                     "spring celebration|dc2sc|d.c.ii s.c.|d.c. ii s.c.|\u30b9\u30d7\u30ea\u30f3\u30b0\u30bb\u30ec\u30d6\u30ec\u30a4\u30b7\u30e7\u30f3|\u30b9\u30d7\u30ea\u30f3\u30b0 \u30bb\u30ec\u30d6\u30ec\u30a4\u30b7\u30e7\u30f3"),
             new GameTitle("dc2pc", "D.C. II P.C. ~Da Capo II Plus Communication~",
                     "D.C.II P.C. \uff5e\u30c0\u30fb\u30ab\u30fc\u30ddII\uff5e \u30d7\u30e9\u30b9\u30b3\u30df\u30e5\u30cb\u30b1\u30fc\u30b7\u30e7\u30f3",

@@ -51,7 +51,7 @@ bool MesFile::load(const uint8_t* data, size_t size, std::string* err) {
     bool is_4byte = false;
     const uint16_t classic_ver = te4 + 2 <= size ? rd_u16(data + te4) : 0;
     if (classic_ver == 0x9969 || classic_ver == 0x5F69 ||
-        classic_ver == 0x9C69 || classic_ver == 0x6C69) {
+        classic_ver == 0x9C69 || classic_ver == 0x6C69 || classic_ver == 0x3B69) {
         is_4byte = true;
     } else if (count == 0 && te4 + 2 <= size && data[te4] == 0x69) {
         is_4byte = true;

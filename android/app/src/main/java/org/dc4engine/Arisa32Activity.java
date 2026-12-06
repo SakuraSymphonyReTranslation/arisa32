@@ -1545,7 +1545,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
 
     private boolean hasNativeSidebar() {
         String id = currentProfile().getId();
-        return "dc2pc".equals(id) || "dc2dm".equals(id) || "dc2ty".equals(id) || "dc2fl".equals(id) || "dal_segno".equals(id);
+        return "dc2pc".equals(id) || "dc2sc".equals(id) || "dc2dm".equals(id) || "dc2ty".equals(id) || "dc2fl".equals(id) || "dal_segno".equals(id);
     }
 
     private File resolveSlotSaveFile(File dir, int slotIndex) {
@@ -1784,7 +1784,8 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
 
     private void updateLatestSlot() {
         pickerLatestFile = null;
-        boolean minutePrecision = "dc2ty".equals(currentProfile().getId()) || "dc2fl".equals(currentProfile().getId());
+        boolean minutePrecision = "dc2ty".equals(currentProfile().getId()) || "dc2fl".equals(currentProfile().getId())
+                || "dc2sc".equals(currentProfile().getId());
         for (int i = 0; i < SLOT_COUNT; ++i) {
             final File file = pickerSaveFiles[i + 1];
             final boolean occupied = file != null && file.isFile();
@@ -1816,7 +1817,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
             excerpt=resolveSlotExcerpt(file,index+1);
             thumbnail=resolveSlotThumbnail(file);
             if (("dc2pc".equals(currentProfile().getId()) || "dc2ty".equals(currentProfile().getId())
-                    || "dc2fl".equals(currentProfile().getId()))
+                    || "dc2fl".equals(currentProfile().getId()) || "dc2sc".equals(currentProfile().getId()))
                     && file.getName().toLowerCase(Locale.ROOT).endsWith(".dat")) {
                 icon = SaveMetadata.characterIcon(file);
             }
@@ -2812,7 +2813,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         float navWidth = dp(backSidemenu == null ? 48 : 64);
         float minX = safeLeft + dp(4);
         float maxX = gameLayout.getWidth() - safeRight - navWidth - dp(4);
-        if (backSidemenu != null && ("dc2pc".equals(currentProfile().getId())
+        if (backSidemenu != null && ("dc2pc".equals(currentProfile().getId()) || "dc2sc".equals(currentProfile().getId())
                 || "dc2ty".equals(currentProfile().getId()) || "dc2fl".equals(currentProfile().getId()))) {
             // Classic 4:3 games keep a native left margin inside the composed frame.
             float margin = (gameLayout.getWidth() - gameLayout.getHeight()*4f/3f)/2f;

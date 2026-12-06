@@ -178,7 +178,7 @@ void apply_config(Engine* e) {
             e->scene->set_variable(99,12,e->menu.variable(99,12));
             e->scene->set_variable(99,20,e->menu.variable(99,20));
         }
-        const bool classic_16_actors = e->menu.is_dc2ty() || e->menu.is_dc2fl();
+        const bool classic_16_actors = e->menu.is_dc2ty() || e->menu.is_dc2fl() || e->menu.is_dc2sc();
         for (size_t i = 0; i < c.character_volume.size(); ++i) {
             int vol = classic_16_actors ? c.character_volume[i]
                 : (c.character_volume[i] > 0 ? c.character_volume[i] : 100);
@@ -304,7 +304,7 @@ bool play_system_voice(Engine* e, int event_id) {
     if (!cfg.voice_enabled || !cfg.master_enabled) return false;
     std::string asset = e->menu.system_voice(event_id);
     if (asset.empty()) return false;
-    if ((e->menu.is_dc2ty() || e->menu.is_dc2fl()) && e->scene) e->scene->prepare_system_voice();
+    if ((e->menu.is_dc2ty() || e->menu.is_dc2fl() || e->menu.is_dc2sc()) && e->scene) e->scene->prepare_system_voice();
     e->audio.set_channel_user_volume(8, 100);
     const bool played = play_row_voice(e, asset);
     if (played) LOGI("system voice event=%d asset=%s", event_id, asset.c_str());
@@ -346,8 +346,9 @@ bool advance_scene(Engine* e) {
         }
         const bool line = e->scene->advance_to_next_text();
         sync_progress(e);
-        // Start Dal Segno's authored wait after synchronous scene and mask loading.
-        if (e->scene->waiting_for_time() && (e->scene->save_format_version() & 0xFFFF) == 0x9F9A)
+        // Start authored waits/transitions after synchronous scene, sprite, and mask loading.
+        const uint16_t ver = uint16_t(e->scene->save_format_version() & 0xFFFF);
+        if (e->scene->waiting_for_time() && (ver == 0x9F9A || ver == 0x9C69 || ver == 0x3B69))
             e->tick = Clock::now();
         if (!e->scene->pending_movie().empty() || e->scene->waiting_for_time()) return true;
         if (line || e->scene->waiting_for_choice()) begin_line(e);
@@ -432,7 +433,7 @@ void refresh_menu_saves(Engine* e) {
     std::string parent_dir = std::filesystem::path(e->data_dir).parent_path().string();
     for (const auto& dir : {e->save_dir, e->data_dir, parent_dir}) {
         if (dir.empty()) continue;
-        const bool ci_system_dat = e->menu.is_dc2ty() || e->menu.is_dc2fl();
+        const bool ci_system_dat = e->menu.is_dc2ty() || e->menu.is_dc2fl() || e->menu.is_dc2sc();
         const std::vector<std::string> paths = e->menu.is_dc2ty()
             ? std::vector<std::string>{"/system.dat", "/savegame/system.dat", "/savedata/system.dat",
                 "/advdata/savegame/system.dat", "/dacapo2_ty/dacapo2_ty/system.dat"}
@@ -466,13 +467,15 @@ void capture_presentation(Engine* e, std::vector<uint8_t>* frame, bool outgoing 
     else { e->scene->draw(reveal_count(e)); *frame = e->scene->frame(); }
 }
 
-void begin_dc2pc_boundary(Engine* e, uint32_t wait_ms, bool reveal, std::function<void()> commit, bool title_particles = false) {
+void begin_dc2pc_boundary(Engine* e, uint32_t wait_ms, bool reveal, std::function<void()> commit,
+                          bool title_particles = false, int particle_param = 4) {
     std::vector<uint8_t> outgoing;
     capture_presentation(e,&outgoing,true);
     bool black = true;
     for (size_t i=0; i+3<outgoing.size(); i+=4)
         if (outgoing[i] || outgoing[i+1] || outgoing[i+2]) { black=false; break; }
-    if (title_particles && e->menu.is_dc2ty() && e->scene->start_dc2ty_title_exit(outgoing))
+    if (title_particles && (e->menu.is_dc2ty() || e->menu.is_dc2fl() || e->menu.is_dc2sc()) &&
+        e->scene->start_dc2ty_title_exit(outgoing, particle_param))
         e->presentation.start_custom_outgoing(std::move(outgoing),e->menu.variable(99,12),wait_ms,
             [e](uint32_t elapsed) { return e->scene->update_dc2ty_title_exit(elapsed); },
             [e](std::vector<uint8_t>* pixels) { e->scene->draw_dc2ty_title_exit(pixels); });
@@ -534,7 +537,7 @@ std::string start_scene(Engine* e, std::string name, const std::string& label = 
         begin_dc2pc_boundary(e,replay ? 0 : 1200,false,[e,replay] {
             const auto error = enter_scene(e,std::move(e->pending_scene),replay);
             if (!error.empty()) LOGE("scene entry: %s",error.c_str());
-        });
+        }, e->menu.is_dc2sc(), replay ? 9 : 4);
         return {};
     }
     return enter_scene(e,std::move(next),replay);
@@ -585,6 +588,11 @@ std::string restore_save(Engine* e, const std::string& path) {
         if (!next->load_state(path)) return "Load failed: " + next->last_error();
         e->pending_scene = std::move(next);
         e->pending_audio = std::move(audio);
+        const bool particle_load = e->menu.is_dc2sc() || e->menu.is_dc2fl();
+        // Play the load confirmation voice BEFORE starting the particle boundary
+        // so VOICE.DAT decode latency does not spike the first transition frame,
+        // and let the particle animation run smoothly alongside the voice.
+        if (particle_load) play_system_voice(e, 23);
         begin_dc2pc_boundary(e,0,true,[e] {
             e->movie.close(); e->movie_suspended = false;
             e->audio.adopt_channels_from(*e->pending_audio);
@@ -597,8 +605,8 @@ std::string restore_save(Engine* e, const std::string& path) {
             apply_config(e);
             finish_restore(e,true);
             e->menu.set_in_game(true);
-        });
-        if (e->menu.is_dc2dm() || e->menu.is_dc2ty() || e->menu.is_dc2fl()) e->presentation_wait_voice = play_system_voice(e,23);
+        }, particle_load, e->menu.is_dc2fl() ? 4 : 5);
+        if (e->menu.is_dc2dm() || e->menu.is_dc2ty()) e->presentation_wait_voice = play_system_voice(e,23);
         return {};
     }
     if (!e->scene->load_state(path)) return "Load failed: " + e->scene->last_error();
@@ -607,29 +615,38 @@ std::string restore_save(Engine* e, const std::string& path) {
 }
 
 void menu_page_changed(Engine* e, dc4ui::SystemMenuPage before);
+bool play_menu_music(Engine* e, std::string asset, bool loop, bool restart = false);
 
 void open_menu(Engine* e, dc4ui::SystemMenuPage page) {
     if (!e->menu.loaded()) return;
     if (e->scene && e->scene->minigame_active()) e->scene->minigame_pointer(3, -1, -1);
     const auto before = e->menu.page();
+    const bool was_story = e->menu.story_picker_active();
     e->menu_open = true; e->menu_down = false;
     e->menu_x = e->menu_y = -1;
     e->menu.set_in_game(e->in_game);
     refresh_menu_saves(e); e->menu.open(page); e->tick = Clock::now();
     menu_page_changed(e, before);
+    if (was_story && page == dc4ui::SystemMenuPage::Title && !e->in_game) {
+        e->menu_music = false;
+        play_menu_music(e, e->menu.title_music(), true, false);
+    }
 }
 
-bool play_menu_music(Engine* e, std::string asset, bool loop, bool restart = false) {
+bool play_menu_music(Engine* e, std::string asset, bool loop, bool restart) {
     if (asset.empty()) return false;
     std::replace(asset.begin(),asset.end(),'\\','/');
     if (std::filesystem::path(asset).extension().empty()) asset += ".pcm";
-    if (!restart && e->current_bgm == asset && e->audio.channel_playing(0)) return true;
+    std::string normalized = asset;
+    std::transform(normalized.begin(), normalized.end(), normalized.begin(),
+                   [](unsigned char c) { return char(std::tolower(c)); });
+    if (!restart && e->current_bgm == normalized && e->audio.channel_playing(0)) return true;
     int first = 0, last = 0;
     if(e->menu.scene_ui_script() != "start.mes") dc4::bgm_loop_for(asset,&first,&last);
     e->audio.set_group_volume(dc4::AudioGroup::Bgm,100);
     const bool ok = e->audio.play_bgm_file(dc4::resolve_asset(e->data_dir + "/" + asset),
         size_t(std::max(0,first)),size_t(std::max(0,last)),loop);
-    if (ok) e->current_bgm = asset;
+    if (ok) e->current_bgm = normalized;
     else e->current_bgm.clear();
     return ok;
 }
@@ -681,7 +698,7 @@ void return_to_title_now(Engine* e) {
         advance_scene(e);
         return;
     }
-    const bool dc2fl_replay_exit = e->menu.is_dc2fl() && (e->replay || (e->scene && e->scene->variable(9, 7) == 1));
+    const bool dc2fl_replay_exit = (e->menu.is_dc2fl() || e->menu.is_dc2sc()) && (e->replay || (e->scene && e->scene->variable(9, 7) == 1));
     e->in_game = false;
     e->replay = false;
     e->scene->finish_replay();
@@ -689,7 +706,7 @@ void return_to_title_now(Engine* e) {
     open_menu(e, dc2fl_replay_exit ? P::Scenes : P::Title);
     if (dc2fl_replay_exit) {
         e->menu.resume_scenes();
-    } else if (e->menu.is_dc2ty() || e->menu.is_dc2fl()) {
+    } else if (e->menu.is_dc2ty() || e->menu.is_dc2fl() || e->menu.is_dc2sc()) {
         e->menu.open_title_intro();
         e->startup_title_voice_pending = true;
     }
@@ -730,10 +747,13 @@ void return_to_title(Engine* e) {
         return;
     }
     if (dc2pc_menu(e) && e->in_game) {
-        // TY advmenu/go_title waits five 200 ms ticks before raw0D(14,4).
-        e->dc2ty_title_exit_pending = e->menu.is_dc2ty();
-        begin_dc2pc_boundary(e,1000,!e->menu.is_dc2ty(),[e] { return_to_title_now(e); },
-            e->menu.is_dc2dm() || e->menu.is_dc2ty());
+        // TY/FL/SC advmenu/go_title waits five 200 ms ticks before raw0D(14,4).
+        const bool particle_exit = e->menu.is_dc2ty() || e->menu.is_dc2fl() || e->menu.is_dc2sc();
+        const bool replay_exit = (e->menu.is_dc2fl() || e->menu.is_dc2sc()) &&
+            (e->replay || (e->scene && e->scene->variable(9, 7) == 1));
+        e->dc2ty_title_exit_pending = particle_exit;
+        begin_dc2pc_boundary(e,1000,!particle_exit || replay_exit,[e] { return_to_title_now(e); },
+            e->menu.is_dc2dm() || particle_exit, 4);
     } else return_to_title_now(e);
 }
 
@@ -742,7 +762,7 @@ void finish_scenario_menu(Engine* e, dc4ui::SystemMenuPage page) {
     e->scene->finish_replay();
     e->audio.stop_all(); e->menu_music = false;
     save_profile(e); open_menu(e,page);
-    if (page == dc4ui::SystemMenuPage::Title && (e->menu.is_dc2ty() || e->menu.is_dc2fl())) {
+    if (page == dc4ui::SystemMenuPage::Title && (e->menu.is_dc2ty() || e->menu.is_dc2fl() || e->menu.is_dc2sc())) {
         e->menu.open_title_intro();
         e->startup_title_voice_pending = true;
     }
@@ -914,11 +934,23 @@ std::string menu_action(Engine* e, const dc4ui::SystemMenuAction& action) {
     case A::PlayVoice:
         apply_config(e);
         save_profile(e);
-        if ((e->menu.is_dc2ty() || e->menu.is_dc2fl()) && e->scene) e->scene->prepare_system_voice();
+        if (e->menu.is_dc2sc() && e->menu.story_picker_active()) {
+            const auto story_bgm = e->menu.title_music();
+            if (story_bgm.empty()) {
+                e->audio.stop_bgm();
+                e->menu_music = false;
+                e->current_bgm.clear();
+            } else {
+                play_menu_music(e, story_bgm, true, false);
+            }
+        }
+        if ((e->menu.is_dc2ty() || e->menu.is_dc2fl() || e->menu.is_dc2sc()) && e->scene) e->scene->prepare_system_voice();
         e->audio.set_channel_user_volume(8, 100);
         return play_row_voice(e,action.asset) ? "" : "Voice unavailable";
     case A::PlayMusic: {
-        e->menu_music = play_menu_music(e,action.asset,e->menu.variable(100,26) == 0,true);
+        const bool in_music_mode = e->menu.page() == dc4ui::SystemMenuPage::Music;
+        const bool loop = in_music_mode ? (e->menu.variable(100,26) == 0) : true;
+        e->menu_music = play_menu_music(e,action.asset,loop,in_music_mode);
         return e->menu_music ? "" : "Music unavailable: " + action.asset;
     }
     case A::StopMusic: e->audio.stop_bgm(); e->menu_music = false; e->current_bgm.clear(); return {};
@@ -943,10 +975,13 @@ void tick_engine(Engine* e) {
     if (e->paused || e->quitting) return;
     const uint32_t elapsed = uint32_t(std::clamp<int64_t>(delta,0,250));
     if (e->presentation.active()) {
-        e->line_start += std::chrono::milliseconds(elapsed);
+        const uint32_t step = std::min<uint32_t>(elapsed, 50);
+        e->line_start += std::chrono::milliseconds(step);
         if (e->presentation_wait_voice) {
             if (e->audio.channel_playing(8)) return;
             e->presentation_wait_voice = false;
+            e->tick = Clock::now();
+            return;
         }
         if (e->presentation_commit_due) {
             e->presentation_commit_due = false;
@@ -959,7 +994,7 @@ void tick_engine(Engine* e) {
                 e->presentation.reveal(std::move(incoming));
             } else e->presentation.finish(); // Scenario VM owns its authored reveal.
             e->tick = Clock::now();
-        } else if (e->presentation.update(elapsed)) e->presentation_commit_due = true;
+        } else if (e->presentation.update(step)) e->presentation_commit_due = true;
         // Commit on the next render tick, so even an immediate-dialogue entry
         // displays one complete black frame before its destination is revealed.
         // Text reveal and VM/audio commands start only after the boundary.
@@ -998,7 +1033,11 @@ void tick_engine(Engine* e) {
     if (!e->in_game) return;
     if (e->scene->dalsegno_replay_active() && e->scene->dalsegno_confirmation_active())
         e->line_start += std::chrono::milliseconds(delta);
-    e->scene->update(elapsed);
+    const uint16_t scene_ver = uint16_t(e->scene->save_format_version() & 0xFFFF);
+    const uint32_t scene_step = ((scene_ver == 0x9C69 || scene_ver == 0x3B69) &&
+        (e->scene->animating() || e->scene->waiting_for_time()))
+        ? std::min<uint32_t>(elapsed, 50) : elapsed;
+    e->scene->update(scene_step);
     if (e->scene->script_ready()) advance_scene(e);
     if (e->scene->quit_requested()) return;
     if (e->scene->scene_ended() && e->scene->last_error().empty()) {
@@ -1145,7 +1184,7 @@ Java_org_dc4engine_Dc4Activity_dc4Init(JNIEnv* env, jobject thiz, jstring data_d
         e->in_game = true;
     } else {
         std::string parent_dir = std::filesystem::path(e->data_dir).parent_path().string();
-        const bool classic_dc2 = e->menu.is_dc2pc() || e->menu.is_dc2ty() || e->menu.is_dc2fl();
+        const bool classic_dc2 = e->menu.is_dc2pc() || e->menu.is_dc2ty() || e->menu.is_dc2fl() || e->menu.is_dc2sc();
         const auto load_android_profiles = [&] {
             for (const auto& dir : {e->data_dir, e->save_dir})
                 if (std::filesystem::exists(dir + "/system-profile.dat"))
@@ -1815,7 +1854,7 @@ static jstring save_with_icon(JNIEnv* env, jstring path, int icon) {
     if (!e || !e->scene || e->paused || !e->in_game) return env->NewStringUTF("Start a game before saving");
     if (e->presentation.active()) return env->NewStringUTF("Scene transition in progress");
     const auto version = e->scene->save_format_version();
-    const bool native_icon = (version == 0x9969 || version == 0x5F69 || version == 0x9C69) && icon >= 0 && icon < 16;
+    const bool native_icon = (version == 0x9969 || version == 0x5F69 || version == 0x9C69 || version == 0x3B69) && icon >= 0 && icon < 16;
     const int previous_icon = e->scene->variable(9,20);
     if (native_icon) e->scene->set_variable(9,20,icon);
     if (!e->scene->save_state(jstr_to_std(env, path))) {
@@ -1823,7 +1862,7 @@ static jstring save_with_icon(JNIEnv* env, jstring path, int icon) {
         return env->NewStringUTF(("Save failed: " + e->scene->last_error()).c_str());
     }
     sync_progress(e); save_profile(e);
-    if (e->menu.is_dc2dm() || e->menu.is_dc2ty() || e->menu.is_dc2fl()) play_system_voice(e,22);
+    if (e->menu.is_dc2dm() || e->menu.is_dc2ty() || e->menu.is_dc2fl() || e->menu.is_dc2sc()) play_system_voice(e,22);
     return env->NewStringUTF("");
 }
 
