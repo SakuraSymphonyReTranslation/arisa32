@@ -111,7 +111,7 @@ bool ConfirmDialog::load(const std::string& data_dir, std::string* error) {
     const std::string dir = data_dir + "/GRP/SYSTEM";
     dc2pc_ = dc4::asset_exists(dir + "/common_load_chip00.crx");
     const bool dc2sc_yn = dc2pc_ && dc4::is_dc2sc_game(data_dir) && dc4::asset_exists(dir + "/yn_chip00.crx");
-    dalsegno_ = dc4::is_dalsegno_game(data_dir);
+    dalsegno_ = dc4::is_dalsegno_game(data_dir) || dc4::is_dalsegno_in_future_game(data_dir);
     dc4::MesFile main;
     dc2dm_ = main.load_file(data_dir + "/MES/main.mes") &&
         dc4::mes_opcode_profile(main.dialect, main.version).id == dc4::MesProfileId::ClassicDM;

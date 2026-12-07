@@ -15,6 +15,7 @@ struct MesCommand {
     bool dc2sc = false;
     bool dc2dm = false;
     bool ds = false;
+    bool dsif = false;
     CmdKind kind = CmdKind::Nop;
     uint32_t pos = 0;      // offset of the opcode byte within `code`
     uint8_t op = 0;

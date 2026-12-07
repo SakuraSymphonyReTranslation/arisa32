@@ -157,6 +157,7 @@ public final class DalSegnoProfile implements GameProfile {
         if (root != null) query += " " + root.getAbsolutePath().toLowerCase(Locale.ROOT);
         if (query.contains("dsif") || query.contains("in future") || query.contains("d.s. i.f.") || query.contains("d.s.i.f.")) return true;
         if (root == null) return false;
+        if (DalSegnoInFutureProfile.hasNativeScenario(root)) return true;
         File data = GameDataFiles.child(root, "MES").isDirectory() ? root : GameDataFiles.child(root, "AdvData");
         for (File directory : new File[]{data, data.getParentFile(), GameDataFiles.child(data, "MES")}) {
             File[] entries = directory == null ? null : directory.listFiles();
@@ -179,12 +180,17 @@ public final class DalSegnoProfile implements GameProfile {
     }
 
     private static boolean hasNativeVersion(File script) {
+        return hasMesVersion(script, 0x9A, 0x9F);
+    }
+
+    static boolean hasMesVersion(File script, int b0, int b1) {
+        if (script == null || !script.isFile()) return false;
         try (RandomAccessFile in = new RandomAccessFile(script, "r")) {
             long count = Integer.toUnsignedLong(Integer.reverseBytes(in.readInt()));
             long versionOffset = 4 + count * 6;
             if (count > 0x100000 || versionOffset + 3 > in.length()) return false;
             in.seek(versionOffset);
-            return in.readUnsignedByte() == 0x9A && in.readUnsignedByte() == 0x9F && in.readUnsignedByte() == 0;
+            return in.readUnsignedByte() == b0 && in.readUnsignedByte() == b1 && in.readUnsignedByte() == 0;
         } catch (IOException ignored) { return false; }
     }
 
@@ -215,6 +221,10 @@ public final class DalSegnoProfile implements GameProfile {
 
     @Override
     public List<File> getMovieSearchDirs(File dataRoot, String language) {
+        return movieSearchDirs(dataRoot);
+    }
+
+    static List<File> movieSearchDirs(File dataRoot) {
         List<File> dirs = new ArrayList<>();
         if (dataRoot == null) return dirs;
         File root = GameDataFiles.gameRoot(dataRoot);
@@ -233,6 +243,10 @@ public final class DalSegnoProfile implements GameProfile {
 
     @Override
     public File resolveMovieFile(File dataRoot, String language, String assetName) {
+        return resolveMovie(dataRoot, assetName);
+    }
+
+    static File resolveMovie(File dataRoot, String assetName) {
         if (dataRoot == null || assetName == null || assetName.isEmpty()) return null;
         String baseName = assetName;
         int lastSlash = baseName.lastIndexOf('/');
@@ -243,7 +257,7 @@ public final class DalSegnoProfile implements GameProfile {
         int dot = stem.lastIndexOf('.');
         if (dot >= 0) stem = stem.substring(0, dot);
 
-        List<File> dirs = getMovieSearchDirs(dataRoot, language);
+        List<File> dirs = movieSearchDirs(dataRoot);
         String[] extensions = new String[]{".mpg", ".mp4", ".wmv", ".avi", ".mkv", ".m4v"};
 
         for (File dir : dirs) {

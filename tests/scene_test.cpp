@@ -2420,6 +2420,45 @@ void dalsegno_identity_regressions(const fs::path& root) {
     CHECK(!future.load_script((data / "main.mes").string()));
     CHECK(!future.load_ui_script((data / "main.mes").string()));
     CHECK(future.last_error().find("separate game profile") != std::string::npos);
+
+    // Dedicated DSIF (0xA1A1) profile loads cleanly, isolates from 0x9F9A, and round-trips saves.
+    const auto dsif_mes = root / "dsif-isolated/MES";
+    const auto encode_text = [](const std::string& s) {
+        std::vector<uint8_t> out;
+        for (unsigned char c : s) out.push_back(uint8_t(c - 0x20));
+        out.push_back(0);
+        return out;
+    };
+    std::vector<uint8_t> dsif_script{0,0,0,0, 0xA1,0xA1,0x00};
+    dsif_script.push_back(0x62); // SPEAKER
+    for (uint8_t b : encode_text("$n")) dsif_script.push_back(b);
+    dsif_script.push_back(0x63); // DIALOGUE
+    for (uint8_t b : encode_text("Hello$DSIF")) dsif_script.push_back(b);
+    dsif_script.push_back(0x0A); dsif_script.push_back(0); dsif_script.push_back(0); // WAIT_INPUT
+    dsif_script.push_back(0x00); // END
+    write_file(dsif_mes / "main.mes", dsif_script);
+    CHECK(dc4::is_dalsegno_in_future_game(dsif_mes.parent_path().string()));
+    CHECK(!dc4::is_dalsegno_game(dsif_mes.parent_path().string()));
+    dc4scene::SceneRunner dsif_runner(dsif_mes.parent_path().string());
+    CHECK(dsif_runner.load_script((dsif_mes / "main.mes").string()));
+    CHECK(dsif_runner.advance_to_next_text());
+    CHECK(dsif_runner.speaker() == "Atsuya");
+    CHECK(dsif_runner.current_line() == "Hello DSIF");
+    const auto dsif_saves = root / "dsif-saves";
+    fs::create_directories(dsif_saves);
+    const auto slot_path = dsif_saves / "DSIF03.dat";
+    CHECK(dsif_runner.save_state(slot_path.string()));
+    CHECK(fs::is_regular_file(slot_path));
+    CHECK(fs::is_regular_file(dsif_saves / "DSIF00.dat"));
+    CHECK(dsif_runner.save_dalsegno_profile(dsif_saves.string()));
+    CHECK(fs::is_regular_file(dsif_saves / "system-profile.dat"));
+    dc4scene::SceneRunner dsif_reloaded(dsif_mes.parent_path().string());
+    CHECK(dsif_reloaded.load_script((dsif_mes / "main.mes").string()));
+    CHECK(dsif_reloaded.load_dalsegno_profile((dsif_saves / "system-profile.dat").string()));
+    CHECK(dsif_reloaded.load_state(slot_path.string()));
+    CHECK(dsif_reloaded.current_line() == "Hello DSIF");
+    // Cross-profile isolation: Dal Segno (0x9F9A) runner rejects 0xA1A1 script.
+    CHECK(!verified.load_script((dsif_mes / "main.mes").string()));
 }
 
 int main(int argc, char** argv) {

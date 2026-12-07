@@ -4,6 +4,7 @@ import java.io.File;
 import java.util.*;
 
 public final class GameProfileRegistry {
+    private static final DalSegnoInFutureProfile DAL_SEGNO_IF_PROFILE = new DalSegnoInFutureProfile();
     private static final DalSegnoProfile DAL_SEGNO_PROFILE = new DalSegnoProfile();
     private static final Dc4Profile DC4_PROFILE = new Dc4Profile();
     private static final Dc2PlusCommunicationProfile DC2PC_PROFILE = new Dc2PlusCommunicationProfile();
@@ -15,6 +16,7 @@ public final class GameProfileRegistry {
     private static final GenericCircusProfile GENERIC_PROFILE = new GenericCircusProfile();
 
     private static final List<GameProfile> PROFILES = Collections.unmodifiableList(Arrays.asList(
+        DAL_SEGNO_IF_PROFILE,
         DAL_SEGNO_PROFILE,
         DC2SC_PROFILE,
         DC2PC_PROFILE,
@@ -61,6 +63,7 @@ public final class GameProfileRegistry {
 
     public static List<String> getAllStandardScanPaths() {
         LinkedHashSet<String> set = new LinkedHashSet<>();
+        set.addAll(DAL_SEGNO_IF_PROFILE.getStandardScanPaths());
         set.addAll(DAL_SEGNO_PROFILE.getStandardScanPaths());
         set.addAll(DC4PH_PROFILE.getStandardScanPaths());
         set.addAll(DC4_PROFILE.getStandardScanPaths());

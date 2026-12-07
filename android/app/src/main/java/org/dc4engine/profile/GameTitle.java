@@ -167,11 +167,43 @@ public final class GameTitle {
         return null;
     }
 
+    public static GameTitle byPresetId(String presetId) {
+        if (presetId == null) return null;
+        return byId("ds".equals(presetId) ? DalSegnoProfile.ID : presetId);
+    }
+
     public static GameTitle byDisplayName(String name) {
         for (GameTitle title : TITLES) {
             if (title.displayName.equals(name)) return title;
         }
         return null;
+    }
+
+    public static GameTitle byTitle(String title) {
+        if (title == null || title.isEmpty()) return null;
+        for (GameTitle item : TITLES) {
+            if (item.displayName.equals(title) || item.japaneseTitle.equals(title)) return item;
+        }
+        return null;
+    }
+
+    public String localizedTitle(String appLanguage) {
+        return "jp".equalsIgnoreCase(appLanguage) || "ja".equalsIgnoreCase(appLanguage)
+                ? japaneseTitle : displayName;
+    }
+
+    public static String localizedDisplayName(String storedTitle, String profileId, String appLanguage) {
+        GameTitle known = byTitle(storedTitle);
+        if (known != null) return known.localizedTitle(appLanguage);
+        if ((storedTitle == null || storedTitle.isEmpty()) && profileId != null) {
+            known = byId(profileId);
+            if (known != null) return known.localizedTitle(appLanguage);
+        }
+        return storedTitle != null ? storedTitle : "";
+    }
+
+    public static GameTitle[] all() {
+        return Arrays.copyOf(TITLES, TITLES.length);
     }
 
     public static String legacyDisplayName(String name) {

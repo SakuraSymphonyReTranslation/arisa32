@@ -17,7 +17,8 @@ bool MesStream::next(MesCommand* out) {
     out->dc2fl = profile_.id == MesProfileId::DC2FL;
     out->dc2sc = profile_.id == MesProfileId::DC2SC;
     out->dc2dm = profile_.id == MesProfileId::ClassicDM;
-    out->ds = profile_.id == MesProfileId::DalSegno;
+    out->dsif = profile_.id == MesProfileId::DalSegnoInFuture;
+    out->ds = profile_.id == MesProfileId::DalSegno || out->dsif;
     out->pos = uint32_t(pos_);
     out->op = code_[pos_];
     out->kind = profile_.opcodes[out->op].kind;
@@ -46,14 +47,47 @@ bool MesStream::next(MesCommand* out) {
     return true;
 }
 
+static uint8_t canonical_ds_raw_op(uint8_t op) {
+    switch (op) {
+    case 0x04: return 0x04;
+    case 0x06: return 0x06;
+    case 0x10: return 0x0F;
+    case 0x14: return 0x13;
+    case 0x17: return 0x16;
+    case 0x1B: return 0x1A;
+    case 0x1D: return 0x1C;
+    case 0x42: return 0x40;
+    case 0x48: return 0x46;
+    case 0x4E: return 0x4C;
+    case 0x56: return 0x54;
+    case 0x5E: return 0x5C;
+    case 0x64: return 0x62;
+    case 0x67: return 0x64;
+    case 0x6C: return 0x69;
+    case 0x6F: return 0x6C;
+    case 0x73: return 0x70;
+    case 0x75: return 0x72;
+    case 0x7D: return 0x7A;
+    case 0x7F: return 0x7C;
+    case 0x81: return 0x7E;
+    case 0x83: return 0x7F;
+    case 0x84: return 0x80;
+    case 0x93: return 0x8E;
+    case 0x95: return 0x90;
+    case 0x96: return 0x91;
+    default: return 0xFF;
+    }
+}
+
 MesCommand mes_engine_command(const MesCommand& raw) {
     if (!raw.classic_dc2() && !raw.dc2dm && !raw.ds) return raw;
     MesCommand c = raw;
-    c.raw_op = raw.op;
+    c.raw_op = raw.dsif ? canonical_ds_raw_op(raw.op) : raw.op;
     const uint32_t classic_ver = raw.dc2sc ? 0x3B69 : raw.dc2fl ? 0x9C69 : raw.dc2ty ? 0x5F69 : 0x9969;
-    const auto& profile = raw.ds ? mes_opcode_profile(MesDialect::Modern, 0x009F9A)
-                                  : raw.dc2dm ? mes_opcode_profile(MesDialect::ClassicDM, 0x9D72)
-                                  : mes_opcode_profile(MesDialect::ClassicDC2, classic_ver);
+    const auto& profile = raw.dsif ? mes_opcode_profile(MesDialect::Modern, 0x00A1A1)
+                                   : raw.ds ? mes_opcode_profile(MesDialect::Modern, 0x009F9A)
+                                   : raw.dc2dm ? mes_opcode_profile(MesDialect::ClassicDM, 0x9D72)
+                                   : mes_opcode_profile(MesDialect::ClassicDC2, classic_ver);
     const auto& opcode = profile.opcodes[raw.op];
     c.op = opcode_byte(Opcode::UNKNOWN);
     if (raw.kind != opcode.kind) return c;

@@ -290,7 +290,7 @@ bool SceneRunner::capture_state(std::vector<uint8_t>* bytes, std::string* captur
             out.u32(uint32_t(item.stamp));
             out.str(item.text);
         }
-        const bool ds = (mes_.version & 0xFFFF) == 0x9F9A;
+        const bool ds = dc4::is_dalsegno_version(mes_.version);
         const bool save_effects = ds ? (fairy_lights_.active || mask_.valid() || !ds_petals_.name.empty()) :
             is_dc4_or_dc4ph_ && (mes_.version == 0xAAB6 || mes_.version == 0xABB6) &&
             (mask_.valid() || screen_effect_atlas_.valid() || sakura_.active || fairy_lights_.active || sheets_.count(28));
@@ -737,7 +737,7 @@ bool SceneRunner::load_dalsegno_system(const std::string& path, std::string* err
 
 bool SceneRunner::load_dalsegno_profile(const std::string& path, std::string* error) {
     try {
-        if ((mes_.version & 0xFFFF)!=0x9F9A) throw std::runtime_error("not a Dal Segno profile");
+        if (!dc4::is_dalsegno_version(mes_.version)) throw std::runtime_error("not a Dal Segno profile");
         std::vector<uint8_t> bytes;
         if (!read_bytes(path,&bytes) || bytes.size()<12 || !std::equal(bytes.begin(),bytes.begin()+8,kDalSegnoProfileMagic))
             throw std::runtime_error("unsupported Dal Segno emulator profile");
@@ -772,7 +772,7 @@ bool SceneRunner::load_dalsegno_profile(const std::string& path, std::string* er
 
 bool SceneRunner::save_dalsegno_profile(const std::string& directory, std::string* error) {
     try {
-        if ((mes_.version & 0xFFFF)!=0x9F9A || directory.empty()) throw std::runtime_error("missing Dal Segno profile directory");
+        if (!dc4::is_dalsegno_version(mes_.version) || directory.empty()) throw std::runtime_error("missing Dal Segno profile directory");
         Writer out; out.bytes.insert(out.bytes.end(),kDalSegnoProfileMagic,kDalSegnoProfileMagic+8); out.u32(1);
         if (vm_.family_name().size()>19 || vm_.given_name().size()>19) throw std::runtime_error("Dal Segno names exceed the native save limit");
         out.str(vm_.family_name()); out.str(vm_.given_name());
@@ -819,7 +819,7 @@ void SceneRunner::recover_dalsegno_progress(const std::set<std::string>& read_li
     }
     const auto load_scenario = [&](const std::string& script, dc4::MesFile* mes) {
         return mes->load_file(dc4::resolve_asset(data_ + "/MES/" + script + ".mes")) &&
-            (mes->version & 0xFFFF) == 0x9F9A;
+            dc4::is_dalsegno_version(mes->version);
     };
     for (const auto& [script, seen] : positions) {
         dc4::MesFile mes;
@@ -1202,14 +1202,27 @@ bool SceneRunner::save_state(const std::string& filename) {
         const std::filesystem::path target(filename);
         std::string extension=target.extension().string();
         std::transform(extension.begin(),extension.end(),extension.begin(),[](unsigned char c){return char(std::tolower(c));});
-        if(extension==".dat") {
+        if (extension == ".dat" && dc4::is_dalsegno_if_version(mes_.version)) {
+            atomic_write(target, snapshot);
+            if (dc4::save_slot_number(target.filename().string(), mes_.version) > 0) {
+                auto latest = target.parent_path() / "DSIF00.dat";
+                std::error_code ec;
+                for (std::filesystem::directory_iterator i(target.parent_path().empty() ? "." : target.parent_path(), ec), end;
+                     !ec && i != end; i.increment(ec))
+                    if (i->is_regular_file(ec) && dc4::save_lower(i->path().filename().string()) == "dsif00.dat") {
+                        latest = i->path();
+                        break;
+                    }
+                atomic_write(latest, snapshot);
+            }
+        } else if(extension==".dat") {
             std::vector<uint8_t> native;
             if(!capture_pc_save(&native,&error)) throw std::runtime_error(error);
             Writer companion;
             companion.bytes.insert(companion.bytes.end(),kCompanionMagic,kCompanionMagic+8);
             companion.u64(checksum(native));companion.bytes.insert(companion.bytes.end(),snapshot.begin(),snapshot.end());
             // A crash between writes leaves an unmatched companion, safely ignored.
-            const bool ds = (mes_.version & 0xFFFF) == 0x9F9A;
+            const bool ds = dc4::is_dalsegno_version(mes_.version);
             const auto companion_path = ds ? target.parent_path()/(target.stem().string()+".arisa.dat") : std::filesystem::path(target.string()+".arisa");
             atomic_write(companion_path,companion.bytes);
             atomic_write(target,native);
@@ -1875,6 +1888,7 @@ struct StateRestore {
 
     static int sprite_slot_for(const SceneRunner& candidate, size_t i, int z) {
         if ((candidate.mes_.version & 0xFFFF) == 0x9F9A) return i < 8 ? int(i) + 2 : i == 12 ? 19 : 23;
+        if ((candidate.mes_.version & 0xFFFF) == 0xA1A1) return i < 8 ? int(i) + 3 : i == 12 ? 20 : 26;
         if (candidate.dc4_message_faces() && (i == 8 || i == 9)) return 31 + int(i) - 8;
         return z == 2 ? 25 : z == 1 ? 19 : 4;
     }
@@ -2088,7 +2102,7 @@ struct StateRestore {
     }
 
     static void read_effects(Reader& in, uint32_t version, const SceneRunner& owner, SceneRunner& candidate) {
-        const bool ds = owner.is_dalsegno_profile_ && (candidate.mes_.version & 0xFFFF) == 0x9F9A;
+        const bool ds = owner.is_dalsegno_profile_ && dc4::is_dalsegno_version(candidate.mes_.version);
         const bool dc4 = owner.is_dc4_or_dc4ph_ && (candidate.mes_.version == 0xAAB6 || candidate.mes_.version == 0xABB6);
         if (!ds && !dc4) throw std::runtime_error("saved particle effects do not match the game profile");
         std::string error;
@@ -2213,7 +2227,7 @@ struct StateRestore {
 
     static void read_dalsegno_placements(Reader& in, uint32_t version, SceneRunner& candidate) {
         if (version < 13) return;
-        if ((candidate.mes_.version & 0xFFFF) != 0x9F9A) throw std::runtime_error("invalid Dal Segno snapshot profile");
+        if (!dc4::is_dalsegno_version(candidate.mes_.version)) throw std::runtime_error("invalid Dal Segno snapshot profile");
         const auto count = in.count(64);
         if (count != candidate.layers_.size()) throw std::runtime_error("invalid Dal Segno layer placement count");
         std::vector<int> seen;
@@ -2275,8 +2289,8 @@ struct StateRestore {
 
     static void merge_dalsegno_profile_vars(const SceneRunner& owner, const SceneRunner& candidate,
                                             dc4::MesVmSnapshot& vm) {
-        if ((candidate.mes_.version & 0xFFFF) != 0x9F9A) return;
-        if ((owner.mes_.version & 0xFFFF) == 0x9F9A) {
+        if (!dc4::is_dalsegno_version(candidate.mes_.version)) return;
+        if (dc4::is_dalsegno_version(owner.mes_.version)) {
             for (int index : kDalSegnoSettings) vm.variables[{99, index}] = owner.variable(99, index);
             for (uint16_t bank : {94, 95})
                 for (uint16_t index = 0; index <= 50; ++index)
@@ -2330,7 +2344,7 @@ struct StateRestore {
         }
         owner.dc2dm_ending_reference_valid_ = has_ending_reference;
         owner.dc2dm_ending_reference_elapsed_ms_ = ending_reference_elapsed;
-        if ((owner.mes_.version & 0xFFFF) == 0x9F9A) {
+        if (dc4::is_dalsegno_version(owner.mes_.version)) {
             owner.award_dalsegno_scene(dc4::save_lower(std::filesystem::path(owner.script_name_).stem().string()));
             const auto background = owner.layers_.find(1);
             if (background != owner.layers_.end()) owner.award_dalsegno_cg(background->second.name);
@@ -2437,7 +2451,7 @@ void SceneRunner::reset_restore_transients() {
         load_ui_script(data_ + "/MES/start.mes");
         show_message_window((mes_.version == 0x5F69 || mes_.version == 0x9C69 || mes_.version == 0x3B69) ? "SYSTEM/MESSWIN.CRX" : "SYSTEM/MESWIN.CRX");
         taskbar_visible_ = true;
-    } else if (mes_.dialect == dc4::MesDialect::ClassicDM || (mes_.version & 0xFFFF) == 0x9F9A) {
+    } else if (mes_.dialect == dc4::MesDialect::ClassicDM || dc4::is_dalsegno_version(mes_.version)) {
         load_ui_script(data_ + "/MES/start.mes");
         taskbar_visible_ = true;
     }

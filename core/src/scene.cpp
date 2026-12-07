@@ -489,7 +489,8 @@ SceneRunner::SceneRunner(const std::string& data_dir)
     : data_(data_dir),
       scene_audio_(data_dir),
       is_dc4_or_dc4ph_(dc4::is_dc4_or_dc4ph_game(data_dir)),
-      is_dalsegno_profile_(dc4::is_dalsegno_game(data_dir)),
+      is_dalsegno_profile_(dc4::is_dalsegno_game(data_dir) || dc4::is_dalsegno_in_future_game(data_dir)),
+      is_dalsegno_if_profile_(dc4::is_dalsegno_in_future_game(data_dir)),
       is_dc2pc_profile_(dc4::is_dc2pc_game(data_dir)),
       dc4_replay_profile_(has_dc4_replay_profile(data_dir)) {
     frame_.assign(size_t(kScreenW) * kScreenH * 4, 0);
@@ -588,7 +589,7 @@ bool SceneRunner::browse_dialogue(int direction) {
 }
 
 bool SceneRunner::set_sidebar_visible(bool visible) {
-    if ((mes_.version & 0xFFFF) == 0x9F9A) {
+    if (dc4::is_dalsegno_version(mes_.version)) {
         if (visible && (ds_replay_active_ || dalsegno_gallery_active() || current_line_.empty() ||
                 ds_name_pending_ || !ds_modal_buttons_.empty() || waiting_for_time())) return false;
         if (visible) load_dalsegno_upper_menu();
@@ -624,7 +625,7 @@ bool SceneRunner::replay_action_disabled(const std::string& action) const {
                         action == ":qload" || action == ":option");
 }
 bool SceneRunner::voice_playing() const {
-    if ((mes_.version & 0xFFFF) == 0x9F9A &&
+    if (dc4::is_dalsegno_version(mes_.version) &&
         (!dalsegno_audio_level(203, 225) || !dalsegno_audio_level(5, 9) ||
          !scene_audio_.character_voice_enabled())) return false;
     return scene_audio_.voice_playing();
@@ -712,10 +713,6 @@ bool SceneRunner::load_grp_crx(const std::string& rel, Image* out,
 }
 
 bool SceneRunner::load_script(const std::string& mes_path, const std::string& entry_label) {
-    if (dc4::is_dalsegno_in_future_game(data_)) {
-        last_error_ = "Dal Segno in Future requires a separate game profile";
-        return false;
-    }
     const bool internal_dc2dm_transfer = preserving_dialogue_history_ &&
         mes_.dialect == dc4::MesDialect::ClassicDM && mes_.version == 0x9D72;
     std::string err;
@@ -725,7 +722,16 @@ bool SceneRunner::load_script(const std::string& mes_path, const std::string& en
         printf("scene: %s\n", err.c_str());
         return false;
     }
-    if ((mes_.version & 0xFFFF) == 0x9F9A && !is_dalsegno_profile_) {
+    const uint16_t ver16 = uint16_t(mes_.version & 0xFFFF);
+    if (is_dalsegno_if_profile_ && ver16 != 0xA1A1) {
+        last_error_ = "Dal Segno in Future requires a separate game profile";
+        return false;
+    }
+    if (ver16 == 0xA1A1 && !is_dalsegno_if_profile_) {
+        last_error_ = "Dal Segno in Future game data could not be verified";
+        return false;
+    }
+    if (ver16 == 0x9F9A && (!is_dalsegno_profile_ || is_dalsegno_if_profile_)) {
         last_error_ = "Dal Segno game data could not be verified";
         return false;
     }
@@ -770,10 +776,11 @@ bool SceneRunner::load_script(const std::string& mes_path, const std::string& en
     std::string menu_name = std::filesystem::path(resolved).stem().string();
     for (char& ch : menu_name) ch = char(std::tolower((unsigned char)ch));
     if (is_dalsegno_profile_) {
-        if (menu_name == "sc_end" || menu_name == "gotitle" || menu_name == "main") {
+        const bool is_replay_end = menu_name == (is_dalsegno_if_profile_ ? "sce_end" : "sc_end");
+        if (is_replay_end || menu_name == "gotitle" || menu_name == "main") {
             scene_audio_.stop_looped_se();
         }
-        if (ds_replay_active_ && menu_name == "sc_end") {
+        if (ds_replay_active_ && is_replay_end) {
             set_variable(3, 5, ds_replay_route_);
             set_variable(3, 6, ds_replay_page_);
         }
@@ -1317,7 +1324,7 @@ bool SceneRunner::dispatch_ui_chip_command(const dc4::MesCommand& c) {
             }
             if (c.dc2dm) {
                 buttons_.resize(std::min(buttons_.size(), dc2dm_toolbar_count_));
-            } else if ((mes_.version & 0xFFFF) == 0x9F9A) {
+            } else if (dc4::is_dalsegno_version(mes_.version)) {
                 buttons_.clear();
                 scene_chips_.clear();
                 captured_slider_ = -1;
@@ -1383,7 +1390,7 @@ bool SceneRunner::dispatch_ui_chip_command(const dc4::MesCommand& c) {
             pending_scene_chip_.h -= pending_scene_chip_.src_y;
         }
         int state = (c.words[3] == 99 || c.words[3] == 9) ? 0 : c.words[3];
-        const bool is_ds_chip = (mes_.version & 0xFFFF) == 0x9F9A;
+        const bool is_ds_chip = dc4::is_dalsegno_version(mes_.version);
         if (is_ds_chip && !buttons_.empty()) {
             if (c.words[3] == 5) {
                 auto& btn = buttons_.back();
@@ -1574,7 +1581,7 @@ bool SceneRunner::dispatch_layer_command(const dc4::MesCommand& c) {
     const bool modern_dc4 = is_dc4_or_dc4ph_ && !c.dc2dm && !c.classic_dc2() &&
         (mes_.version == 0xAAB6 || mes_.version == 0xABB6);
     if ((c.dc2dm || c.ds) && c.kind == K::ParamStr && c.opcode() == dc4::Opcode::LOAD_SHEET) {
-        load_sheet(c.p1 + (c.ds ? 26 : 21), c.str);
+        load_sheet(c.p1 + (c.dsif ? 29 : c.ds ? 26 : 21), c.str);
         return true;
     }
     if (c.kind == K::Param2 && c.opcode() == dc4::Opcode::TRANSITION) {
@@ -1952,7 +1959,10 @@ bool SceneRunner::load_sheets(const std::string& mes_path) {
         printf("ui: %s\n", err.c_str());
         return false;
     }
-    if ((ui.version & 0xFFFF) == 0x9F9A && !is_dalsegno_profile_) return false;
+    const uint16_t ver16 = uint16_t(ui.version & 0xFFFF);
+    if ((ver16 == 0x9F9A && (!is_dalsegno_profile_ || is_dalsegno_if_profile_)) ||
+        (ver16 == 0xA1A1 && !is_dalsegno_if_profile_) ||
+        (is_dalsegno_if_profile_ && ver16 != 0xA1A1)) return false;
     dc4::MesStream stream(ui);
     dc4::MesCommand c;
     int n = 0;
@@ -1966,7 +1976,7 @@ bool SceneRunner::load_sheets(const std::string& mes_path) {
             std::string lower = c.str;
             for (char& ch : lower) ch = char(std::tolower((unsigned char)ch));
             if (load_grp_crx(lower + ".crx", &img, &err)) {
-                sheets_[c.p1 + (c.ds ? 26 : c.dc2dm ? 21 : 37)] = std::move(img);
+                sheets_[c.p1 + (c.dsif ? 29 : c.ds ? 26 : c.dc2dm ? 21 : 37)] = std::move(img);
                 ++n;
             } else if (debug_) {
                 printf("  sheet %d: %s (%s)\n", c.p1 + 37, c.str.c_str(),
@@ -2103,7 +2113,10 @@ bool SceneRunner::load_ui_script(const std::string& mes_path) {
         printf("ui: %s\n", err.c_str());
         return false;
     }
-    if ((ui.version & 0xFFFF) == 0x9F9A && !is_dalsegno_profile_) return false;
+    const uint16_t ver16 = uint16_t(ui.version & 0xFFFF);
+    if ((ver16 == 0x9F9A && (!is_dalsegno_profile_ || is_dalsegno_if_profile_)) ||
+        (ver16 == 0xA1A1 && !is_dalsegno_if_profile_) ||
+        (is_dalsegno_if_profile_ && ver16 != 0xA1A1)) return false;
     dc4::MesStream stream(ui);
     dc4::MesCommand c;
     UiChip pending;
@@ -2120,7 +2133,7 @@ bool SceneRunner::load_ui_script(const std::string& mes_path) {
     ui_bar_top_ = dc2pc_ui_ ? 458 : dc2dm_ui_ ? 520 : 690;
     layout_ = MesWinLayout{};
     set_latin_mode(latin_mode_);
-    if ((ui.version & 0xFFFF) == 0x9F9A) {
+    if (dc4::is_dalsegno_version(ui.version)) {
         layout_.bg_x = 0;
         layout_.bg_y = 567;
         layout_.bg_w = 1280;
@@ -2264,13 +2277,13 @@ bool SceneRunner::load_ui_script(const std::string& mes_path) {
             for (char& ch : lower)
                 ch = char(std::tolower((unsigned char)ch));
             if (load_grp_crx(lower + ".crx", &img, &err))
-                sheets_[c.p1 + (c.ds ? 26 : 37)] = std::move(img);
+                sheets_[c.p1 + (c.dsif ? 29 : c.ds ? 26 : 37)] = std::move(img);
             continue;
         }
         if (c.kind == K::Words4 &&
             (c.opcode() == dc4::Opcode::CONTROL || c.opcode() == dc4::Opcode::JUMP)) {
             // Hit rect: only widgets in the bottom bar band are always on.
-            const int min_y = ((ui.version & 0xFFFF) == 0x9F9A) ? 540 : 690;
+            const int min_y = dc4::is_dalsegno_version(ui.version) ? 540 : 690;
             saw_rect = int16_t(c.words[1]) >= min_y && int16_t(c.words[1]) < kScreenH;
             if (saw_rect) {
                 UiButton b;
@@ -2311,12 +2324,12 @@ bool SceneRunner::load_ui_script(const std::string& mes_path) {
             pending.h = c.words[1];
             pending.sheet = c.words[2];
             int state = c.words[3] == 99 ? 0 : c.words[3] == 1 ? 1 : c.words[3] == 2 ? 2 : -1;
-            const int min_y = ((ui.version & 0xFFFF) == 0x9F9A) ? 540 : 690;
+            const int min_y = dc4::is_dalsegno_version(ui.version) ? 540 : 690;
             if ((pending.dst_y >= min_y || (c.ds && from_widget && saw_rect && pending.dst_y >= 510)) && pending.dst_y < kScreenH) {
                 if (from_widget && state >= 0) {
                     if (!buttons_.empty()) {
                         buttons_.back().state[state] = pending;
-                        if ((ui.version & 0xFFFF) == 0x9F9A)
+                        if (dc4::is_dalsegno_version(ui.version))
                             buttons_.back().layers[state].push_back(pending);
                     }
                 } else {
@@ -2349,7 +2362,7 @@ bool SceneRunner::load_ui_script(const std::string& mes_path) {
         else *old = button;
     }
     buttons_ = std::move(unique);
-    if ((ui.version & 0xFFFF) == 0x9F9A) ds_dialogue_buttons_ = buttons_;
+    if (dc4::is_dalsegno_version(ui.version)) ds_dialogue_buttons_ = buttons_;
     if (open_button_.action.empty()) {
         open_button_.x = 1233;
         open_button_.y = 695;
@@ -2392,7 +2405,7 @@ void SceneRunner::load_layer(int layer, const std::string& path) {
         return;
     }
     img.name = path;
-    if ((mes_.version & 0xFFFF) == 0x9F9A) {
+    if (dc4::is_dalsegno_version(mes_.version)) {
         img.native_placement = true;
         if (layer == 1) {
             std::replace(lower.begin(), lower.end(), '\\', '/');
@@ -2407,7 +2420,9 @@ void SceneRunner::load_layer(int layer, const std::string& path) {
 }
 
 void SceneRunner::load_slot(int slot, const std::string& raw) {
-    if (is_dalsegno_profile_ && slot == 17 && raw != "--") {
+    const int petal_slot = is_dalsegno_if_profile_ ? 18 : 17;
+    const int mask_slot = is_dalsegno_if_profile_ ? 17 : 16;
+    if (is_dalsegno_profile_ && slot == petal_slot && raw != "--") {
         std::string path = dc4::save_lower(raw);
         std::replace(path.begin(), path.end(), '\\', '/');
         if (path == "system/effchangescreen" || path == "system/effchangescreen.crx") {
@@ -2420,7 +2435,7 @@ void SceneRunner::load_slot(int slot, const std::string& raw) {
         ds_petals_ = {};
         screen_effect_.clear();
     }
-    if (is_dalsegno_profile_ && slot == 16 && raw != "--") {
+    if (is_dalsegno_profile_ && slot == mask_slot && raw != "--") {
         mask_ = {};
         const auto dir = dc4::save_lower(raw.substr(0, 4));
         if (dir == "msk\\" || dir == "msk/") {
@@ -2448,7 +2463,8 @@ void SceneRunner::load_slot(int slot, const std::string& raw) {
         return;
     }
     const bool dc2dm = mes_.dialect == dc4::MesDialect::ClassicDM;
-    const bool ds = (mes_.version & 0xFFFF) == 0x9F9A;
+    const bool dsif = dc4::is_dalsegno_if_version(mes_.version);
+    const bool ds = dc4::is_dalsegno_version(mes_.version);
     if (dc2dm && slot == 0) return;
     if (dc2dm && (slot == 18 || slot == 19)) {
         if (raw != "-") load_bst(slot - 10, raw, slot);
@@ -2456,9 +2472,12 @@ void SceneRunner::load_slot(int slot, const std::string& raw) {
     }
     bool is_dash = raw.size() >= 2 && raw[0] == '-' && raw[1] == '-';
     int idx = -1;
-    if ((dc2dm || ds) && slot >= 2 && slot <= 9) idx = slot - 2;
-    else if (ds && slot == 19) idx = 12;
-    else if (ds && slot == 23) idx = 13;
+    if (dsif && slot >= 3 && slot <= 10) idx = slot - 3;
+    else if (dsif && slot == 20) idx = 12;
+    else if (dsif && slot == 26) idx = 13;
+    else if ((dc2dm || (ds && !dsif)) && slot >= 2 && slot <= 9) idx = slot - 2;
+    else if (ds && !dsif && slot == 19) idx = 12;
+    else if (ds && !dsif && slot == 23) idx = 13;
     else if (!dc2dm && !ds && slot >= 4 && slot <= 8) idx = slot - 4;
     else if (!ds && slot >= 25 && slot <= 27) idx = 12 + (slot - 25);
     // Slots 19-23 are preload scratch in the native sheet-handle table: a BST
@@ -2503,7 +2522,7 @@ void SceneRunner::load_slot(int slot, const std::string& raw) {
         return;
     }
     if (up.rfind("BST\\", 0) == 0 || up.rfind("CUT", 0) == 0 ||
-        (ds && slot == 23 && (up.rfind("FACE\\", 0) == 0 || up.rfind("FACE/", 0) == 0))) {
+        (ds && slot == (dsif ? 26 : 23) && (up.rfind("FACE\\", 0) == 0 || up.rfind("FACE/", 0) == 0))) {
         if (preload) load_preload(slot, name);
         else if (idx >= 0) { load_bst(idx, name, slot); pending_sprites_[idx] = true; }
         return;
@@ -2671,8 +2690,9 @@ void SceneRunner::load_bst(int idx, const std::string& name, int slot) {
     CrxInfo info;
     std::string err;
     const bool dc2pc = dc4::mes_uses_classic_dc2(mes_.dialect, mes_.version);
-    const bool ds = (mes_.version & 0xFFFF) == 0x9F9A;
-    const bool message_face = (ds && slot == 23) ||
+    const bool dsif = dc4::is_dalsegno_if_version(mes_.version);
+    const bool ds = dc4::is_dalsegno_version(mes_.version);
+    const bool message_face = (ds && slot == (dsif ? 26 : 23)) ||
         ((mes_.dialect == dc4::MesDialect::ClassicDM || dc4_message_faces()) && (idx == 8 || idx == 9));
     s.visible = false;
     s.img = Image{};
@@ -2781,7 +2801,7 @@ void SceneRunner::load_preload(int slot, const std::string& name) {
     CrxInfo info;
     std::string err;
     const bool dc2pc = dc4::mes_uses_classic_dc2(mes_.dialect, mes_.version);
-    const bool ds = (mes_.version & 0xFFFF) == 0x9F9A;
+    const bool ds = dc4::is_dalsegno_version(mes_.version);
     if (!bst_load(data_ + "/GRP/BST", name, &img.rgba, &info, &err, dc2pc, ds) &&
         !bst_load(data_ + "/GRP/FACE", name, &img.rgba, &info, &err, dc2pc, ds)) {
         if (debug_) printf("  preload bst: %s\n", err.c_str());
@@ -3897,7 +3917,7 @@ void SceneRunner::compose_scene() {
         Image& l = kv.second;
         if (l.name.find("EFF") != std::string::npos) continue;  // particles
         if (!l.valid()) continue;
-        if ((mes_.version & 0xFFFF) == 0x9F9A && l.native_placement) {
+        if (dc4::is_dalsegno_version(mes_.version) && l.native_placement) {
             blit(&frame_, kScreenW, kScreenH, int(std::lround(l.native_x)), int(std::lround(l.native_y)),
                  l, l.native_scale, l.native_alpha);
             continue;
@@ -3917,7 +3937,7 @@ void SceneRunner::compose_scene() {
              sc, 255);
     }
     const bool dc2dm = mes_.dialect == dc4::MesDialect::ClassicDM;
-    const bool ds = (mes_.version & 0xFFFF) == 0x9F9A;
+    const bool ds = dc4::is_dalsegno_version(mes_.version);
     std::array<size_t, 16> draw_order{};
     for (size_t i = 0; i < draw_order.size(); ++i)
         draw_order[i] = (dc2dm || ds) && i < 8 ? i / 2 + (i % 2) * 4 : i;
@@ -4047,7 +4067,7 @@ void SceneRunner::draw(int reveal_chars) {
     if (transition_active_) draw_transition(frame_.data());
     if (dc2dm) draw_dc2dm_transition();
     draw_screen_effect();
-    const bool ds = (mes_.version & 0xFFFF) == 0x9F9A;
+    const bool ds = dc4::is_dalsegno_version(mes_.version);
     const auto draw_button = [&](const UiButton& b, int state) {
         if (ds && !b.layers[state].empty()) {
             for (const auto& chip : b.layers[state]) {
@@ -4452,7 +4472,7 @@ void SceneRunner::update_pck_effect(double elapsed_ms) {
 
 // Copies one chip out of its sheet and blits it at full alpha.
 void SceneRunner::blit_chip(const UiChip& ch, int alpha) {
-    const bool ds_alpha = (mes_.version & 0xFFFF) == 0x9F9A && ch.sheet >= 128 && ch.sheet < 256;
+    const bool ds_alpha = dc4::is_dalsegno_version(mes_.version) && ch.sheet >= 128 && ch.sheet < 256;
     const bool background = mes_.dc2pc_story_controls && ch.sheet == 0;
     const auto& images = background ? layers_ : sheets_;
     auto it = images.find(background ? 1 : ds_alpha ? ch.sheet & 127 : ch.sheet);
@@ -4509,8 +4529,9 @@ char16_t dc2dm_translation_character(char16_t ch) {
 }
 
 void SceneRunner::draw_message_window(int reveal_chars) {
-    const bool ds = (mes_.version & 0xFFFF) == 0x9F9A;
-    auto win = sheets_.find(ds ? 26 : dc2dm_ui_ ? 21 : 37);
+    const bool dsif = dc4::is_dalsegno_if_version(mes_.version);
+    const bool ds = dc4::is_dalsegno_version(mes_.version);
+    auto win = sheets_.find(dsif ? 29 : ds ? 26 : dc2dm_ui_ ? 21 : 37);
     if (win == sheets_.end()) win = sheets_.find(0);
     const Image* img = (win != sheets_.end()) ? &win->second : (meswin_.valid() ? &meswin_ : nullptr);
     static int s_win_log = 0;
@@ -4934,11 +4955,12 @@ void SceneRunner::draw_text_line(const std::string& sjis, int reveal) {
     blit(&frame_, kScreenW, kScreenH, (dc2pc_ui_ ? 160 : 0) + int(std::lround((layout_.text_x - 2) * scale)),
          int(std::lround(y * scale)), text_img, scale * fit, 255);
     if (wait_marker_ && (reveal < 0 || size_t(reveal) >= visible_text_length())) {
-        const bool ds = (mes_.version & 0xFFFF) == 0x9F9A;
+        const bool dsif = dc4::is_dalsegno_if_version(mes_.version);
+        const bool ds = dc4::is_dalsegno_version(mes_.version);
         UiChip gear{layout_.text_x - 2 + int(std::lround((last_x + 4) * fit)),
             y + int(std::lround((text_top + last_y) * fit)) - (dc2dm_ui_ ? 14 : 23),
             layout_.gear_x + (ds ? 0 : dc2dm_ui_ ? (wait_frame_ % 6) * 24 : (wait_frame_ % 4) * 33), layout_.gear_y,
-            layout_.gear_w, layout_.gear_h, ds ? 26 : dc2dm_ui_ ? 21 : 37, true};
+            layout_.gear_w, layout_.gear_h, dsif ? 29 : ds ? 26 : dc2dm_ui_ ? 21 : 37, true};
         blit_chip(gear, 255);
     }
 }
@@ -5232,7 +5254,7 @@ void SceneRunner::dump_sprites() const {
 
 
 bool SceneRunner::handle_slider_touch(int action, int x, int y, std::string* triggered_action) {
-    if ((mes_.version & 0xFFFF) != 0x9F9A) return false;
+    if (!dc4::is_dalsegno_version(mes_.version)) return false;
     if (!ds_modal_buttons_.empty()) return false;
     if (ds_music_active_ && touch_dalsegno_music_scroll(action, x, y)) return true;
     if (action == 3) {
@@ -5295,7 +5317,7 @@ bool SceneRunner::handle_slider_touch(int action, int x, int y, std::string* tri
 }
 
 void SceneRunner::sync_audio_from_slider(int bank, int index, int val) {
-    if (!audio_ || (mes_.version & 0xFFFF) == 0x9F9A) return;
+    if (!audio_ || dc4::is_dalsegno_version(mes_.version)) return;
     if (bank == 99) {
         if (index == 225) audio_->set_master_volume(val);
         else if (index == 7) audio_->set_user_volume(dc4::AudioGroup::Bgm, val);

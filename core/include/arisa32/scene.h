@@ -656,6 +656,7 @@ private:
     bool pending_movie_is_effect_ = false;
     bool is_dc4_or_dc4ph_ = false;
     bool is_dalsegno_profile_ = false;
+    bool is_dalsegno_if_profile_ = false;
     bool is_dc2pc_profile_ = false;
     bool visual_effects_enabled_ = true;
     int dialogue_font_size_ = 22;

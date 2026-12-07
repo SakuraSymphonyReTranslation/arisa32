@@ -86,6 +86,10 @@ final class GameLibrary {
                 GameProfile upgraded = upgradeGenericProfile(e);
                 if (upgraded != null) e.profile = upgraded;
             }
+            if (e.gameTitle != null && e.profile != null && !e.profile.getId().equalsIgnoreCase(e.gameTitle.id)) {
+                GameProfile byTitle = GameProfileRegistry.getProfileById(e.gameTitle.id);
+                if (byTitle.getId().equalsIgnoreCase(e.gameTitle.id)) e.profile = byTitle;
+            }
             boolean nativeEnglish = isNativeEnglish(e);
             e.language = p.getProperty(id + ".language", nativeEnglish ? "en" : "jp");
             if (nativeEnglish && ("jp".equals(e.language) || e.language.isEmpty())) e.language = "en";

@@ -119,7 +119,7 @@ void SceneRunner::sync_dalsegno_audio_setting(uint16_t bank, uint16_t index) {
 }
 
 void SceneRunner::sync_dalsegno_audio() {
-    if (!audio_ || (mes_.version & 0xFFFF) != 0x9F9A) return;
+    if (!audio_ || !dc4::is_dalsegno_version(mes_.version)) return;
     for (int index : {225, 7, 8, 9, 207}) sync_dalsegno_audio_setting(99, index);
     for (int index = 0; index <= 50; ++index) sync_dalsegno_audio_setting(94, index);
 }
@@ -128,6 +128,16 @@ namespace {
 // DSAO.exe 0x499140: Music Mode has gaps at BGM 23, 26 and 30.
 constexpr int ds_bgm_ids[] = {1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,
     24,25,27,28,29,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45};
+// DSIF.EXE: Music Mode has 40 tracks matching AdvData/MUSIC/BGM*.pcm.
+constexpr int dsif_bgm_ids[] = {1,2,4,5,7,8,10,11,12,13,14,16,17,18,19,20,21,22,24,25,
+    27,28,31,32,33,35,36,37,39,50,51,52,53,54,55,56,57,58,59,60};
+
+int ds_music_track_count(bool is_dsif) { return is_dsif ? 40 : 42; }
+int ds_music_max_scroll(bool is_dsif) { return ds_music_track_count(is_dsif) - 6; }
+int ds_music_bgm_id(bool is_dsif, int track) {
+    const int clamped = std::clamp(track, 0, ds_music_track_count(is_dsif) - 1);
+    return is_dsif ? dsif_bgm_ids[clamped] : ds_bgm_ids[clamped];
+}
 
 std::string catalogue_key(std::string name) {
     std::replace(name.begin(), name.end(), '\\', '/');
@@ -138,7 +148,10 @@ std::string catalogue_key(std::string name) {
 }
 
 void SceneRunner::award_dalsegno_scene(const std::string& script) {
-    if (ds_replay_active_ || script.rfind("ds_", 0) != 0) return;
+    const bool match_prefix = is_dalsegno_if_profile_
+        ? script.rfind("fd_", 0) == 0
+        : script.rfind("ds_", 0) == 0;
+    if (ds_replay_active_ || !match_prefix) return;
     load_dalsegno_catalogue();
     const auto id = ds_scene_ids_.find(catalogue_key(script));
     if (id != ds_scene_ids_.end() && !variable(98, id->second)) set_variable(98, id->second, 1);
@@ -182,7 +195,7 @@ bool SceneRunner::open_dalsegno_gallery(const std::string& action) {
         if (op != dc4::Opcode::LABEL) {
             if (numeric_entry && op == dc4::Opcode::JUMP && command.str == "cg_draw2")
                 ds_gallery_order_.back().wipe = true;
-            if (wipe_routine && op == dc4::Opcode::LOAD_SLOT && command.p1 == 16)
+            if (wipe_routine && op == dc4::Opcode::LOAD_SLOT && command.p1 == (is_dalsegno_if_profile_ ? 17 : 16))
                 ds_gallery_mask_ = command.str;
             if (wipe_routine && op == dc4::Opcode::TRANSITION && command.p1 == 21)
                 ds_gallery_wipe_parameter_ = command.p2;
@@ -217,7 +230,7 @@ bool SceneRunner::select_dalsegno_gallery_image(size_t index, size_t candidates)
         if (!load_grp_crx(ds_cg_names_[id], &image, nullptr) || !image.valid()) continue;
         if (wipe && ds_gallery_wipe_parameter_ > 0 && visual_effects_enabled_ && variable(99, 10)) {
             snapshot_for_transition();
-            load_slot(16, ds_gallery_mask_);
+            load_slot(is_dalsegno_if_profile_ ? 17 : 16, ds_gallery_mask_);
             start_dalsegno_wipe(ds_gallery_wipe_parameter_);
         }
         ds_gallery_index_ = position;
@@ -260,25 +273,28 @@ const std::vector<uint8_t>& SceneRunner::dalsegno_gallery_frame(int width, int h
 bool SceneRunner::dispatch_dalsegno_music(const dc4::MesCommand& c) {
     using K = dc4::CmdKind;
     if (c.raw_op == 0x1C && c.kind == K::Param2 && c.p1 >= 200 && c.p1 <= 202) {
+        const int track_count = ds_music_track_count(is_dalsegno_if_profile_);
+        const int max_scroll = ds_music_max_scroll(is_dalsegno_if_profile_);
         if (!ds_music_active_) {
             ds_music_active_ = true;
-            ds_music_track_ = std::clamp(variable(7,98),0,41);
-            ds_music_scroll_ = std::clamp(variable(9,60),0,36);
+            ds_music_track_ = std::clamp(variable(7,98),0,track_count - 1);
+            ds_music_scroll_ = std::clamp(variable(9,60),0,max_scroll);
             ds_music_repeat_ = std::clamp(variable(9,30),0,2);
             if (ds_music_titles_.empty()) {
                 dc4::MesFile music;
                 if (music.load_file(dc4::resolve_asset(data_ + "/MES/MUSIC.mes"))) {
                     dc4::MesStream stream(music); dc4::MesCommand item; int track = -1;
-                    ds_music_titles_.resize(42);
+                    ds_music_titles_.resize(size_t(track_count));
                     while (stream.next(&item)) {
-                        if (item.op == 0x72) track = item.words[0];
-                        else if (item.op == 0x54 && track >= 0 && track < 42) {
-                            ds_music_titles_[size_t(track)] = item.str; track = -1;
+                        const auto cmd = dc4::mes_engine_command(item);
+                        if (cmd.raw_op == 0x72) track = cmd.words[0];
+                        else if (cmd.raw_op == 0x54 && track >= 0 && track < track_count) {
+                            ds_music_titles_[size_t(track)] = cmd.str; track = -1;
                         }
                     }
                 }
             }
-            if (ds_music_titles_.size() != 42) {
+            if (ds_music_titles_.size() != size_t(track_count)) {
                 last_error_ = "Dal Segno Music Mode catalog could not be loaded";
                 scene_end_ = true; return true;
             }
@@ -288,21 +304,21 @@ bool SceneRunner::dispatch_dalsegno_music(const dc4::MesCommand& c) {
             else if (c.p2 < 6) {
                 auto& checked = ds_music_checks_[size_t(ds_music_scroll_ + c.p2)]; checked = !checked;
             }
-            if (std::none_of(ds_music_checks_.begin(),ds_music_checks_.end(),[](bool check) { return check; }))
+            if (std::none_of(ds_music_checks_.begin(),ds_music_checks_.begin() + track_count,[](bool check) { return check; }))
                 vm_.write_variable(3,29,0);
         } else if (c.p1 == 202) {
             ds_music_building_ = false;
             vm_.write_variable(3,0,c.p2 < 6 && ds_music_checks_[size_t(ds_music_scroll_ + c.p2)] ? 1 : 0);
         } else if (c.p2 == 1 || c.p2 == 5) {
             if (c.p2 == 5) {
-                ds_music_track_ = std::clamp(variable(99,254),0,41);
+                ds_music_track_ = std::clamp(variable(99,254),0,track_count - 1);
                 if (variable(3,29)) ds_music_checks_[size_t(ds_music_track_)] = true;
             }
             play_dalsegno_music();
         } else if (c.p2 == 2 || c.p2 == 3) {
             step_dalsegno_music(c.p2 == 2 ? 1 : -1);
         } else if (c.p2 == 0) {
-            if (std::none_of(ds_music_checks_.begin(),ds_music_checks_.end(),[](bool check) { return check; }))
+            if (std::none_of(ds_music_checks_.begin(),ds_music_checks_.begin() + track_count,[](bool check) { return check; }))
                 vm_.write_variable(3,29,0);
             const int repeat = std::clamp(variable(9,30),0,2);
             if (repeat != ds_music_repeat_ && variable(3,11) == 0) {
@@ -341,7 +357,7 @@ bool SceneRunner::play_dalsegno_music() {
     dc4::MesCommand music;
     music.op = dc4::opcode_byte(dc4::Opcode::PLAY_BGM);
     music.kind = dc4::CmdKind::Words4;
-    music.words[0] = uint16_t(ds_bgm_ids[ds_music_track_]);
+    music.words[0] = uint16_t(ds_music_bgm_id(is_dalsegno_if_profile_, ds_music_track_));
     music.words[1] = variable(9,30) == 0 ? 0 : 2;
     if (!scene_audio_.dispatch(music) || !scene_audio_.last_error().empty()) {
         last_error_ = scene_audio_.last_error(); vm_.write_variable(3,11,1); return false;
@@ -355,18 +371,19 @@ bool SceneRunner::play_dalsegno_music() {
 }
 
 void SceneRunner::step_dalsegno_music(int direction) {
+    const int track_count = ds_music_track_count(is_dalsegno_if_profile_);
     std::vector<int> tracks;
-    for (int track = 0; track < 42; ++track)
+    for (int track = 0; track < track_count; ++track)
         if (!variable(3,29) || ds_music_checks_[size_t(track)]) tracks.push_back(track);
-    if (tracks.empty()) { vm_.write_variable(3,29,0); for (int track = 0; track < 42; ++track) tracks.push_back(track); }
+    if (tracks.empty()) { vm_.write_variable(3,29,0); for (int track = 0; track < track_count; ++track) tracks.push_back(track); }
     if (variable(9,30) == 2 && tracks.size() > 1) {
         tracks.erase(std::remove(tracks.begin(),tracks.end(),ds_music_track_),tracks.end());
         ds_music_random_ ^= ds_music_random_ << 13;
         ds_music_random_ ^= ds_music_random_ >> 17;
         ds_music_random_ ^= ds_music_random_ << 5;
         ds_music_track_ = tracks[ds_music_random_ % tracks.size()];
-    } else for (int offset = 1; offset <= 42; ++offset) {
-        const int track = (ds_music_track_ + direction * offset + 84) % 42;
+    } else for (int offset = 1; offset <= track_count; ++offset) {
+        const int track = (ds_music_track_ + direction * offset + track_count * 2) % track_count;
         if (std::find(tracks.begin(),tracks.end(),track) != tracks.end()) { ds_music_track_ = track; break; }
     }
     vm_.write_variable(7,98,ds_music_track_);
@@ -391,14 +408,18 @@ bool SceneRunner::touch_dalsegno_music_scroll(int action, int x, int y) {
     if (action == 0 && x >= 1108 && x < 1158 && y >= 254 && y <= 618) ds_music_drag_ = true;
     if (!ds_music_drag_) return false;
     if (action == 3) { ds_music_drag_ = false; return true; }
-    const int scroll = std::clamp(int(std::lround(double(y-255)*36/360)),0,36);
+    const int max_scroll = ds_music_max_scroll(is_dalsegno_if_profile_);
+    const int scroll = std::clamp(int(std::lround(double(y-255)*max_scroll/360)),0,max_scroll);
     if (scroll != ds_music_scroll_) { ds_music_scroll_ = scroll; refresh_dalsegno_music(); }
     if (action == 1) ds_music_drag_ = false;
     return true;
 }
 
 void SceneRunner::draw_dalsegno_music() {
-    if (ds_music_titles_.size() != 42) return;
+    const int track_count = ds_music_track_count(is_dalsegno_if_profile_);
+    const int max_scroll = ds_music_max_scroll(is_dalsegno_if_profile_);
+    const int music_sheet = is_dalsegno_if_profile_ ? 15 : 14;
+    if (ds_music_titles_.size() != size_t(track_count)) return;
     if (font_ && ds_music_has_title_)
         font_->rasterize_line(sjis_to_utf16(ds_music_titles_[size_t(ds_music_track_)]),428,86,
             &frame_,kScreenW,kScreenH,22,0xFFFFFF,false,0);
@@ -408,8 +429,8 @@ void SceneRunner::draw_dalsegno_music() {
         const bool focus = ds_focus_ >= 0 && size_t(ds_focus_) < buttons_.size() &&
             buttons_[size_t(ds_focus_)].action == ":dsmusic" + std::to_string(slot);
         if (ds_music_has_title_ && track == ds_music_track_)
-            blit_chip(UiChip{356,y,0,260,710,51,14,true},255);
-        else if (hover || focus) blit_chip(UiChip{356,y,0,208,710,51,14,true},255);
+            blit_chip(UiChip{356,y,0,260,710,51,music_sheet,true},255);
+        else if (hover || focus) blit_chip(UiChip{356,y,0,208,710,51,music_sheet,true},255);
         if (font_) font_->rasterize_line(sjis_to_utf16(ds_music_titles_[size_t(track)]),374,y+46,
             &frame_,kScreenW,kScreenH,22,0xFFFFFF,false,0);
         if (slot < 5) {
@@ -418,11 +439,11 @@ void SceneRunner::draw_dalsegno_music() {
             for (int x = 356; x < 1066; ++x, pixel += 4) std::copy_n(cyan, 4, pixel);
         }
     }
-    blit_chip(UiChip{1118,255+ds_music_scroll_*360/36-16,751,0,32,32,14,true},255);
+    blit_chip(UiChip{1118,255+ds_music_scroll_*360/max_scroll-16,751,0,32,32,music_sheet,true},255);
     // Native volume controls reveal a clipped bar, with no separate thumb.
     for (int i = 0; i < 2; ++i) {
         const int value = std::clamp(variable(99,i == 0 ? 7 : 207),0,99);
-        if (value) blit_chip(UiChip{i == 0 ? 398 : 794,660,236,312,235*value/99,35,14,true},255);
+        if (value) blit_chip(UiChip{i == 0 ? 398 : 794,660,236,312,235*value/99,35,music_sheet,true},255);
     }
 }
 
@@ -443,7 +464,7 @@ void SceneRunner::reset_dalsegno_ui() {
 }
 
 std::string SceneRunner::dalsegno_back_action() const {
-    if ((mes_.version & 0xFFFF) != 0x9F9A) return {};
+    if (!dc4::is_dalsegno_version(mes_.version)) return {};
     if (ds_name_pending_) return ds_name_confirming_ ? ":nameno" : ":nameedit";
     if (dalsegno_gallery_active()) return ":dscgback";
     if (!ds_modal_buttons_.empty()) return ds_modal_buttons_.back().action;
@@ -454,7 +475,7 @@ std::string SceneRunner::dalsegno_back_action() const {
 }
 
 bool SceneRunner::dalsegno_menu_active() const {
-    return dalsegno_gallery_active() || ((mes_.version & 0xFFFF) == 0x9F9A && current_line_.empty() &&
+    return dalsegno_gallery_active() || (dc4::is_dalsegno_version(mes_.version) && current_line_.empty() &&
         !buttons_.empty() && !dalsegno_dialogue_controls());
 }
 
@@ -466,7 +487,7 @@ bool SceneRunner::dalsegno_dialogue_controls() const {
 }
 
 bool SceneRunner::handle_dalsegno_key(UiKey key, std::string* action) {
-    if ((mes_.version & 0xFFFF) != 0x9F9A) return false;
+    if (!dc4::is_dalsegno_version(mes_.version)) return false;
     if (ds_break_.active()) {
         if (action) action->clear();
         return true;
@@ -519,7 +540,7 @@ bool SceneRunner::dispatch_dalsegno_ui(const dc4::MesCommand& c) {
         if (!save_state(auto_save_path_)) return false;
         return true;
     }
-    if (c.raw_op == 0x1C && c.kind == K::Param2 && c.p1 == 51) {
+    if (c.raw_op == 0x1C && c.kind == K::Param2 && c.p1 == 51 && (!c.dsif || c.p2 == 0)) {
         if (ds_replay_active_) return true;
         // Native service 51 enters the personal-information screen (0x408608).
         ds_name_pending_ = true; ds_name_confirming_ = false;
@@ -601,21 +622,22 @@ bool SceneRunner::dispatch_dalsegno_ui(const dc4::MesCommand& c) {
 
 void SceneRunner::show_dalsegno_confirmation(int x, int y, int message,
                                              const std::string& yes, const std::string& no) {
-    load_sheet(27, "SYSTEM/ADVMENUCHIP");
-    ds_modal_chips_ = {UiChip{x, y, 0, 0, 700, 184, 27, true}};
+    const int sheet = is_dalsegno_if_profile_ ? 30 : 27;
+    load_sheet(sheet, "SYSTEM/ADVMENUCHIP");
+    ds_modal_chips_ = {UiChip{x, y, 0, 0, 700, 184, sheet, true}};
     static constexpr int message_x[] = {0, 0, 0, 0, 388, 388, 388, 0, 388, 388};
     static constexpr int message_y[] = {249, 279, 309, 339, 309, 279, 339, 369, 249, 369};
     if (message < 10)
         ds_modal_chips_.push_back(UiChip{x + 160, y + 20, message_x[message],
-            message_y[message], 388, 30, 27, true});
-    ds_modal_chips_.push_back(UiChip{x + 336, y + 100, 700, 0, 23, 35, 27, true});
+            message_y[message], 388, 30, sheet, true});
+    ds_modal_chips_.push_back(UiChip{x + 336, y + 100, 700, 0, 23, 35, sheet, true});
     ds_modal_buttons_.clear();
     for (int i = 0; i < 2; ++i) {
         UiButton button;
         button.x = x + (i == 0 ? 190 : 376); button.y = y + 80;
         button.w = 120; button.h = 64; button.action = i == 0 ? yes : no;
-        button.state[0] = UiChip{button.x, button.y, i * 120, 185, 119, 64, 27, true};
-        button.state[1] = UiChip{button.x, button.y, 240 + i * 120, 185, 119, 64, 27, true};
+        button.state[0] = UiChip{button.x, button.y, i * 120, 185, 119, 64, sheet, true};
+        button.state[1] = UiChip{button.x, button.y, 240 + i * 120, 185, 119, 64, sheet, true};
         button.state[2] = button.state[1];
         ds_modal_buttons_.push_back(button);
     }
@@ -633,7 +655,7 @@ bool SceneRunner::set_dalsegno_name(const std::string& family, const std::string
 }
 
 bool SceneRunner::handle_dalsegno_action(const std::string& action) {
-    if ((mes_.version & 0xFFFF) != 0x9F9A) return false;
+    if (!dc4::is_dalsegno_version(mes_.version)) return false;
     if (dalsegno_gallery_active()) {
         if (action == ":dscgback") close_dalsegno_gallery();
         if (action == ":dscgnext") advance_dalsegno_gallery();
@@ -653,7 +675,8 @@ bool SceneRunner::handle_dalsegno_action(const std::string& action) {
             ds_focus_ = -1;
             scene_dirty_ = true;
             if (end_replay) {
-                if (load_script(data_ + "/MES/sc_end.mes")) advance_to_next_text();
+                const std::string replay_end = is_dalsegno_if_profile_ ? "/MES/sce_end.mes" : "/MES/sc_end.mes";
+                if (load_script(data_ + replay_end)) advance_to_next_text();
             }
             return true;
         }
@@ -661,8 +684,9 @@ bool SceneRunner::handle_dalsegno_action(const std::string& action) {
     if (ds_modal_buttons_.empty() && open_dalsegno_gallery(action)) return true;
     if (action == ":sidebarclose") return set_sidebar_visible(false);
     if (ds_music_active_ && action.compare(0, 8, ":dsmusic") == 0) {
+        const int max_scroll = ds_music_max_scroll(is_dalsegno_if_profile_);
         if (action == ":dsmusicup" || action == ":dsmusicdown") {
-            ds_music_scroll_ = std::clamp(ds_music_scroll_ + (action == ":dsmusicup" ? -1 : 1), 0, 36);
+            ds_music_scroll_ = std::clamp(ds_music_scroll_ + (action == ":dsmusicup" ? -1 : 1), 0, max_scroll);
         } else {
             auto found = std::find_if(buttons_.begin(), buttons_.end(), [&](const auto& b) { return b.action == action; });
             if (found == buttons_.end()) return false;
@@ -696,7 +720,7 @@ bool SceneRunner::handle_dalsegno_action(const std::string& action) {
 }
 
 bool SceneRunner::open_dalsegno_config() {
-    if ((mes_.version & 0xFFFF) != 0x9F9A || ds_replay_active_ || dalsegno_gallery_active() ||
+    if (!dc4::is_dalsegno_version(mes_.version) || ds_replay_active_ || dalsegno_gallery_active() ||
         ds_name_pending_ || !ds_modal_buttons_.empty()) return false;
     if (!current_line_.empty()) {
         set_sidebar_visible(false);
@@ -726,8 +750,8 @@ bool SceneRunner::resume_dalsegno_config() {
 }
 
 std::string SceneRunner::dalsegno_text(const std::string& text) const {
-    if ((mes_.version & 0xFFFF) != 0x9F9A) return text;
-    if (text == "&n") return vm_.given_name();
+    if (!dc4::is_dalsegno_version(mes_.version)) return text;
+    if (text == "&n" || text == "$n") return vm_.given_name();
     std::string result;
     for (size_t at = 0; at < text.size();) {
         const char* original = nullptr;
@@ -771,23 +795,25 @@ void SceneRunner::draw_dalsegno_name() {
 void SceneRunner::load_dalsegno_upper_menu() {
     dc4::MesFile ui;
     if (!ui.load_file(dc4::resolve_asset(data_ + "/MES/start.mes"))) return;
-    load_sheet(27, "SYSTEM/ADVMENUCHIP");
+    const int sheet = is_dalsegno_if_profile_ ? 30 : 27;
+    load_sheet(sheet, "SYSTEM/ADVMENUCHIP");
     sidebar_buttons_.clear(); ds_upper_chips_.clear();
     dc4::MesStream stream(ui);
-    dc4::MesCommand c;
+    dc4::MesCommand raw;
     UiChip pending;
     bool active = false, button_chip = false;
-    while (stream.next(&c)) {
+    while (stream.next(&raw)) {
+        const dc4::MesCommand c = dc4::mes_engine_command(raw);
         if (!active) {
-            if (c.op == 0x6D && c.words[0] == 0 && c.words[1] == 0 && c.words[2] == 0 && c.words[3] == 652) active = true;
+            if (c.opcode() == dc4::Opcode::CHIP_POSITION && c.words[0] == 0 && c.words[1] == 0 && c.words[2] == 0 && c.words[3] == 652) active = true;
             else continue;
         }
-        if (c.op == 0x18 && c.p1 == 15) break;
-        if (c.op == 0x66) {
+        if (c.opcode() == dc4::Opcode::END_CONTROL && c.p1 == 15) break;
+        if (c.opcode() == dc4::Opcode::CONTROL) {
             UiButton button;
             button.x = c.words[0]; button.y = c.words[1]; button.w = c.words[2]-button.x; button.h = c.words[3]-button.y;
             sidebar_buttons_.push_back(button);
-        } else if (c.op == 0x4C && !sidebar_buttons_.empty()) {
+        } else if (c.opcode() == dc4::Opcode::JUMP && !sidebar_buttons_.empty()) {
             static const std::map<std::string, std::string> actions{
                 {"save", ":ds"}, {"load", ":dl"}, {"config", ":option"},
                 {":aasave", ":ds"}, {":aaload", ":dl"}, {":aaconfig", ":option"},
@@ -795,10 +821,10 @@ void SceneRunner::load_dalsegno_upper_menu() {
             const auto found = actions.find(c.str);
             sidebar_buttons_.back().action = found == actions.end() ? c.str : found->second;
         }
-        else if (c.op == 0x67 || c.op == 0x6D) {
-            pending = UiChip{int16_t(c.words[0]),int16_t(c.words[1]),c.words[2],c.words[3],0,0,27,true};
-            button_chip = c.op == 0x67;
-        } else if (c.op == 0x6A && pending.valid) {
+        else if (c.opcode() == dc4::Opcode::BUTTON_POSITION || c.opcode() == dc4::Opcode::CHIP_POSITION) {
+            pending = UiChip{int16_t(c.words[0]),int16_t(c.words[1]),c.words[2],c.words[3],0,0,sheet,true};
+            button_chip = c.opcode() == dc4::Opcode::BUTTON_POSITION;
+        } else if (c.opcode() == dc4::Opcode::CHIP && pending.valid) {
             pending.w = c.words[0]; pending.h = c.words[1]; pending.sheet = c.words[2];
             const int state = c.words[3] == 99 ? 0 : int(c.words[3]);
             if (button_chip && !sidebar_buttons_.empty() && state < 3) sidebar_buttons_.back().state[state] = pending;
@@ -808,8 +834,8 @@ void SceneRunner::load_dalsegno_upper_menu() {
     }
     UiButton back{980, 0, 237, 47};
     back.action = ":sidebarclose";
-    back.state[0] = UiChip{980,0,711,460,235,46,27,true};
-    back.state[1] = UiChip{980,0,711,508,235,46,27,true};
+    back.state[0] = UiChip{980,0,711,460,235,46,sheet,true};
+    back.state[1] = UiChip{980,0,711,508,235,46,sheet,true};
     back.state[2] = back.state[1];
     sidebar_buttons_.push_back(back);
 }

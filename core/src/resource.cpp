@@ -475,12 +475,31 @@ bool is_dc2sc_game(const std::string& data_dir) {
            version[0] == 0x69 && version[1] == 0x3B;
 }
 
+static bool has_modern_mes_version(const fs::path& file, unsigned char b0, unsigned char b1) {
+    std::ifstream in(file, std::ios::binary | std::ios::ate);
+    if (!in || in.tellg() < 8) return false;
+    const auto size = in.tellg();
+    in.seekg(0);
+    unsigned char count_bytes[4];
+    if (!in.read(reinterpret_cast<char*>(count_bytes), 4)) return false;
+    const uint32_t count = uint32_t(count_bytes[0]) | (uint32_t(count_bytes[1]) << 8) |
+        (uint32_t(count_bytes[2]) << 16) | (uint32_t(count_bytes[3]) << 24);
+    const uint64_t offset = 4 + uint64_t(count) * 6;
+    if (count > 0x100000 || offset + 3 > uint64_t(size)) return false;
+    in.seekg(std::streamoff(offset));
+    unsigned char version[3];
+    return in.read(reinterpret_cast<char*>(version), 3) &&
+           version[0] == b0 && version[1] == b1 && version[2] == 0;
+}
+
 bool is_dalsegno_in_future_game(const std::string& data_dir) {
     const auto path = folded(data_dir);
     if (path.find("dsif") != std::string::npos || path.find("in future") != std::string::npos ||
         path.find("d.s. i.f.") != std::string::npos || path.find("d.s.i.f.") != std::string::npos) return true;
     const auto root = absolute_path(data_dir);
-    for (const auto& dir : {root, root.parent_path(), case_path(root, "MES")}) {
+    const auto mes = case_path(root, "MES");
+    if (has_modern_mes_version(case_path(mes, "main.mes"), 0xA1, 0xA1)) return true;
+    for (const auto& dir : {root, root.parent_path(), mes}) {
         std::error_code ec;
         for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
             const auto name = folded(it->path().filename().u8string());
@@ -498,20 +517,7 @@ bool is_dalsegno_game(const std::string& data_dir) {
     const auto mes = case_path(absolute_path(data_dir), "MES");
     // The engine version is shared evidence; the opening scenario identifies the game.
     for (const char* filename : {"main.mes", "DS_1129B_CM.mes"}) {
-        std::ifstream in(case_path(mes, filename), std::ios::binary | std::ios::ate);
-        if (!in || in.tellg() < 8) return false;
-        const auto size = in.tellg();
-        in.seekg(0);
-        unsigned char count_bytes[4];
-        if (!in.read(reinterpret_cast<char*>(count_bytes), 4)) return false;
-        const uint32_t count = uint32_t(count_bytes[0]) | (uint32_t(count_bytes[1]) << 8) |
-            (uint32_t(count_bytes[2]) << 16) | (uint32_t(count_bytes[3]) << 24);
-        const uint64_t offset = 4 + uint64_t(count) * 6;
-        if (count > 0x100000 || offset + 3 > uint64_t(size)) return false;
-        in.seekg(std::streamoff(offset));
-        unsigned char version[3];
-        if (!in.read(reinterpret_cast<char*>(version), 3) ||
-            version[0] != 0x9A || version[1] != 0x9F || version[2] != 0) return false;
+        if (!has_modern_mes_version(case_path(mes, filename), 0x9A, 0x9F)) return false;
     }
     return !is_dalsegno_in_future_game(data_dir);
 }

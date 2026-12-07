@@ -180,7 +180,7 @@ bool MesVm::capture_snapshot(MesVmSnapshot* out, std::string* err) const {
     snapshot.ended = ended_;
     snapshot.transferring = transferring_;
     snapshot.waiting_for_choice = waiting_for_choice_;
-    if ((mes_->version & 0xFFFF) == 0x9F9A) {
+    if (is_dalsegno_version(mes_->version)) {
         snapshot.version = 2;
         snapshot.family_name = family_name_; snapshot.given_name = given_name_;
     }
@@ -223,7 +223,7 @@ bool MesVm::restore_snapshot(const MesVmSnapshot& snapshot, std::string* err) {
     for (const auto& variable : snapshot.variables) {
         if (!snapshot_variable_valid(variable.first.first, variable.first.second, variable.second,
                                      mes_uses_classic_dc2(mes_->dialect, mes_->version),
-                                     (mes_->version & 0xFFFF) == 0x9F9A))
+                                     is_dalsegno_version(mes_->version)))
             return reject("MES VM snapshot contains an invalid variable bank, index, or value");
     }
 
@@ -400,7 +400,7 @@ int32_t MesVm::read_variable(uint16_t bank, uint16_t index) const {
     }
     const bool dc4 = mes_ && mes_->dialect == MesDialect::Modern &&
         (mes_->version == 0xAAB6 || mes_->version == 0xABB6);
-    const bool is_ds = mes_ && (mes_->version & 0xFFFF) == 0x9F9A;
+    const bool is_ds = mes_ && is_dalsegno_version(mes_->version);
     if (!dc2pc && !dc2dm && !dc4 && !is_ds && bank == 100 && index >= 100 && index <= 119) {
         const auto found = variables_.find({bank, index});
         if (found == variables_.end()) return 1;
@@ -479,7 +479,7 @@ void MesVm::write_variable(uint16_t bank, uint16_t index, int32_t value) {
         for (int i=0;i<4;++i) write_variable(bank-200,index+i,(bits >> (24-8*i)) & 255);
         return;
     }
-    const bool is_ds = mes_ && (mes_->version & 0xFFFF) == 0x9F9A;
+    const bool is_ds = mes_ && is_dalsegno_version(mes_->version);
     const int size = byte_bank_size(bank,dc2pc);
     if (size) {
         if (index >= size) return;
@@ -604,7 +604,7 @@ bool MesVm::execute_assignment(const MesCommand& command) {
 }
 
 void MesVm::reset_dalsegno_settings() {
-    if (!mes_ || (mes_->version & 0xFFFF) != 0x9F9A) return;
+    if (!mes_ || !is_dalsegno_version(mes_->version)) return;
     const uint16_t settings[] = {5, 7, 8, 9, 10, 11, 12, 14, 15, 26, 27, 28, 29,
         30, 190, 194, 197, 198, 199, 200, 201, 202, 203, 205, 206, 207,
         208, 209, 210, 211, 212, 213, 214, 217, 218, 221, 222, 225, 237};

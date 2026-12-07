@@ -64,9 +64,9 @@ final class FloatingNavigationChecks {
             set("gameLayout", layout); set("navigation", null);
             activity.setContentView(root);
             createControls();
-            boolean hasBack = profile.equals("dc2pc") || profile.equals("dc2sc") || profile.equals("dc2ty") || profile.equals("dc2fl") || profile.equals("dc2dm") || profile.equals("dal_segno");
+            boolean hasBack = profile.equals("dc2pc") || profile.equals("dc2sc") || profile.equals("dc2ty") || profile.equals("dc2fl") || profile.equals("dc2dm") || profile.equals("dal_segno") || profile.equals("dsif");
             check((back != null) == hasBack, "profile button policy " + profile);
-            if(profile.equals("dal_segno")) check(back.getContentDescription().toString().contains("Upper menu"), "Dal Segno upper menu label");
+            if(profile.equals("dal_segno") || profile.equals("dsif")) check(back.getContentDescription().toString().contains("Upper menu"), "Dal Segno upper menu label");
         });
         host.waitForIdleSync();
         ui(() -> {

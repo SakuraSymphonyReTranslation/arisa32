@@ -2076,7 +2076,7 @@ bool SystemMenu::load(const std::string& data_dir,std::string* error) {
     p_->dc2dm = false;
     p_->profile = &ModernMenu;
     auto* main = p_->script("main");
-    if (main && (main->version & 0xFFFF) == 0x9F9A) {
+    if (main && dc4::is_dalsegno_version(main->version)) {
         if (error) *error = "Dal Segno uses scripted in-game menu flow";
         return false;
     }

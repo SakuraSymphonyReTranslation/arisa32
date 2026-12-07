@@ -143,7 +143,7 @@ void save_profile(Engine* e) {
     if (e->scene && e->scene->minigame_active()) e->menu.sync_progress(*e->scene);
     std::error_code ec;
     std::filesystem::create_directories(e->save_dir, ec);
-    if (e->scene && (e->scene->save_format_version() & 0xFFFF)==0x9F9A) {
+    if (e->scene && dc4::is_dalsegno_version(e->scene->save_format_version())) {
         std::string error;
         if (!e->scene->save_dalsegno_profile(e->save_dir,&error)) LOGE("Dal Segno profile: %s",error.c_str());
     } else e->menu.save_profile(e->save_dir + "/system-profile.dat");
@@ -158,7 +158,7 @@ void sync_progress(Engine* e) {
 void apply_config(Engine* e) {
     const auto c = e->menu.config();
     e->menu.set_visual_effects_enabled(g_config.visual_effects_enabled);
-    if (e->scene && (e->scene->save_format_version() & 0xFFFF) == 0x9F9A) {
+    if (e->scene && dc4::is_dalsegno_version(e->scene->save_format_version())) {
         e->scene->set_visual_effects_enabled(g_config.visual_effects_enabled);
         return;
     }
@@ -270,7 +270,7 @@ int reveal_count(Engine* e) {
     const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - e->line_start).count();
     static constexpr int timing[] = {120,100,80,65,50,40,30,24,18,12,6,0};
     const int speed = std::clamp(e->menu.config().text_speed,0,11);
-    const int interval = (e->scene->save_format_version() & 0xFFFF) == 0x9F9A
+    const int interval = dc4::is_dalsegno_version(e->scene->save_format_version())
         ? e->scene->dalsegno_playback().character_interval_ms : timing[speed];
     const size_t count = interval == 0 ? e->text_length : size_t(elapsed / interval);
     if (count >= e->text_length) { e->fully_revealed = true; return -1; }
@@ -348,7 +348,7 @@ bool advance_scene(Engine* e) {
         sync_progress(e);
         // Start authored waits/transitions after synchronous scene, sprite, and mask loading.
         const uint16_t ver = uint16_t(e->scene->save_format_version() & 0xFFFF);
-        if (e->scene->waiting_for_time() && (ver == 0x9F9A || ver == 0x9C69 || ver == 0x3B69))
+        if (e->scene->waiting_for_time() && (ver == 0x9F9A || ver == 0xA1A1 || ver == 0x9C69 || ver == 0x3B69))
             e->tick = Clock::now();
         if (!e->scene->pending_movie().empty() || e->scene->waiting_for_time()) return true;
         if (line || e->scene->waiting_for_choice()) begin_line(e);
@@ -610,7 +610,7 @@ std::string restore_save(Engine* e, const std::string& path) {
         return {};
     }
     if (!e->scene->load_state(path)) return "Load failed: " + e->scene->last_error();
-    finish_restore(e, (e->scene->save_format_version() & 0xFFFF) == 0x9F9A);
+    finish_restore(e, dc4::is_dalsegno_version(e->scene->save_format_version()));
     return {};
 }
 
@@ -659,7 +659,7 @@ void return_to_title_now(Engine* e) {
     if (e->menu.is_dc2dm()) e->movie_from_scene = false;
     e->movie_suspended = false;
     e->scene->finish_movie();
-    if (!e->menu.loaded() && (e->scene->save_format_version() & 0xFFFF) == 0x9F9A &&
+    if (!e->menu.loaded() && dc4::is_dalsegno_version(e->scene->save_format_version()) &&
             e->scene->open_dalsegno_title(reveal_count(e))) {
         e->menu_open = false;
         e->in_game = true;
@@ -685,12 +685,12 @@ void return_to_title_now(Engine* e) {
             if (test) { fclose(test); opening_script = cand; break; }
         }
         if (opening_script.empty()) opening_script = "start.mes";
-        if ((e->scene->save_format_version() & 0xFFFF) == 0x9F9A) {
+        if (dc4::is_dalsegno_version(e->scene->save_format_version())) {
             opening_script = "main.mes";
         }
         e->scene->load_script(e->data_dir + "/MES/" + opening_script);
         if (opening_script == "main.mes") {
-            if ((e->scene->save_format_version() & 0xFFFF) != 0x9F9A) {
+            if (!dc4::is_dalsegno_version(e->scene->save_format_version())) {
                 if (e->scene->has_label("start_main")) e->scene->jump_to_label("start_main");
                 else if (e->scene->has_label("main")) e->scene->jump_to_label("main");
             }
@@ -840,7 +840,7 @@ bool play_movie_resource(Engine* e, const std::string& asset, bool from_scene, s
                 // Startup runs on the UI thread, where Java can complete synchronously.
                 e->movie_playing_in_java = true;
                 const float gain = is_kotori ? 0.0f :
-                    (e->scene && (e->scene->save_format_version() & 0xFFFF) == 0x9F9A)
+                    (e->scene && dc4::is_dalsegno_version(e->scene->save_format_version()))
                         ? e->scene->dalsegno_movie_gain() : 1.0f;
                 env->CallVoidMethod(e->activity, play_method, jpath, jfloat(gain));
                 const bool failed = env->ExceptionCheck();
@@ -1113,11 +1113,16 @@ Java_org_dc4engine_Dc4Activity_dc4Init(JNIEnv* env, jobject thiz, jstring data_d
     if (g_engine) return JNI_TRUE;
     const auto requested_data = jstr_to_std(env, data_dir);
     dc4::MesFile requested_main;
-    if (dc4::is_dalsegno_in_future_game(requested_data) ||
-        (requested_main.load_file(requested_data + "/MES/main.mes") &&
-         (requested_main.version & 0xFFFF) == 0x9F9A && !dc4::is_dalsegno_game(requested_data))) {
-        LOGE("game requires a separate profile; cannot initialize it as Dal Segno: %s", requested_data.c_str());
-        return JNI_FALSE;
+    const bool req_is_ds = dc4::is_dalsegno_game(requested_data);
+    const bool req_is_dsif = dc4::is_dalsegno_in_future_game(requested_data);
+    if (requested_main.load_file(requested_data + "/MES/main.mes")) {
+        const uint16_t req_ver = uint16_t(requested_main.version & 0xFFFF);
+        if ((req_ver == 0x9F9A && !req_is_ds) ||
+            (req_ver == 0xA1A1 && !req_is_dsif) ||
+            (req_is_dsif && req_ver != 0xA1A1)) {
+            LOGE("game requires a separate profile; cannot initialize: %s", requested_data.c_str());
+            return JNI_FALSE;
+        }
     }
     // Emulate Japanese system environment (Locale Emulator)
     std::setlocale(LC_ALL, "ja_JP.UTF-8");
@@ -1232,7 +1237,8 @@ Java_org_dc4engine_Dc4Activity_dc4Init(JNIEnv* env, jobject thiz, jstring data_d
             }
         }
     }
-    if (menu_ok || dc4::is_dalsegno_game(e->data_dir)) e->confirm.load(e->data_dir);
+    const bool is_ds_family = dc4::is_dalsegno_game(e->data_dir) || dc4::is_dalsegno_in_future_game(e->data_dir);
+    if (menu_ok || is_ds_family) e->confirm.load(e->data_dir);
     e->menu.bind_confirmations(e->confirm);
     e->menu.bind_confirmations(e->save_screen.confirm_dialog());
     e->menu.set_confirmation_changed_callback([e] { save_profile(e); });
@@ -1260,7 +1266,7 @@ Java_org_dc4engine_Dc4Activity_dc4Init(JNIEnv* env, jobject thiz, jstring data_d
     e->scene->set_observer([e](const dc4::MesCommand& c,const std::string& script){e->menu.observe(c,script);});
 
     e->scene->load_sheets(e->data_dir + "/MES/start.mes");
-    const std::string ui_script = dc4::is_dalsegno_game(e->data_dir)
+    const std::string ui_script = is_ds_family
         ? "start.mes"
         : e->menu.scene_ui_script();
     e->scene->load_ui_script(e->data_dir + "/MES/" + ui_script);
@@ -1287,7 +1293,7 @@ Java_org_dc4engine_Dc4Activity_dc4Init(JNIEnv* env, jobject thiz, jstring data_d
         }
     }
     if (opening_script.empty()) opening_script = "start.mes";
-    if ((e->scene->save_format_version() & 0xFFFF) == 0x9F9A) {
+    if (dc4::is_dalsegno_version(e->scene->save_format_version())) {
         opening_script = "main.mes";
     }
 
@@ -1297,12 +1303,14 @@ Java_org_dc4engine_Dc4Activity_dc4Init(JNIEnv* env, jobject thiz, jstring data_d
         return JNI_FALSE;
     }
     e->scene->set_auto_save_path(dc4::auto_save_target(e->save_dir,e->scene->save_format_version()).string());
-    if ((e->scene->save_format_version() & 0xFFFF)==0x9F9A) {
-        const auto parent=std::filesystem::path(e->data_dir).parent_path().string();
-        for (const auto& directory:{parent,e->data_dir,e->save_dir}) {
-            for (const auto& suffix:{"/savedata/system.dat","/system.dat"}) {
-                const auto path=dc4::resolve_asset(directory+suffix);
-                if (std::filesystem::is_regular_file(path) && !e->scene->load_dalsegno_system(path,&err)) LOGE("Dal Segno system: %s",err.c_str());
+    if (dc4::is_dalsegno_version(e->scene->save_format_version())) {
+        if ((e->scene->save_format_version() & 0xFFFF) == 0x9F9A) {
+            const auto parent=std::filesystem::path(e->data_dir).parent_path().string();
+            for (const auto& directory:{parent,e->data_dir,e->save_dir}) {
+                for (const auto& suffix:{"/savedata/system.dat","/system.dat"}) {
+                    const auto path=dc4::resolve_asset(directory+suffix);
+                    if (std::filesystem::is_regular_file(path) && !e->scene->load_dalsegno_system(path,&err)) LOGE("Dal Segno system: %s",err.c_str());
+                }
             }
         }
         for (const auto& directory:{e->data_dir,e->save_dir}) {
@@ -1336,7 +1344,7 @@ Java_org_dc4engine_Dc4Activity_dc4Init(JNIEnv* env, jobject thiz, jstring data_d
         e->menu_open = false;
         e->in_game = true;
         if (opening_script == "main.mes") {
-            if ((e->scene->save_format_version() & 0xFFFF) != 0x9F9A) {
+            if (!dc4::is_dalsegno_version(e->scene->save_format_version())) {
                 if (e->scene->has_label("start_main")) {
                     e->scene->jump_to_label("start_main");
                 } else if (e->scene->has_label("main")) {
@@ -1371,7 +1379,7 @@ Java_org_dc4engine_Dc4Activity_dc4OpenMenu(JNIEnv* env,jobject,jstring name) {
         return env->NewStringUTF("");
     }
     if (e->scene && e->scene->dalsegno_replay_active() && page == "title") return env->NewStringUTF("");
-    if (e->scene && (e->scene->save_format_version() & 0xFFFF) == 0x9F9A && page == "config") {
+    if (e->scene && dc4::is_dalsegno_version(e->scene->save_format_version()) && page == "config") {
         if (!e->scene->open_dalsegno_config()) return env->NewStringUTF(e->scene->last_error().c_str());
         begin_line(e);
         return env->NewStringUTF("");
@@ -1539,7 +1547,7 @@ Java_org_dc4engine_Dc4Activity_dc4PlaybackSettings(JNIEnv* env,jobject) {
     Engine* e = g_engine;
     if (!e) return env->NewStringUTF("");
     const auto c = e->menu.config();
-    const bool ds = (e->scene->save_format_version() & 0xFFFF) == 0x9F9A;
+    const bool ds = dc4::is_dalsegno_version(e->scene->save_format_version());
     const auto playback = ds ? e->scene->dalsegno_playback() : dc4scene::DalSegnoPlayback{
         0, (21-std::clamp(c.auto_wait,0,20))*100 + int(e->text_length)*(12-std::clamp(c.auto_speed,0,11))*8,
         c.wait_for_voice, c.stop_auto_at_choice, c.stop_skip_at_choice, c.skip_unread};
@@ -1584,7 +1592,7 @@ static void clear_pressed(Engine* e) {
 }
 
 static bool is_dalsegno_title_load(const Engine* e, const std::string& tag) {
-    if ((e->scene->save_format_version() & 0xFFFF) != 0x9F9A) return false;
+    if (!dc4::is_dalsegno_version(e->scene->save_format_version())) return false;
     if (tag == "gomenu02") return true;
     return tag == "load" && (e->scene->script_name() == "main.mes" || e->scene->script_name() == "MAIN.mes");
 }
@@ -1630,7 +1638,7 @@ static std::string dispatch_touch_tag(Engine* e, const std::string& tag, bool* r
         return tag;
     }
     if (tag.empty() || tag[0] == ':') return "Not available on Android: " + tag;
-    if ((tag == "end" || tag == "quit") && (e->scene->save_format_version() & 0xFFFF) != 0x9F9A) {
+    if ((tag == "end" || tag == "quit") && !dc4::is_dalsegno_version(e->scene->save_format_version())) {
         *return_immediate = true;
         return "quit";
     }
@@ -1684,7 +1692,7 @@ Java_org_dc4engine_Dc4Activity_dc4Touch(JNIEnv* env, jobject thiz, jint action, 
             e->scene->jump_to_label(slider_action);
             advance_scene(e);
         }
-        if (action == 1 && (e->scene->save_format_version() & 0xFFFF) == 0x9F9A) save_profile(e);
+        if (action == 1 && dc4::is_dalsegno_version(e->scene->save_format_version())) save_profile(e);
         clear_pressed(e);
         return env->NewStringUTF("");
     }
@@ -1730,7 +1738,7 @@ Java_org_dc4engine_Dc4Activity_dc4Touch(JNIEnv* env, jobject thiz, jint action, 
         }
     }
     clear_pressed(e);
-    if ((e->scene->save_format_version() & 0xFFFF) == 0x9F9A) {
+    if (dc4::is_dalsegno_version(e->scene->save_format_version())) {
         e->scene->set_pointer(-1, -1, false);
         save_profile(e);
     }
@@ -1835,7 +1843,7 @@ Java_org_dc4engine_Dc4Activity_dc4SkipAdvance(JNIEnv*, jobject) {
     if (!e || !e->scene || e->paused || e->presentation.active()) return JNI_FALSE;
     if (e->scene->sidebar_visible() || e->scene->reviewing_dialogue()) return JNI_TRUE;
     if (e->menu_open || e->movie.active() || e->scene->waiting_for_time()) return JNI_TRUE;
-    const bool skip_unread = (e->scene->save_format_version() & 0xFFFF) == 0x9F9A
+    const bool skip_unread = dc4::is_dalsegno_version(e->scene->save_format_version())
         ? e->scene->dalsegno_playback().skip_unread : e->menu.config().skip_unread;
     if (!skip_unread && !e->current_was_read) return JNI_FALSE;
     if (e->scene->scene_ended()) return JNI_FALSE;
@@ -1908,7 +1916,7 @@ Java_org_dc4engine_Dc4Activity_dc4SlotsOpen(JNIEnv* env, jobject, jboolean loadi
     e->save_screen.set_mode(loading ? dc4ui::SaveMode::Load : dc4ui::SaveMode::Save);
     e->save_screen.set_shortcuts(latest, e->auto_slot.occupied, quick);
     e->save_screen.set_special_slots(e->quick_slot,e->latest_slot,e->auto_slot);
-    const bool can_save = (e->scene->save_format_version() & 0xFFFF) != 0x9F9A ||
+    const bool can_save = !dc4::is_dalsegno_version(e->scene->save_format_version()) ||
                           !e->scene->current_line().empty();
     e->save_screen.set_navigation(can_save,true,true);
     if (e->menu_open) { e->menu_return = true; e->return_page = e->menu.page(); }

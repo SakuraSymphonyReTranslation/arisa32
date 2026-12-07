@@ -305,6 +305,112 @@ void dal_segno_profile() {
     CHECK(dc4::mes_engine_command(raw).opcode() == dc4::Opcode::COMPARE);
 }
 
+void dal_segno_in_future_profile() {
+    const auto& profile = dc4::mes_opcode_profile(dc4::MesDialect::Modern, 0x00A1A1);
+    CHECK(profile.id == dc4::MesProfileId::DalSegnoInFuture);
+    CHECK(profile.header_size == 3);
+    CHECK(profile.opcodes[0].kind == dc4::CmdKind::Nop);
+    CHECK(profile.opcodes[0x01].kind == dc4::CmdKind::Param2);
+    CHECK(profile.opcodes[0x39].kind == dc4::CmdKind::Param2);
+    CHECK(profile.opcodes[0x3A].kind == dc4::CmdKind::ParamStr);
+    CHECK(profile.opcodes[0x42].kind == dc4::CmdKind::ParamStr);
+    CHECK(profile.opcodes[0x43].kind == dc4::CmdKind::Str);
+    CHECK(profile.opcodes[0x60].kind == dc4::CmdKind::Str);
+    CHECK(profile.opcodes[0x61].kind == dc4::CmdKind::Text);
+    CHECK(profile.opcodes[0x62].kind == dc4::CmdKind::Text);
+    CHECK(profile.opcodes[0x63].kind == dc4::CmdKind::Text);
+    CHECK(profile.opcodes[0x64].kind == dc4::CmdKind::Text);
+    CHECK(profile.opcodes[0x65].kind == dc4::CmdKind::Text);
+    CHECK(profile.opcodes[0x66].kind == dc4::CmdKind::Words4);
+
+    dc4::MesCommand raw;
+    raw.ds = true;
+    raw.dsif = true;
+    raw.kind = dc4::CmdKind::Text;
+    raw.op = 0x62;
+    CHECK(dc4::mes_engine_command(raw).opcode() == dc4::Opcode::SPEAKER);
+    raw.op = 0x63;
+    CHECK(dc4::mes_engine_command(raw).opcode() == dc4::Opcode::DIALOGUE);
+    raw.op = 0x64;
+    CHECK(dc4::mes_engine_command(raw).opcode() == dc4::Opcode::TEXT);
+    CHECK(dc4::mes_engine_command(raw).raw_op == 0x62);
+
+    raw.kind = dc4::CmdKind::ParamStr;
+    raw.op = 0x3B;
+    CHECK(dc4::mes_engine_command(raw).opcode() == dc4::Opcode::LOAD_SLOT);
+    raw.op = 0x3C;
+    CHECK(dc4::mes_engine_command(raw).opcode() == dc4::Opcode::LOAD_SHEET);
+    raw.op = 0x3E;
+    CHECK(dc4::mes_engine_command(raw).opcode() == dc4::Opcode::CHARACTER_LAYER);
+    raw.op = 0x3F;
+    CHECK(dc4::mes_engine_command(raw).opcode() == dc4::Opcode::EFFECT_LAYER);
+    raw.op = 0x40;
+    CHECK(dc4::mes_engine_command(raw).opcode() == dc4::Opcode::FACE_LAYER);
+    raw.op = 0x42;
+    CHECK(dc4::mes_engine_command(raw).raw_op == 0x40);
+
+    raw.kind = dc4::CmdKind::Str;
+    raw.op = 0x44;
+    CHECK(dc4::mes_engine_command(raw).opcode() == dc4::Opcode::BACKGROUND);
+    raw.op = 0x45;
+    CHECK(dc4::mes_engine_command(raw).opcode() == dc4::Opcode::LABEL);
+    raw.op = 0x46;
+    CHECK(dc4::mes_engine_command(raw).opcode() == dc4::Opcode::VOICE);
+    raw.op = 0x49;
+    CHECK(dc4::mes_engine_command(raw).opcode() == dc4::Opcode::TRANSFER);
+    raw.op = 0x4E;
+    CHECK(dc4::mes_engine_command(raw).opcode() == dc4::Opcode::JUMP);
+    raw.op = 0x56;
+    CHECK(dc4::mes_engine_command(raw).opcode() == dc4::Opcode::CAPTION);
+    CHECK(dc4::mes_engine_command(raw).raw_op == 0x54);
+    raw.op = 0x5E;
+    CHECK(dc4::mes_engine_command(raw).raw_op == 0x5C);
+
+    raw.kind = dc4::CmdKind::Param2;
+    raw.op = 0x0C;
+    CHECK(dc4::mes_engine_command(raw).opcode() == dc4::Opcode::WAIT_INPUT);
+    raw.op = 0x0F;
+    CHECK(dc4::mes_engine_command(raw).opcode() == dc4::Opcode::TRANSITION);
+    CHECK(dc4::mes_engine_command(raw).raw_op == 0xFF);
+    raw.op = 0x10;
+    CHECK(dc4::mes_engine_command(raw).raw_op == 0x0F);
+    raw.op = 0x13;
+    CHECK(dc4::mes_engine_command(raw).opcode() == dc4::Opcode::STOP_BGM);
+    raw.op = 0x14;
+    CHECK(dc4::mes_engine_command(raw).opcode() == dc4::Opcode::WAIT);
+    CHECK(dc4::mes_engine_command(raw).raw_op == 0x13);
+    raw.op = 0x1D;
+    CHECK(dc4::mes_engine_command(raw).opcode() == dc4::Opcode::SYSTEM_SERVICE);
+    CHECK(dc4::mes_engine_command(raw).raw_op == 0x1C);
+
+    raw.kind = dc4::CmdKind::Words4;
+    raw.op = 0x67;
+    CHECK(dc4::mes_engine_command(raw).opcode() == dc4::Opcode::PLAY_BGM);
+    raw.op = 0x69;
+    CHECK(dc4::mes_engine_command(raw).opcode() == dc4::Opcode::CONTROL);
+    raw.op = 0x6D;
+    CHECK(dc4::mes_engine_command(raw).opcode() == dc4::Opcode::CHIP);
+    raw.op = 0x70;
+    CHECK(dc4::mes_engine_command(raw).opcode() == dc4::Opcode::CHIP_POSITION);
+    raw.op = 0x78;
+    CHECK(dc4::mes_engine_command(raw).opcode() == dc4::Opcode::ASSIGN);
+    raw.op = 0x7C;
+    CHECK(dc4::mes_engine_command(raw).opcode() == dc4::Opcode::COMPARE);
+    raw.op = 0x81;
+    CHECK(dc4::mes_engine_command(raw).opcode() == dc4::Opcode::SPRITE_EFFECT);
+    CHECK(dc4::mes_engine_command(raw).raw_op == 0x7E);
+    raw.op = 0x83;
+    CHECK(dc4::mes_engine_command(raw).raw_op == 0x7F);
+    raw.op = 0x84;
+    CHECK(dc4::mes_engine_command(raw).opcode() == dc4::Opcode::SPRITE_SLIDE);
+    CHECK(dc4::mes_engine_command(raw).raw_op == 0x80);
+    raw.op = 0x93;
+    CHECK(dc4::mes_engine_command(raw).opcode() == dc4::Opcode::SPRITE_SLIDE);
+    CHECK(dc4::mes_engine_command(raw).raw_op == 0x8E);
+    raw.op = 0x98;
+    CHECK(dc4::mes_engine_command(raw).opcode() == dc4::Opcode::LENS_PARAMETERS);
+}
+
 int main() {
     decode_all(dc4::MesDialect::Modern, 0xAAB6);
     decode_all(dc4::MesDialect::ClassicDC2, 0x9869);
@@ -314,6 +420,7 @@ int main() {
     dc2ty_header_and_services();
     dc2dm_menu_and_story();
     dal_segno_profile();
+    dal_segno_in_future_profile();
     dc4::MesCommand raw;
     raw.dc2pc = true;
     raw.kind = dc4::CmdKind::Text;

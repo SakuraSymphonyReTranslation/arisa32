@@ -254,6 +254,86 @@ const auto dalsegno = [] {
         p.opcodes[alias.raw].operation = alias.operation;
     return p;
 }();
+const auto dalsegno_if = [] {
+    auto p = make_profile(MesProfileId::DalSegnoInFuture, "dal-segno-if", 3, 0x3A, 0x43, 0x61, 0x66);
+    for (auto& op : p.opcodes)
+        op.operation = Opcode::UNKNOWN;
+    const struct {
+        uint8_t raw;
+        Opcode operation;
+    } aliases[] = {
+        {0x00, Opcode::END},
+        {0x02, Opcode::SCOPE_MARKER},
+        {0x05, Opcode::BGM_VOLUME},
+        {0x09, Opcode::CLEAR_CHOICES},
+        {0x0A, Opcode::WAIT_INPUT},
+        {0x0B, Opcode::WAIT_INPUT},
+        {0x0C, Opcode::WAIT_INPUT},
+        {0x0F, Opcode::TRANSITION},
+        {0x13, Opcode::STOP_BGM},
+        {0x14, Opcode::WAIT},
+        {0x19, Opcode::END_CONTROL},
+        {0x1B, Opcode::CHECKPOINT},
+        {0x1D, Opcode::SYSTEM_SERVICE},
+        {0x1F, Opcode::SCOPE},
+        {0x23, Opcode::CLEAR_LAYOUT},
+        {0x28, Opcode::EFFECT_SETUP},
+        {0x38, Opcode::SCREEN_EFFECT},
+
+        {0x3B, Opcode::LOAD_SLOT},
+        {0x3C, Opcode::LOAD_SHEET},
+        {0x3E, Opcode::CHARACTER_LAYER},
+        {0x3F, Opcode::EFFECT_LAYER},
+        {0x40, Opcode::FACE_LAYER},
+
+        {0x44, Opcode::BACKGROUND},
+        {0x45, Opcode::LABEL},
+        {0x46, Opcode::VOICE},
+        {0x47, Opcode::VOICE_ALT},
+        {0x48, Opcode::VOICE_EXTRA},
+        {0x49, Opcode::TRANSFER},
+        {0x4A, Opcode::TRANSFER_ALT},
+        {0x4B, Opcode::ENTRY},
+        {0x4C, Opcode::MOVIE},
+        {0x4E, Opcode::JUMP},
+        {0x53, Opcode::ENTRY},
+        {0x55, Opcode::CHOICE},
+        {0x56, Opcode::CAPTION},
+        {0x58, Opcode::SPEAKER},
+
+        {0x61, Opcode::TEXT},
+        {0x62, Opcode::SPEAKER},
+        {0x63, Opcode::DIALOGUE},
+        {0x64, Opcode::TEXT},
+
+        {0x67, Opcode::PLAY_BGM},
+        {0x68, Opcode::PLAY_SE},
+        {0x69, Opcode::CONTROL},
+        {0x6A, Opcode::BUTTON_POSITION},
+        {0x6C, Opcode::CONTROL_CAPTION},
+        {0x6D, Opcode::CHIP},
+        {0x70, Opcode::CHIP_POSITION},
+        {0x78, Opcode::ASSIGN},
+        {0x79, Opcode::COPY},
+        {0x7A, Opcode::SUM},
+        {0x7B, Opcode::ADD},
+        {0x7C, Opcode::COMPARE},
+        {0x7D, Opcode::CONTROL_CAPTION},
+        {0x7E, Opcode::CHIP_ORIGIN},
+        {0x7F, Opcode::SPRITE_TRANSFORM},
+        {0x81, Opcode::SPRITE_EFFECT},
+        {0x84, Opcode::SPRITE_SLIDE},
+        {0x93, Opcode::SPRITE_SLIDE},
+        {0x95, Opcode::SPRITE_TRANSFORM},
+        {0x96, Opcode::SPRITE_TRANSFORM},
+        {0x98, Opcode::LENS_PARAMETERS},
+        {0x9A, Opcode::PLAY_EFFECT},
+        {0x9B, Opcode::CAMERA_DURATION},
+    };
+    for (const auto& alias : aliases)
+        p.opcodes[alias.raw].operation = alias.operation;
+    return p;
+}();
 } // namespace
 
 const MesOpcodeProfile& mes_opcode_profile(MesDialect dialect, uint32_t version) {
@@ -269,6 +349,7 @@ const MesOpcodeProfile& mes_opcode_profile(MesDialect dialect, uint32_t version)
         return marriage;
     default:
         if ((version & 0xFFFF) == 0x9F9A) return dalsegno;
+        if ((version & 0xFFFF) == 0xA1A1) return dalsegno_if;
         return modern;
     }
 }

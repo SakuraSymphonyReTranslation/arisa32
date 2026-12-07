@@ -87,6 +87,7 @@ import org.dc4engine.profile.GameProfile;
 import org.dc4engine.profile.SaveMetadata;
 import org.dc4engine.profile.GameProfileRegistry;
 import org.dc4engine.profile.GameFonts;
+import org.dc4engine.profile.GameTitle;
 
 import static org.dc4engine.GameLibrary.probeDir;
 
@@ -503,6 +504,22 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         } catch (Exception ignored) {}
     }
     private String tr(String en, String id, String jp) { return uiLanguage.equals("id") ? id : uiLanguage.equals("jp") ? jp : en; }
+    private String displayTitle(GameLibrary.Entry game) {
+        if (game == null) return "Game";
+        String localized = GameTitle.localizedDisplayName(game.title, game.profile().getId(), uiLanguage);
+        return localized.isEmpty() ? "Game" : localized;
+    }
+    private String displayTitle(String rawTitle, String presetId) {
+        GameTitle known = presetId != null ? GameTitle.byPresetId(presetId) : null;
+        if (known != null) return known.localizedTitle(uiLanguage);
+        return GameTitle.localizedDisplayName(rawTitle, null, uiLanguage);
+    }
+    private void addGamePreset(LinearLayout body, String presetId, String defaultPath) {
+        GameTitle title = GameTitle.byPresetId(presetId);
+        if (title == null) return;
+        setting(body, title.localizedTitle(uiLanguage), "CIRCUS · ADV32",
+                () -> showGameAddOptions(title.displayName, defaultPath, presetId));
+    }
     private int dp(float value) { return (int) (value * getResources().getDisplayMetrics().density + .5f); }
     private Thread renderThread;
     private Bitmap galleryFrame;
@@ -1545,7 +1562,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
 
     private boolean hasNativeSidebar() {
         String id = currentProfile().getId();
-        return "dc2pc".equals(id) || "dc2sc".equals(id) || "dc2dm".equals(id) || "dc2ty".equals(id) || "dc2fl".equals(id) || "dal_segno".equals(id);
+        return "dc2pc".equals(id) || "dc2sc".equals(id) || "dc2dm".equals(id) || "dc2ty".equals(id) || "dc2fl".equals(id) || "dal_segno".equals(id) || "dsif".equals(id);
     }
 
     private File resolveSlotSaveFile(File dir, int slotIndex) {
@@ -2113,7 +2130,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
             }
             meta.addView(ArisaUi.badge(this, badgeText)); card.addView(meta);
             ArisaUi.gap(card, 8);
-            TextView name = text(game.title, 20, TEXT); name.setTypeface(Typeface.create("sans-serif-bold", 0));
+            TextView name = text(displayTitle(game), 20, TEXT); name.setTypeface(Typeface.create("sans-serif-bold", 0));
             name.setMaxLines(2); name.setEllipsize(android.text.TextUtils.TruncateAt.END); card.addView(name);
             ArisaUi.gap(card, 4);
             card.addView(text(game.path, 11, MUTED));
@@ -2341,56 +2358,35 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                 () -> showGameAddOptions(null, "/storage/emulated/0/AdvData", "custom"));
 
         section(body, "D.C.4 SERIES");
-        setting(body, "D.C.4 ~Da Capo 4~ Plus Harmony", "CIRCUS · ADV32",
-                () -> showGameAddOptions("D.C.4 ~Da Capo 4~ Plus Harmony", "/storage/emulated/0/DC4PH/AdvData", "dc4ph"));
-        setting(body, "D.C.4 ~Da Capo 4~", "CIRCUS · ADV32",
-                () -> showGameAddOptions("D.C.4 ~Da Capo 4~", "/storage/emulated/0/DC4/AdvData", "dc4"));
+        addGamePreset(body, "dc4ph", "/storage/emulated/0/DC4PH/AdvData");
+        addGamePreset(body, "dc4", "/storage/emulated/0/DC4/AdvData");
 
         section(body, "D.C. III SERIES");
-        setting(body, "D.C. III ~Da Capo III~", "CIRCUS · ADV32",
-                () -> showGameAddOptions("D.C. III ~Da Capo III~", "/storage/emulated/0/DC3/AdvData", "dc3"));
-        setting(body, "D.C. III R ~Da Capo III R~", "CIRCUS · ADV32",
-                () -> showGameAddOptions("D.C. III R ~Da Capo III R~", "/storage/emulated/0/DC3R/AdvData", "dc3r"));
-        setting(body, "D.C. III P.P. ~Da Capo III Platinum Partner~", "CIRCUS · ADV32",
-                () -> showGameAddOptions("D.C. III P.P. ~Da Capo III Platinum Partner~", "/storage/emulated/0/DC3PP/AdvData", "dc3pp"));
-        setting(body, "D.C. III With You ~Da Capo III With You~", "CIRCUS · ADV32",
-                () -> showGameAddOptions("D.C. III With You ~Da Capo III With You~", "/storage/emulated/0/DC3WY/AdvData", "dc3wy"));
-        setting(body, "D.C. III Dream Days ~Da Capo III Dream Days~", "CIRCUS · ADV32",
-                () -> showGameAddOptions("D.C. III Dream Days ~Da Capo III Dream Days~", "/storage/emulated/0/DC3DD/AdvData", "dc3dd"));
+        addGamePreset(body, "dc3", "/storage/emulated/0/DC3/AdvData");
+        addGamePreset(body, "dc3r", "/storage/emulated/0/DC3R/AdvData");
+        addGamePreset(body, "dc3pp", "/storage/emulated/0/DC3PP/AdvData");
+        addGamePreset(body, "dc3wy", "/storage/emulated/0/DC3WY/AdvData");
+        addGamePreset(body, "dc3dd", "/storage/emulated/0/DC3DD/AdvData");
 
         section(body, "D.C. II SERIES");
-        setting(body, "D.C. II ~Da Capo II~", "CIRCUS · ADV32",
-                () -> showGameAddOptions("D.C. II ~Da Capo II~", "/storage/emulated/0/DC2/AdvData", "dc2"));
-        setting(body, "D.C. II Spring Celebration ~Da Capo II Spring Celebration~", "CIRCUS · ADV32",
-                () -> showGameAddOptions("D.C. II Spring Celebration ~Da Capo II Spring Celebration~", "/storage/emulated/0/DC2SC/AdvData", "dc2sc"));
-        setting(body, "D.C. II P.C. ~Da Capo II Plus Communication~", "CIRCUS · ADV32",
-                () -> showGameAddOptions("D.C. II P.C. ~Da Capo II Plus Communication~", "/storage/emulated/0/DC2PC/AdvData", "dc2pc"));
-        setting(body, "D.C. II To You ~Da Capo II To You~", "CIRCUS · ADV32",
-                () -> showGameAddOptions("D.C. II To You ~Da Capo II To You~", "/storage/emulated/0/DC2TY/AdvData", "dc2ty"));
-        setting(body, "D.C. II Fall in Love ~Da Capo II Fall in Love~", "CIRCUS · ADV32",
-                () -> showGameAddOptions("D.C. II Fall in Love ~Da Capo II Fall in Love~", "/storage/emulated/0/DC2FL/AdvData", "dc2fl"));
-        setting(body, "D.C. II Dearest Marriage ~Da Capo II Dearest Marriage~", "CIRCUS · ADV32",
-                () -> showGameAddOptions("D.C. II Dearest Marriage ~Da Capo II Dearest Marriage~", "/storage/emulated/0/DC2DM/AdvData", "dc2dm"));
+        addGamePreset(body, "dc2", "/storage/emulated/0/DC2/AdvData");
+        addGamePreset(body, "dc2sc", "/storage/emulated/0/DC2SC/AdvData");
+        addGamePreset(body, "dc2pc", "/storage/emulated/0/DC2PC/AdvData");
+        addGamePreset(body, "dc2ty", "/storage/emulated/0/DC2TY/AdvData");
+        addGamePreset(body, "dc2fl", "/storage/emulated/0/DC2FL/AdvData");
+        addGamePreset(body, "dc2dm", "/storage/emulated/0/DC2DM/AdvData");
 
         section(body, "D.C. SERIES");
-        setting(body, "D.C. ~Da Capo~", "CIRCUS · ADV32",
-                () -> showGameAddOptions("D.C. ~Da Capo~", "/storage/emulated/0/DC/AdvData", "dc"));
-        setting(body, "D.C.P.C. ~Da Capo Plus Communication~", "CIRCUS · ADV32",
-                () -> showGameAddOptions("D.C.P.C. ~Da Capo Plus Communication~", "/storage/emulated/0/DCPC/AdvData", "dcpc"));
-        setting(body, "D.C. White Season ~Da Capo White Season~", "CIRCUS · ADV32",
-                () -> showGameAddOptions("D.C. White Season ~Da Capo White Season~", "/storage/emulated/0/DCWS/AdvData", "dcws"));
-        setting(body, "D.C. Summer Vacation ~Da Capo Summer Vacation~", "CIRCUS · ADV32",
-                () -> showGameAddOptions("D.C. Summer Vacation ~Da Capo Summer Vacation~", "/storage/emulated/0/DCSV/AdvData", "dcsv"));
-        setting(body, "D.C.A.S. ~Da Capo After Seasons~", "CIRCUS · ADV32",
-                () -> showGameAddOptions("D.C.A.S. ~Da Capo After Seasons~", "/storage/emulated/0/DCAS/AdvData", "dcas"));
-        setting(body, "D.C. Dream X'mas ~Da Capo Dream X'mas~", "CIRCUS · ADV32",
-                () -> showGameAddOptions("D.C. Dream X'mas ~Da Capo Dream X'mas~", "/storage/emulated/0/DCDX/AdvData", "dcdx"));
+        addGamePreset(body, "dc", "/storage/emulated/0/DC/AdvData");
+        addGamePreset(body, "dcpc", "/storage/emulated/0/DCPC/AdvData");
+        addGamePreset(body, "dcws", "/storage/emulated/0/DCWS/AdvData");
+        addGamePreset(body, "dcsv", "/storage/emulated/0/DCSV/AdvData");
+        addGamePreset(body, "dcas", "/storage/emulated/0/DCAS/AdvData");
+        addGamePreset(body, "dcdx", "/storage/emulated/0/DCDX/AdvData");
 
         section(body, "DAL SEGNO SERIES");
-        setting(body, "D.S. -Dal Segno-", "CIRCUS · ADV32",
-                () -> showGameAddOptions("D.S. -Dal Segno-", "/storage/emulated/0/DS/AdvData", "ds"));
-        setting(body, "D.S. i.F. -Dal Segno- in Future", "CIRCUS · ADV32",
-                () -> showGameAddOptions("D.S. i.F. -Dal Segno- in Future", "/storage/emulated/0/DSIF/AdvData", "dsif"));
+        addGamePreset(body, "ds", "/storage/emulated/0/DS/AdvData");
+        addGamePreset(body, "dsif", "/storage/emulated/0/DSIF/AdvData");
 
         sheet(tr("Add Game", "Tambah Game", "ゲームを追加"), body);
     }
@@ -2398,7 +2394,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     private void showGameAddOptions(String defaultTitle, String defaultPath, String presetId) {
         pendingTitleHint = defaultTitle;
         LinearLayout body = ArisaUi.column(this);
-        String label = defaultTitle != null ? defaultTitle : tr("Custom ADV32 Game", "Game ADV32 Kustom", "カスタム ADV32");
+        String label = defaultTitle != null ? displayTitle(defaultTitle, presetId) : tr("Custom ADV32 Game", "Game ADV32 Kustom", "カスタム ADV32");
         body.addView(text(label, 17, TEXT));
         ArisaUi.gap(body, 4);
         body.addView(text(tr("Choose import method for this game:", "Pilih metode penambahan untuk game ini:", "追加方法を選択してください："), 13, MUTED));
@@ -2428,7 +2424,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                    "内蔵・MicroSD・USB ストレージ内から該当フォルダーを検索して登録します。"),
                 () -> scanForSpecificGame(presetId, defaultTitle));
 
-        sheet(tr("Add: ", "Tambah: ", "追加: ") + (defaultTitle != null ? defaultTitle : tr("Game", "Game", "ゲーム")), body);
+        sheet(tr("Add: ", "Tambah: ", "追加: ") + (defaultTitle != null ? displayTitle(defaultTitle, presetId) : tr("Game", "Game", "ゲーム")), body);
     }
 
     private void showExternalStorageMenu() {
@@ -2472,7 +2468,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                 tr("Automatically searches and adds all Circus ADV32 games found on this drive.",
                    "Mencari dan menambahkan semua game Circus ADV32 yang ditemukan di drive ini secara otomatis.",
                    "このドライブ内の ADV32 ゲームを自動検出して登録。"),
-                () -> scanStorageVolume(loc.root));
+                () -> scanStorageVolume(loc));
 
         setting(body, tr("Browse folders on this drive", "Jelajahi folder di drive ini", "フォルダーを参照"),
                 tr("Navigate folders and select game directory directly.",
@@ -2567,8 +2563,12 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         }
     }
 
-    private void scanStorageVolume(File rootVolume) {
-        runFileTask(tr("Scanning " + rootVolume.getName() + "…", "Memindai " + rootVolume.getName() + "…", "スキャン中…"), () -> {
+    private void scanStorageVolume(StorageLocation loc) {
+        final File rootVolume = loc.root;
+        final String volumeName = (loc.label != null && !loc.label.isEmpty())
+                ? loc.label
+                : tr("Internal Storage", "Penyimpanan Internal", "内部ストレージ");
+        runFileTask(tr("Scanning " + volumeName + "…", "Memindai " + volumeName + "…", volumeName + "をスキャン中…"), () -> {
             ArrayList<File> candidates = new ArrayList<>();
             collectStorageCandidates(rootVolume, candidates);
             int added = 0;
@@ -2579,14 +2579,15 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                 } catch (Throwable ignored) {}
             }
             final int finalAdded = added;
+            final String enNoun = finalAdded == 1 ? " game" : " games";
             runOnUiThread(() -> {
                 notifyUser(finalAdded > 0
-                        ? tr("Found and linked " + finalAdded + " game(s) on " + rootVolume.getName() + ".",
-                             "Ditemukan dan ditautkan " + finalAdded + " game di " + rootVolume.getName() + ".",
-                             finalAdded + " 件のゲームが見つかりました。")
-                        : tr("No ADV32 games found on " + rootVolume.getName() + ".",
-                             "Tidak ada game ADV32 ditemukan di " + rootVolume.getName() + ".",
-                             "ゲームが見つかりませんでした。"));
+                        ? tr("Found and linked " + finalAdded + enNoun + " on " + volumeName + ".",
+                             "Ditemukan dan ditautkan " + finalAdded + " game di " + volumeName + ".",
+                             volumeName + "で " + finalAdded + " 件のゲームが見つかりました。")
+                        : tr("No ADV32 games found on " + volumeName + ".",
+                             "Tidak ada game ADV32 ditemukan di " + volumeName + ".",
+                             volumeName + "に ADV32 ゲームが見つかりませんでした。"));
             });
         }, () -> {});
     }
@@ -2649,7 +2650,8 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     }
 
     private void scanForSpecificGame(String presetId, String defaultTitle) {
-        runFileTask(tr("Searching for " + defaultTitle + "…", "Mencari " + defaultTitle + "…", "検索中…"), () -> {
+        final String shownTitle = displayTitle(defaultTitle, presetId);
+        runFileTask(tr("Searching for " + shownTitle + "…", "Mencari " + shownTitle + "…", shownTitle + "を検索中…"), () -> {
             File hit = null;
             for (StorageLocation location : getStorageLocations()) {
                 hit = GameLibrary.findPreset(location.root, presetId);
@@ -2662,9 +2664,9 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                         "Game ditambahkan: " + finalHit.getAbsolutePath(),
                         "追加しました: " + finalHit.getAbsolutePath())));
             } else {
-                runOnUiThread(() -> notifyUser(tr("Folder for " + defaultTitle + " not found. Try 'Choose folder' or check external storage.",
-                        "Folder untuk " + defaultTitle + " tidak ditemukan. Coba 'Pilih folder' atau periksa penyimpanan eksternal.",
-                        "フォルダーが見つかりません。フォルダー選択をお試しください。")));
+                runOnUiThread(() -> notifyUser(tr("Folder for " + shownTitle + " not found. Try 'Choose folder' or check external storage.",
+                        "Folder untuk " + shownTitle + " tidak ditemukan. Coba 'Pilih folder' atau periksa penyimpanan eksternal.",
+                        shownTitle + " のフォルダーが見つかりません。フォルダー選択をお試しください。")));
             }
         }, () -> {});
     }
@@ -2719,7 +2721,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         FrameLayout overlay = ArisaUi.backdrop(this); overlay.setClickable(true); overlay.setFocusable(true);
         ScrollView scroll = new ScrollView(this); LinearLayout card = panel();
         card.addView(ArisaUi.eyebrow(this, "ADV32 / CIRCUS ENGINE")); ArisaUi.gap(card, 8);
-        card.addView(text(error == null ? selected.title : tr("Unable to start", "Tidak dapat memulai", "起動できません"), 22, TEXT)); ArisaUi.gap(card, 8);
+        card.addView(text(error == null ? displayTitle(selected) : tr("Unable to start", "Tidak dapat memulai", "起動できません"), 22, TEXT)); ArisaUi.gap(card, 8);
         TextView message = text(error == null ? tr("Starting engine & loading scripts…", "Memulai engine & memuat skrip…", "エンジン起動・スクリプト読込中…") : error, 14, MUTED);
         message.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE); card.addView(message);
         if (error != null) { ArisaUi.gap(card, 14); card.addView(primary(tr("Return to library", "Kembali ke koleksi", "ライブラリに戻る"), () -> leaveGame(true))); }
@@ -2743,7 +2745,8 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(dp(48), dp(48)); gameLayout.addView(bubble, params);
         backSidemenu = null;
         if (hasNativeSidebar()) {
-            final boolean upperMenu = "dal_segno".equals(currentProfile().getId());
+            String profileId = currentProfile().getId();
+            final boolean upperMenu = "dal_segno".equals(profileId) || "dsif".equals(profileId);
             backSidemenu = text(upperMenu ? "Back /\nUpper menu" : "Back /\nSidemenu", 10, ArisaUi.CYAN);
             backSidemenu.setGravity(Gravity.CENTER);
             backSidemenu.setPadding(0, 0, 0, 0);
@@ -2905,7 +2908,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                             notifyUser(tr("Sidebar unavailable", "Sidebar belum tersedia", "サイドバーを表示できません"));
                     }));
         }
-        setting(body, tr("Manage game", "Kelola game", "ゲーム管理"), selected.title + " · " + contentName(selected.language), () -> showGameSettings(selected));
+        setting(body, tr("Manage game", "Kelola game", "ゲーム管理"), displayTitle(selected) + " · " + contentName(selected.language), () -> showGameSettings(selected));
         setting(body, screenModeTitle(), screenModeName(selected.stretchToScreen), () -> chooseScreenMode(selected));
         setting(body, fullscreenTitle(), fullscreenName(selected.fullscreen), () -> chooseFullscreen(selected));
         setting(body, cursorTitle(), fullscreenName(selected.cursorEnabled) + ". " + cursorHelp(),
@@ -2987,7 +2990,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         items.add(screenModeTitle() + ": " + screenModeName(game.stretchToScreen));
         final int cursorIndex = items.size();
         items.add(cursorTitle() + ": " + fullscreenName(game.cursorEnabled));
-        settingsDialog = dialog().setTitle(game.title)
+        settingsDialog = dialog().setTitle(displayTitle(game))
                 .setItems(items.toArray(new String[0]), (d, which) -> {
                     if (which == cursorIndex) { chooseCursorMode(game); return; }
                     if (which == screenModeIndex) { chooseScreenMode(game); return; }
@@ -3074,9 +3077,12 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
 
     private boolean isDalSegno() {
         if (selected == null) return false;
-        if (org.dc4engine.profile.DalSegnoProfile.ID.equals(selected.id)) return true;
+        if (org.dc4engine.profile.DalSegnoProfile.ID.equals(selected.id)
+                || org.dc4engine.profile.DalSegnoInFutureProfile.ID.equals(selected.id)) return true;
         try {
-            return org.dc4engine.profile.DalSegnoProfile.ID.equals(currentProfile().getId());
+            String id = currentProfile().getId();
+            return org.dc4engine.profile.DalSegnoProfile.ID.equals(id)
+                    || org.dc4engine.profile.DalSegnoInFutureProfile.ID.equals(id);
         } catch (Throwable ignored) {
             return false;
         }
@@ -3086,7 +3092,9 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         return "dc4".equals(id) || "dc4ph".equals(id);
     }
     private boolean supportsVisualEffects(String id) {
-        return isDc4DisplaySettings(id) || org.dc4engine.profile.DalSegnoProfile.ID.equals(id);
+        return isDc4DisplaySettings(id)
+                || org.dc4engine.profile.DalSegnoProfile.ID.equals(id)
+                || org.dc4engine.profile.DalSegnoInFutureProfile.ID.equals(id);
     }
     private void chooseDialogueFontSize(GameLibrary.Entry game) {
         settingsDialog = dialog().setTitle(tr("Dialogue font size (next launch)", "Ukuran font dialog (buka ulang game)", "台詞フォントサイズ（次回起動時）"))
@@ -3215,34 +3223,16 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                 }).setNegativeButton(tr("Cancel", "Batal", "キャンセル"), null).show();
     }
     private void renameGame(GameLibrary.Entry game) {
-        String[] presets = new String[]{
-            "D.C.4 ~Da Capo 4~ Plus Harmony",
-            "D.C.4 ~Da Capo 4~",
-            "D.C. III ~Da Capo III~",
-            "D.C. III R ~Da Capo III R~",
-            "D.C. III P.P. ~Da Capo III Platinum Partner~",
-            "D.C. III With You ~Da Capo III With You~",
-            "D.C. III Dream Days ~Da Capo III Dream Days~",
-            "D.C. II ~Da Capo II~",
-            "D.C. II Spring Celebration ~Da Capo II Spring Celebration~",
-            "D.C. II P.C. ~Da Capo II Plus Communication~",
-            "D.C. II To You ~Da Capo II To You~",
-            "D.C. II Fall in Love ~Da Capo II Fall in Love~",
-            "D.C. II Dearest Marriage ~Da Capo II Dearest Marriage~",
-            "D.C. ~Da Capo~",
-            "D.C.P.C. ~Da Capo Plus Communication~",
-            "D.C. White Season ~Da Capo White Season~",
-            "D.C. Summer Vacation ~Da Capo Summer Vacation~",
-            "D.C.A.S. ~Da Capo After Seasons~",
-            "D.C. Dream X'mas ~Da Capo Dream X'mas~",
-            "D.S. -Dal Segno-",
-            "D.S. i.F. -Dal Segno- in Future",
-            tr("Custom name…", "Nama kustom…", "カスタム名…")
-        };
+        final GameTitle[] allTitles = GameTitle.all();
+        String[] presets = new String[allTitles.length + 1];
+        for (int i = 0; i < allTitles.length; i++) {
+            presets[i] = allTitles[i].localizedTitle(uiLanguage);
+        }
+        presets[allTitles.length] = tr("Custom name…", "Nama kustom…", "カスタム名…");
         settingsDialog = dialog().setTitle(tr("Choose title preset or edit", "Pilih preset judul atau edit", "タイトルを選択または編集"))
                 .setItems(presets, (d, which) -> {
-                    if (which < presets.length - 1) {
-                        game.title = presets[which];
+                    if (which < allTitles.length) {
+                        game.title = allTitles[which].displayName;
                         persistLibrary();
                         if (inLibrary) showLibrary();
                     } else {
@@ -3252,7 +3242,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     }
     private void showCustomRenameDialog(GameLibrary.Entry game) {
         EditText name = ArisaUi.input(this, tr("Game title", "Judul game", "ゲームタイトル"));
-        name.setText(game.title);
+        name.setText(displayTitle(game));
         FrameLayout box = new FrameLayout(this);
         box.setPadding(dp(20), dp(10), dp(20), dp(8));
         box.addView(name, new FrameLayout.LayoutParams(-1, -2));
@@ -3279,7 +3269,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
             }
         } catch (IOException ignored) {}
 
-        String title = (game.title != null && !game.title.isEmpty()) ? game.title : "Game";
+        String title = displayTitle(game);
         String pathStr = game.path == null ? "" : game.path;
 
         if (isImported) {

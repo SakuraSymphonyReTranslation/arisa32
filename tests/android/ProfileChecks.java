@@ -10,6 +10,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Properties;
+import org.dc4engine.profile.DalSegnoInFutureProfile;
 import org.dc4engine.profile.DalSegnoProfile;
 import org.dc4engine.profile.GameProfile;
 import org.dc4engine.profile.GenericCircusProfile;
@@ -512,8 +513,8 @@ public final class ProfileChecks {
         GameLibrary.Entry future = library.find(futureId);
         check(main.profile() == dalSegno && main.language.equals("en"),
                 "old catalogue resolves renamed Dal Segno from files and defaults to English");
-        check(future.profile() == GameProfileRegistry.getProfileById(null) && future.language.equals("jp"),
-                "unrecognized saved ID falls back to detection and keeps DSIF separate");
+        check(future.profile().getId().equals(DalSegnoInFutureProfile.ID) && future.language.equals("jp"),
+                "unrecognized saved ID falls back to detection and keeps DSIF in dedicated profile");
         check(main.gameTitle != null && main.gameTitle.id.equals("dal_segno") &&
                 future.gameTitle != null && future.gameTitle.id.equals("dsif"),
                 "migration identifies both titles even when both have custom labels");
@@ -724,8 +725,9 @@ public final class ProfileChecks {
             Files.write(separate.resolve("ds_1129b_cm.mes"),dsBytes.array());
             File futureData=separate.getParent().toFile();
             check(!ds.matches(futureData,null), "DSIF script marker excludes Dal Segno even with shared header");
-            check(GameProfileRegistry.resolveProfile(futureData,null).getId().equals("circus_generic"), "DSIF stays outside Dal Segno profile");
+            check(GameProfileRegistry.resolveProfile(futureData,null).getId().equals(DalSegnoInFutureProfile.ID), "DSIF resolves to dedicated DSIF profile outside Dal Segno");
             check(GameLibrary.detectTitle(futureData).equals("D.S. i.F. -Dal Segno- in Future"), "renamed DSIF keeps separate title");
+            checkDalSegnoInFutureProfile(root, ds);
             checkCatalogueProfiles(root, renamedData, futureData, ds);
             for (String title:new String[]{"D.S. i.F. -Dal Segno- in Future","Dal Segno In Future","DSIF","D.S.i.F."})
                 check(!ds.matches(dsData.toFile(),title), "explicit DSIF identity cannot select main game: " + title);
@@ -762,7 +764,8 @@ public final class ProfileChecks {
             check(ds.resolveDefaultFont(outerData.toFile()).equals(outerFont.toFile()),
                     "Dal Segno fallback finds native font in the outer game directory");
             check(GameFonts.resolve(ds,fontData,"",fallbackFont.toFile()).equals(fallbackFont.toString()), "missing native font keeps MS Gothic fallback");
-            check(GameProfileRegistry.getAllProfiles().size() == 9, "all nine profiles registered");
+            check(GameProfileRegistry.getAllProfiles().size() == 10, "all ten profiles registered");
+            check(GameProfileRegistry.getAllStandardScanPaths().contains("Gamehub/DSIF/AdvData"), "DSIF scan path");
             check(GameProfileRegistry.getAllStandardScanPaths().contains("DC2PC/AdvData"), "DC2PC scan path");
             check(GameProfileRegistry.getAllStandardScanPaths().contains("Games/DC2DM/AdvData"), "DC2DM scan path");
             check(GameProfileRegistry.getAllStandardScanPaths().contains("Games/DC2TY/AdvData"), "DC2TY scan path");
@@ -772,6 +775,7 @@ public final class ProfileChecks {
             checkDc2FallInLoveProfile(root);
             checkDc2SpringCelebrationProfile(root);
             checkJapaneseTitlesAndExes(root);
+            checkLocalizedUiTitles();
             System.out.println("PASS: " + assertions + " profile checks");
         } finally {
             try (var paths = Files.walk(root)) {
@@ -961,5 +965,92 @@ public final class ProfileChecks {
         check(GameTitle.byId("dc2fl").displayName.equals(
                 GameTitle.legacyDisplayName("D.C.II \uff5e\u30c0\u30fb\u30ab\u30fc\u30ddII\uff5e \u30d5\u30a9\u30fc\u30ea\u30f3\u30e9\u30d6")),
                 "legacyDisplayName resolves Japanese DC2FL");
+    }
+
+    private static void checkLocalizedUiTitles() {
+        GameTitle[] all = GameTitle.all();
+        check(all.length == 21, "GameTitle.all exposes all 21 official titles");
+        for (GameTitle item : all) {
+            check(item.japaneseTitle.equals(GameTitle.localizedDisplayName(item.displayName, item.id, "jp")),
+                    "JP UI localizes " + item.id);
+            check(item.displayName.equals(GameTitle.localizedDisplayName(item.japaneseTitle, item.id, "id")),
+                    "ID UI restores canonical displayName from JP stored title for " + item.id);
+            check(item.displayName.equals(GameTitle.localizedDisplayName(item.displayName, item.id, "en")),
+                    "EN UI keeps displayName for " + item.id);
+        }
+        check("My Custom Mod".equals(GameTitle.localizedDisplayName("My Custom Mod", "dc2fl", "jp")),
+                "Custom user-renamed title stays intact in JP UI");
+        check(GameTitle.byPresetId("ds") == GameTitle.byId("dal_segno"),
+                "byPresetId maps legacy ds preset to dal_segno");
+    }
+
+    private static void checkDalSegnoInFutureProfile(Path root, GameProfile dalSegno) throws Exception {
+        GameProfile dsif = GameProfileRegistry.getProfileById(DalSegnoInFutureProfile.ID);
+        check(dsif instanceof DalSegnoInFutureProfile, "DSIF profile registered by id");
+        check(DalSegnoInFutureProfile.DISPLAY_NAME.equals(dsif.getDisplayName()), "DSIF display name");
+        check("savedata".equals(dsif.getSaveSubdir()), "DSIF save subdir");
+        check("DSIF".equals(dsif.getSaveFilePrefix()), "DSIF save prefix");
+
+        Path dsifMes = Files.createDirectories(root.resolve("arbitrary-dsif/AdvData/MES"));
+        ByteBuffer a1a1 = ByteBuffer.allocate(7).order(ByteOrder.LITTLE_ENDIAN)
+                .putInt(0).putShort((short) 0xA1A1).put((byte) 0);
+        Files.write(dsifMes.resolve("main.mes"), a1a1.array());
+        File dsifData = dsifMes.getParent().toFile();
+
+        check(dsif.matches(dsifData, null), "DSIF matches 0xA1A1 script in renamed folder");
+        check(!dalSegno.matches(dsifData, null), "Dal Segno strictly rejects 0xA1A1 DSIF folder");
+        check(GameProfileRegistry.resolveProfile(dsifData, null).getId().equals(DalSegnoInFutureProfile.ID),
+                "Registry selects dedicated DSIF profile for 0xA1A1 folder");
+        check(GameLibrary.detectTitle(dsifData).equals(DalSegnoInFutureProfile.DISPLAY_NAME),
+                "GameLibrary detects DSIF title for 0xA1A1 folder");
+        check(dsif.resolveDefaultFont(dsifData) == null, "DSIF does not force MangaGamer English font");
+
+        Path dsifSaves = Files.createDirectories(root.resolve("dsif-saves"));
+        Files.write(dsifSaves.resolve("DSIF00.dat"), new byte[]{1});
+        Files.write(dsifSaves.resolve("DSIF01.dat"), new byte[]{1});
+        Files.write(dsifSaves.resolve("DSIF02.dat"), new byte[]{1});
+        Files.write(dsifSaves.resolve("DSIF03.dat"), new byte[]{1});
+        check(dsif.extractSlotNumber("DSIF02.dat") == 0, "DSIF02 is quicksave");
+        check(dsif.extractSlotNumber("DSIF03.dat") == 1, "DSIF03 is slot 1");
+        check(dsif.extractSlotNumber("DSIF99.dat") == 97, "DSIF99 is slot 97");
+        check(dsif.extractSlotNumber("DSIF100.dat") == -1, "DSIF caps at 97 regular slots");
+        check(dsif.resolveQuickSaveFile(dsifSaves.toFile()).getName().equals("DSIF02.dat"), "DSIF quick save path");
+        check(dsif.resolveAutoSaveFile(dsifSaves.toFile()).getName().equals("DSIF01.dat"), "DSIF auto save path");
+        check(dsif.resolveLatestSaveCopy(dsifSaves.toFile()).getName().equals("DSIF00.dat"), "DSIF latest copy path");
+        check(dsif.saveTarget(dsifSaves.toFile(), 0).getName().equals("DSIF03.dat"), "DSIF slot 0 target");
+        check(dsif.isNativeSaveFile("DSIF03.dat") && dsif.isNativeSaveFile("DSIF03.arisa.dat")
+                && dsif.isNativeSaveFile("system-profile.dat"), "DSIF native save files accepted");
+        check(!dsif.isNativeSaveFile("DSAO03.dat"), "DSIF rejects Dal Segno saves");
+
+        Path dsifMovies = Files.createDirectories(dsifData.toPath().resolve("MOVIE"));
+        Path opMovie = dsifMovies.resolve("DSIF_OP.mpg");
+        Files.write(opMovie, new byte[]{0});
+        check(opMovie.toFile().equals(dsif.resolveMovieFile(dsifData, "jp", "MOVIE\\DSIF_OP")),
+                "DSIF resolves opening movie");
+
+        String dsifExe = System.getenv("DSIF_EXE");
+        if (dsifExe != null) {
+            Map<String, String> actual = ScenarioTitles.readExe(new File(dsifExe));
+            check(actual.size() == 103, "all 103 DSIF native scenario titles");
+            check("\u3042\u308c\u304b\u3089\uff11\u5e74".equals(actual.get("fd_cm1221a")),
+                    "real DSIF opening scenario title");
+        }
+
+        // Legacy library entry saved before DSIF profile existed (profile=dc4, titleId=dsif) auto-upgrades to dsif.
+        Path legacyLibDir = Files.createDirectories(root.resolve("dsif-legacy-lib"));
+        String legacyId = "c".repeat(64);
+        Properties legacyProps = new Properties();
+        legacyProps.setProperty("ids", legacyId);
+        legacyProps.setProperty(legacyId + ".path", dsifData.getPath());
+        legacyProps.setProperty(legacyId + ".title", DalSegnoInFutureProfile.DISPLAY_NAME);
+        legacyProps.setProperty(legacyId + ".titleId", DalSegnoInFutureProfile.ID);
+        legacyProps.setProperty(legacyId + ".profile", "dc4");
+        try (java.io.OutputStream out = Files.newOutputStream(legacyLibDir.resolve("library.properties"))) {
+            legacyProps.store(out, "");
+        }
+        GameLibrary migrated = new GameLibrary(legacyLibDir.toFile());
+        GameLibrary.Entry migratedEntry = migrated.find(legacyId);
+        check(migratedEntry != null && DalSegnoInFutureProfile.ID.equals(migratedEntry.profile().getId()),
+                "legacy DSIF entry saved with profile=dc4 auto-upgrades to dsif");
     }
 }
