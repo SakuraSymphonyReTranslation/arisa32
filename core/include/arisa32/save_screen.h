@@ -54,6 +54,7 @@ public:
     bool dc2sc() const { return dc2sc_; }
     bool dc2dm() const { return dc2dm_; }
     bool dalsegno() const { return dalsegno_; }
+    bool dalsegno_if() const { return dalsegno_if_; }
     int slot_count() const { return dalsegno_ ? 97 : kSlotCount; }
     int selected_icon() const { return selected_icon_; }
     bool choosing_icon() const { return choosing_icon_; }
@@ -116,7 +117,7 @@ private:
     SaveMode mode_ = SaveMode::Save;
     int page_ = 0;
     bool loaded_ = false;
-    bool dc2pc_ = false, dc2ty_ = false, dc2fl_ = false, dc2sc_ = false, dc2dm_ = false, dalsegno_ = false, choosing_icon_ = false;
+    bool dc2pc_ = false, dc2ty_ = false, dc2fl_ = false, dc2sc_ = false, dc2dm_ = false, dalsegno_ = false, dalsegno_if_ = false, choosing_icon_ = false;
     int selected_icon_ = -1, pressed_icon_ = -1;
     SaveSlot quick_slot_, latest_slot_, auto_slot_;
     bool latest_ = false, automatic_ = false, quick_ = false;

@@ -499,16 +499,19 @@ bool is_dalsegno_in_future_game(const std::string& data_dir) {
     const auto root = absolute_path(data_dir);
     const auto mes = case_path(root, "MES");
     if (has_modern_mes_version(case_path(mes, "main.mes"), 0xA1, 0xA1)) return true;
-    for (const auto& dir : {root, root.parent_path(), mes}) {
+    const auto has_dsif_file = [](const fs::path& dir, const char* expected_ext) {
         std::error_code ec;
         for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
             const auto name = folded(it->path().filename().u8string());
             if (name.rfind("dsif", 0) != 0 && name.rfind("ds_if", 0) != 0) continue;
             const auto ext = folded(it->path().extension().u8string());
             std::error_code status_error;
-            if ((ext == ".mes" || ext == ".exe") && it->is_regular_file(status_error)) return true;
+            if (ext == expected_ext && it->is_regular_file(status_error)) return true;
         }
-    }
+        return false;
+    };
+    if (has_dsif_file(mes, ".mes") || has_dsif_file(root, ".exe")) return true;
+    if (folded(root.filename().u8string()) == "advdata" && has_dsif_file(root.parent_path(), ".exe")) return true;
     return false;
 }
 

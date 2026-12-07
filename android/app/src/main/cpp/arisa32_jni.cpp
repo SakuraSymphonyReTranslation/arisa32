@@ -321,6 +321,8 @@ std::string jump_to_row(Engine* e, int row_index) {
     if (row.snapshot.empty()) return "This older history row no longer has a rewind snapshot";
     std::string error;
     if (!e->scene->restore_state(row.snapshot, &error)) return "Scene jump failed: " + error;
+    if (dc4::is_dalsegno_if_version(e->scene->save_format_version()))
+        e->scene->start_dalsegno_fade_from_black(24);
     e->menu.restore_scene_progress(*e->scene);
     e->dialogue_index = row.line;
     e->log_rows.resize(size_t(row_index) + 1);
@@ -1318,6 +1320,39 @@ Java_org_dc4engine_Dc4Activity_dc4Init(JNIEnv* env, jobject thiz, jstring data_d
             if (std::filesystem::is_regular_file(path) && !e->scene->load_dalsegno_profile(path,&err)) LOGE("Dal Segno profile: %s",err.c_str());
         }
         e->scene->recover_dalsegno_progress(e->read_lines, e->save_dir);
+        if (dc4::is_dalsegno_if_version(e->scene->save_format_version())) {
+            const auto dsif_confirm_index = [](dc4ui::ConfirmKind kind) -> int {
+                switch (kind) {
+                case dc4ui::ConfirmKind::Quit: return 0;
+                case dc4ui::ConfirmKind::Title: return 3;
+                case dc4ui::ConfirmKind::Load:
+                case dc4ui::ConfirmKind::QuickLoad: return 4;
+                case dc4ui::ConfirmKind::Save:
+                case dc4ui::ConfirmKind::Overwrite:
+                case dc4ui::ConfirmKind::QuickSave: return 5;
+                case dc4ui::ConfirmKind::ResetSettings: return 7;
+                case dc4ui::ConfirmKind::ReplayExit: return 8;
+                default: return -1;
+                }
+            };
+            auto bind_dsif_confirm = [e, dsif_confirm_index](dc4ui::ConfirmDialog& dialog) {
+                dialog.set_preferences(
+                    [e, dsif_confirm_index](dc4ui::ConfirmKind kind) -> int {
+                        const int idx = dsif_confirm_index(kind);
+                        if (idx < 0 || !e->scene) return -1;
+                        return e->scene->variable(93, idx) != 0 ? 1 : 0;
+                    },
+                    [e, dsif_confirm_index](dc4ui::ConfirmKind kind) {
+                        const int idx = dsif_confirm_index(kind);
+                        if (idx < 0 || !e->scene) return;
+                        e->scene->set_variable(93, idx, 1);
+                        if (idx == 5) e->scene->set_variable(93, 16, 1);
+                        save_profile(e);
+                    });
+            };
+            bind_dsif_confirm(e->confirm);
+            bind_dsif_confirm(e->save_screen.confirm_dialog());
+        }
     }
     if (menu_ok) {
         apply_config(e);
@@ -1344,7 +1379,11 @@ Java_org_dc4engine_Dc4Activity_dc4Init(JNIEnv* env, jobject thiz, jstring data_d
         e->menu_open = false;
         e->in_game = true;
         if (opening_script == "main.mes") {
-            if (!dc4::is_dalsegno_version(e->scene->save_format_version())) {
+            if (dc4::is_dalsegno_if_version(e->scene->save_format_version())) {
+                if (e->scene->has_label("anime_set")) {
+                    e->scene->jump_to_label("anime_set");
+                }
+            } else if (!dc4::is_dalsegno_version(e->scene->save_format_version())) {
                 if (e->scene->has_label("start_main")) {
                     e->scene->jump_to_label("start_main");
                 } else if (e->scene->has_label("main")) {
@@ -1615,7 +1654,7 @@ static std::string dispatch_touch_tag(Engine* e, const std::string& tag, bool* r
     if (tag == ":disabled") return {};
     if (is_dalsegno_title_load(e, tag)) return ":dl";
     if (e->scene->handle_dalsegno_action(tag)) {
-        if (e->pressed_action != ":dsreplayno") begin_line(e);
+        if (e->pressed_action != ":dsreplayno" && tag != ":dsconfirmdontask") begin_line(e);
         return {};
     }
     if (tag == ":voice" || tag == ":torisetu" || tag == ":t") {
@@ -2151,6 +2190,7 @@ Java_org_dc4engine_Dc4Activity_dc4LogTouch(JNIEnv* env, jobject, jint action, ji
         e->log_drag_base = e->log_scroll;
         e->log_drag_moved = false;
         e->log_drag_thumb = e->log.thumb_hit(x, y, e->log_scroll, count);
+        if (e->log_drag_thumb) e->log_scroll = e->log.thumb_scroll(y, count);
         return env->NewStringUTF("");
     }
     if (action == 2) {
@@ -2199,9 +2239,16 @@ Java_org_dc4engine_Dc4Activity_dc4LogTouch(JNIEnv* env, jobject, jint action, ji
     const int jump = e->log.jump_hit(x, y, e->log_scroll, count);
     if (jump >= 0) {
         e->log.select_top(e->log_scroll, count);
-        return env->NewStringUTF(request_confirm(e,dc4ui::ConfirmKind::SceneJump,[e,jump]{
-            const auto error=jump_to_row(e,jump);return error.empty()?std::string("jump"):error;
-        }).c_str());
+        const std::string res = request_confirm(e, dc4ui::ConfirmKind::SceneJump, [e, jump] {
+            const auto error = jump_to_row(e, jump);
+            return error.empty() ? std::string("jump") : error;
+        });
+        if (e->confirm.active() && e->log_thumbs && size_t(jump) < e->log_rows.size() &&
+            !e->log_rows[size_t(jump)].thumb.empty()) {
+            e->confirm.set_preview(e->log_rows[size_t(jump)].thumb,
+                                   dc4ui::LogRow::kThumbW, dc4ui::LogRow::kThumbH);
+        }
+        return env->NewStringUTF(res.c_str());
     }
     const int voice = e->log.voice_hit(x, y, e->log_scroll, count);
     if (voice >= 0) {

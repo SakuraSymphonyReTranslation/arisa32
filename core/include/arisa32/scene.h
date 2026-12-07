@@ -228,6 +228,9 @@ struct UiChip {
     int w = 0, h = 0;
     int sheet = 0;
     bool valid = false;
+    int slide_x = 0;
+    double anim_elapsed_ms = 0;
+    double anim_duration_ms = 0;
 };
 
 // One COMU phone-chat timeline entry (MesVM case 171 / text case 109).
@@ -316,8 +319,13 @@ public:
     // Hosts keep updating while a script wait is pending, then advance once
     // script_ready() is true. Input can finish a skippable wait/credit sequence.
     bool waiting_for_time() const {
-        return script_wait_pending_ && (script_wait_ms_ == kDc2dmVoiceWait
-            ? dc2dm_voice_audible() : script_wait_ms_ != 0);
+        if (!script_wait_pending_) return false;
+        if (script_wait_ms_ == kDc2dmVoiceWait) {
+            return dc4::is_dalsegno_version(mes_.version)
+                ? (audio_ && audio_->device_ready() && voice_playing())
+                : dc2dm_voice_audible();
+        }
+        return script_wait_ms_ != 0;
     }
     bool script_ready() const { return !sidebar_visible_ && !reviewing_dialogue() &&
         !dalsegno_confirmation_active() && script_wait_pending_ && !waiting_for_time(); }
@@ -423,6 +431,7 @@ public:
     void update(uint32_t elapsed_ms);
     void finish_animations(bool finish_screen_effect = true);
     bool animating() const;
+    void start_dalsegno_fade_from_black(int frames = 24);
     float camera_scale() const { return camera_scale_; }
     // Native .dat saves for supported games; snapshots for legacy/checkpoints.
     bool save_state(const std::string& path);
@@ -494,6 +503,7 @@ private:
     void blit_chip(const UiChip& ch, int alpha);
     void draw_text_line(const std::string& sjis, int reveal);
     void draw_choices();
+    void draw_dalsegno_choices();
     void load_dc2pc_choices(dc4::MesStream& stream);
     void draw_dc2pc_choices();
     UiButton dc2pc_choice_button(size_t index) const;
@@ -570,7 +580,12 @@ private:
     void start_dalsegno_break();
     void finish_dalsegno_break();
     void draw_dalsegno_break();
+    void start_dalsegno_shake(int mode, int parameter);
+    void start_dalsegno_sprite_reaction(int mode, uint8_t mask);
+    void draw_dalsegno_shake();
     void show_dalsegno_confirmation(int x, int y, int message, const std::string& yes, const std::string& no);
+    void clear_dalsegno_modal();
+    void commit_dalsegno_confirmation_dont_ask();
     void load_dalsegno_catalogue();
     void award_dalsegno_scene(const std::string& script);
     void award_dalsegno_cg(const std::string& name);
@@ -735,6 +750,10 @@ private:
     std::array<std::string, 16> ds_callbacks_;
     std::vector<UiButton> ds_modal_buttons_;
     std::vector<UiChip> ds_modal_chips_;
+    UiButton ds_modal_checkbox_;
+    bool ds_modal_has_checkbox_ = false;
+    bool ds_modal_dont_ask_ = false;
+    int ds_modal_confirm_index_ = -1;
     int ds_focus_ = -1;
     bool ds_quit_requested_ = false;
     bool ds_name_pending_ = false, ds_name_confirming_ = false;
@@ -827,6 +846,15 @@ private:
     int transition_kind_ = 0;
     bool transition_active_ = false;
     bool transition_pending_ = false;
+    bool ds_keep_transition_snap_ = false;
+    bool ds_fade_out_pending_ = false;
+    int ds_fade_out_frames_ = 24;
+    struct DsScreenShake {
+        double elapsed_ms = 0, duration_ms = 0;
+        float amp_x = 0, amp_y = 0;
+        int flash_alpha = 0;
+        bool active() const { return duration_ms > 0 && elapsed_ms < duration_ms; }
+    } ds_shake_;
     double transition_elapsed_ms_ = 0, transition_duration_ms_ = 0;
     struct DsBreakTile {
         int vx = 0, vy = 0, life = 0;

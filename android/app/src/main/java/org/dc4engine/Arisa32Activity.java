@@ -1581,7 +1581,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         int dot = path.lastIndexOf('.');
         String baseWithoutExt = dot > 0 ? path.substring(0, dot) : path;
 
-        for (String ext : new String[]{".png", ".PNG", ".jpg", ".JPG", ".jpeg", ".JPEG"}) {
+        for (String ext : new String[]{".png", ".PNG", ".preview.bmp", ".bmp", ".BMP", ".jpg", ".JPG", ".jpeg", ".JPEG"}) {
             File f1 = new File(path + ext);
             if (f1.isFile() && f1.length() > 0) return f1;
             File f2 = new File(baseWithoutExt + ext);
@@ -2713,6 +2713,8 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         initialized = false; initializationFailed = false;
         autoMode = skipMode = backlogOpen = slotMenuOpen = false;
         surfaceReady = false; inLibrary = true; launchOverlay = null;
+        if (surface != null) { surface.setVisibility(View.GONE); surface = null; }
+        if (gameLayout != null) { gameLayout.removeAllViews(); gameLayout = null; }
         if (show) showLibrary();
     }
     private void showLaunchOverlay(String error) {

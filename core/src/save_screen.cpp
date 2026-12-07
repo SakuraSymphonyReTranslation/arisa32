@@ -163,6 +163,40 @@ void draw_thumbnail(const dc4scene::Image& image, int dx, int dy,
     }
 }
 
+void draw_scaled_thumbnail(const dc4scene::Image& image, int dx, int dy,
+                           int dw, int dh, std::vector<uint8_t>* frame) {
+    if (!valid_image(image) || dw <= 0 || dh <= 0) return;
+    for (int y = 0; y < dh; ++y) {
+        const int py = dy + y;
+        if (py < 0 || py >= kHeight) continue;
+        const int y0 = int(int64_t(y) * image.h / dh);
+        const int y1 = std::max(y0 + 1, int(int64_t(y + 1) * image.h / dh));
+        for (int x = 0; x < dw; ++x) {
+            const int px = dx + x;
+            if (px < 0 || px >= kWidth) continue;
+            const int x0 = int(int64_t(x) * image.w / dw);
+            const int x1 = std::max(x0 + 1, int(int64_t(x + 1) * image.w / dw));
+            uint32_t sum[4] = {};
+            uint32_t count = 0;
+            for (int sy = y0; sy < y1 && sy < image.h; ++sy) {
+                for (int sx = x0; sx < x1 && sx < image.w; ++sx) {
+                    const uint8_t* src = image.rgba.data() + (size_t(sy) * image.w + sx) * 4;
+                    for (int c = 0; c < 4; ++c) sum[c] += src[c];
+                    ++count;
+                }
+            }
+            if (!count) continue;
+            uint8_t avg[4] = {
+                uint8_t((sum[0] + count / 2) / count),
+                uint8_t((sum[1] + count / 2) / count),
+                uint8_t((sum[2] + count / 2) / count),
+                uint8_t((sum[3] + count / 2) / count),
+            };
+            blend(avg, frame->data() + (size_t(py) * kWidth + px) * 4);
+        }
+    }
+}
+
 std::u16string page_label(int page) {
     const std::string text = std::to_string(page + 1);
     return std::u16string(text.begin(), text.end());
@@ -203,6 +237,7 @@ bool SaveScreen::load(const std::string& data_dir, std::string* error) {
     const bool is_ds = dc4::is_dalsegno_game(data_dir);
     const bool is_dsif = dc4::is_dalsegno_in_future_game(data_dir);
     dalsegno_ = is_ds || is_dsif;
+    dalsegno_if_ = is_dsif;
     if (((main.version & 0xFFFF) == 0x9F9A && !is_ds) ||
         ((main.version & 0xFFFF) == 0xA1A1 && !is_dsif)) {
         if (error) *error = "Dal Segno game data could not be verified";
@@ -716,16 +751,23 @@ void SaveScreen::draw_dalsegno(const std::vector<SaveSlot>& slots, int mx, int m
             : index >= 0 && size_t(index) < slots.size() ? &slots[size_t(index)] : nullptr;
         const bool occupied = slot && slot->occupied;
         const bool hover = active(visible_slot_action(visible));
+        const bool has_preview_box = dalsegno_if_ && (!special || visible == 2);
         if (loaded_) blit(chip_, hover ? 532 : 190, special ? 185 + visible * 89 : 452, 340, 89, x, y, frame);
         else {
             fill_rect(x, y, 340, 89, hover ? 0xB600D4 : 0x063EA8, frame);
             const char16_t* labels[] = {u"Latest Save Data", u"Auto Save Data", u"Quick Save Data"};
             draw_text(font, special ? labels[visible] : u"Data", x + 8, y + 4, 320, 16, frame);
+            if (has_preview_box) fill_rect(x + 7, y + 37, 64, 36, 0xFFFFFF, frame);
         }
+        if (has_preview_box && occupied) {
+            draw_scaled_thumbnail(slot->thumbnail, x + 7, y + 37, 64, 36, frame);
+        }
+        const int text_x = has_preview_box ? x + 80 : x + 48;
+        const int text_w = has_preview_box ? 250 : 282;
         draw_text(font, occupied && !slot->timestamp.empty() ? slot->timestamp : u"---- --/-- --:--:--",
-                  x + 48, y + 36, 282, 18, frame, 0xFFFFFF, 0x000000);
+                  text_x, y + 36, text_w, 18, frame, 0xFFFFFF, 0x000000);
         draw_text(font, occupied ? (slot->excerpt.empty() ? dc4::translate_ui(u"Saved data") : slot->excerpt)
-                  : dc4::translate_ui(u"No Data"), x + 48, y + 61, 282, 18, frame, 0xFFFFFF, 0x000000);
+                  : dc4::translate_ui(u"No Data"), text_x, y + 61, text_w, 18, frame, 0xFFFFFF, 0x000000);
     }
     const bool previous = active({SaveActionType::Page, (page_ + 9) % 10});
     const bool next = active({SaveActionType::Page, (page_ + 1) % 10});

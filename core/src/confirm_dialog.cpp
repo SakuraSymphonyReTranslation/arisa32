@@ -103,6 +103,38 @@ void draw_text(const dc4scene::FontRenderer& font, const std::u16string& text,
     blit_subimage(img, 0, 0, tw, th, x - 4, top - 2, frame);
 }
 
+void blit_scaled_rgba(const std::vector<uint8_t>& rgba, int sw, int sh,
+                      int dx, int dy, int dw, int dh, std::vector<uint8_t>* dest) {
+    if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0 || !dest || rgba.size() != size_t(sw) * sh * 4) return;
+    for (int y = 0; y < dh; ++y) {
+        const int dest_y = dy + y;
+        if (dest_y < 0 || dest_y >= kH) continue;
+        const float sy = (y + 0.5f) * float(sh) / float(dh) - 0.5f;
+        const int y0 = std::clamp(int(std::floor(sy)), 0, sh - 1);
+        const int y1 = std::min(y0 + 1, sh - 1);
+        const float wy = std::clamp(sy - y0, 0.0f, 1.0f);
+        for (int x = 0; x < dw; ++x) {
+            const int dest_x = dx + x;
+            if (dest_x < 0 || dest_x >= kW) continue;
+            const float sx = (x + 0.5f) * float(sw) / float(dw) - 0.5f;
+            const int x0 = std::clamp(int(std::floor(sx)), 0, sw - 1);
+            const int x1 = std::min(x0 + 1, sw - 1);
+            const float wx = std::clamp(sx - x0, 0.0f, 1.0f);
+            const uint8_t* p00 = &rgba[(size_t(y0) * sw + x0) * 4];
+            const uint8_t* p10 = &rgba[(size_t(y0) * sw + x1) * 4];
+            const uint8_t* p01 = &rgba[(size_t(y1) * sw + x0) * 4];
+            const uint8_t* p11 = &rgba[(size_t(y1) * sw + x1) * 4];
+            uint8_t* dst = dest->data() + (size_t(dest_y) * kW + dest_x) * 4;
+            for (int c = 0; c < 3; ++c) {
+                const float top = p00[c] + (p10[c] - p00[c]) * wx;
+                const float bot = p01[c] + (p11[c] - p01[c]) * wx;
+                dst[c] = uint8_t(std::clamp(int(std::lround(top + (bot - top) * wy)), 0, 255));
+            }
+            dst[3] = 255;
+        }
+    }
+}
+
 } // namespace
 
 bool ConfirmDialog::load(const std::string& data_dir, std::string* error) {
@@ -111,7 +143,8 @@ bool ConfirmDialog::load(const std::string& data_dir, std::string* error) {
     const std::string dir = data_dir + "/GRP/SYSTEM";
     dc2pc_ = dc4::asset_exists(dir + "/common_load_chip00.crx");
     const bool dc2sc_yn = dc2pc_ && dc4::is_dc2sc_game(data_dir) && dc4::asset_exists(dir + "/yn_chip00.crx");
-    dalsegno_ = dc4::is_dalsegno_game(data_dir) || dc4::is_dalsegno_in_future_game(data_dir);
+    dalsegno_if_ = dc4::is_dalsegno_in_future_game(data_dir);
+    dalsegno_ = dc4::is_dalsegno_game(data_dir) || dalsegno_if_;
     dc4::MesFile main;
     dc2dm_ = main.load_file(data_dir + "/MES/main.mes") &&
         dc4::mes_opcode_profile(main.dialect, main.version).id == dc4::MesProfileId::ClassicDM;
@@ -146,6 +179,7 @@ void ConfirmDialog::set_chip(const dc4scene::Image& chip) {
     dc2pc_=false;
     dc2dm_=false;
     dalsegno_=false;
+    dalsegno_if_=false;
     chip_ = chip;
     loaded_ = chip_.valid() && chip_.w >= kBoxW && chip_.h >= kBoxH;
 }
@@ -161,6 +195,8 @@ void ConfirmDialog::open(const std::u16string& message,
     no_text_ = no_label;
     kind_ = ConfirmKind::Count;
     dont_confirm_ = false;
+    preview_rgba_.clear();
+    preview_w_ = preview_h_ = 0;
     cancel_pointer();
 }
 
@@ -203,8 +239,21 @@ void ConfirmDialog::set_preferences(std::function<int(ConfirmKind)> read,
     skip_preference_ = std::move(skip);
 }
 
+void ConfirmDialog::set_preview(std::vector<uint8_t> rgba, int w, int h) {
+    if (w <= 0 || h <= 0 || rgba.size() != size_t(w) * h * 4) {
+        preview_rgba_.clear();
+        preview_w_ = preview_h_ = 0;
+        return;
+    }
+    preview_rgba_ = std::move(rgba);
+    preview_w_ = w;
+    preview_h_ = h;
+}
+
 void ConfirmDialog::close() {
     active_ = false;
+    preview_rgba_.clear();
+    preview_w_ = preview_h_ = 0;
     cancel_pointer();
 }
 
@@ -229,6 +278,11 @@ bool ConfirmDialog::hit_no(int x, int y) const {
 }
 
 bool ConfirmDialog::hit_checkbox(int x, int y) const {
+    if (dalsegno_if_) {
+        if (kind_ == ConfirmKind::Count) return false;
+        const int top = dalsegno_top();
+        return x >= 290 + 250 && x < 290 + 460 && y >= top + 138 && y < top + 176;
+    }
     if(dc2pc_ || dc2dm_ || dalsegno_)return false;
     const int bx = kBoxX + kChkRelX;
     const int by = kBoxY + kChkRelY;
@@ -273,19 +327,37 @@ void ConfirmDialog::draw(int mouse_x, int mouse_y, bool down,
     if (!active_ || !frame || frame->size() != size_t(kW) * kH * 4) return;
     if(dalsegno_) {
         const int top=dalsegno_top();
-        blit_subimage(chip_,0,0,700,184,290,top,frame);
+        const bool show_chk = dalsegno_if_ && kind_ != ConfirmKind::Count;
+        const int panel_sy = (dalsegno_if_ && !show_chk && chip_.h >= 1119) ? 935 : 0;
+        blit_subimage(chip_,0,panel_sy,700,184,290,top,frame);
         blit_subimage(chip_,700,0,23,35,626,top+100,frame);
         const bool yes=hit_yes(mouse_x,mouse_y),no=hit_no(mouse_x,mouse_y);
         blit_subimage(chip_,yes?240:0,185,119,64,480,top+80,frame);
         blit_subimage(chip_,no?360:120,185,119,64,666,top+80,frame);
+        if (show_chk) {
+            if (hit_checkbox(mouse_x, mouse_y)) blit_subimage(chip_, 756, 0, 25, 25, 290 + 255, top + 144, frame);
+            if (dont_confirm_) blit_subimage(chip_, 724, 0, 27, 28, 290 + 254, top + 141, frame);
+        }
         int sx=-1,sy=0;
         switch(kind_) {
-        case ConfirmKind::Save: case ConfirmKind::Overwrite: case ConfirmKind::QuickSave: sx=388;sy=279;break;
-        case ConfirmKind::Load: case ConfirmKind::QuickLoad: sx=388;sy=309;break;
+        case ConfirmKind::Save: case ConfirmKind::Overwrite: case ConfirmKind::QuickSave:
+            sx=388; sy=dalsegno_if_ ? 309 : 279; break;
+        case ConfirmKind::Load: case ConfirmKind::QuickLoad:
+            sx=388; sy=dalsegno_if_ ? 279 : 309; break;
+        case ConfirmKind::ResetSettings:
+            if (dalsegno_if_ && chip_.h >= 782) { sx=388; sy=752; } break;
         case ConfirmKind::Title: sx=0;sy=339;break;
         case ConfirmKind::Quit: sx=0;sy=249;break;
         case ConfirmKind::ReplayExit: sx=388;sy=249;break;
-        case ConfirmKind::SceneJump: case ConfirmKind::NewGame: case ConfirmKind::SceneReplay: sx=388;sy=339;break;
+        case ConfirmKind::SceneJump:
+            sx = dalsegno_if_ && chip_.h >= 782 ? 0 : 388;
+            sy = dalsegno_if_ && chip_.h >= 782 ? 752 : 339;
+            break;
+        case ConfirmKind::SceneReplay:
+            sx = dalsegno_if_ && chip_.h >= 812 ? 0 : 388;
+            sy = dalsegno_if_ && chip_.h >= 812 ? 782 : 339;
+            break;
+        case ConfirmKind::NewGame: sx=388;sy=339;break;
         default: break;
         }
         if(sx>=0) blit_subimage(chip_,sx,sy,388,30,450,top+20,frame);
@@ -294,6 +366,14 @@ void ConfirmDialog::draw(int mouse_x, int mouse_y, bool down,
             int size=24;
             while(size>12 && font.text_width(prompt,float(size))>570)--size;
             draw_text(font,prompt,640-font.text_width(prompt,float(size))/2,top+20,size,0xFFFFFF,frame,0x000000);
+        }
+        if (dalsegno_if_ && kind_ == ConfirmKind::SceneJump &&
+            !preview_rgba_.empty() && preview_w_ > 0 && preview_h_ > 0) {
+            constexpr int pw = 320, ph = 180;
+            constexpr int px = (kW - pw) / 2;
+            const int py = top + 193;
+            fill_rect(px - 6, py - 6, pw + 12, ph + 12, 0x00C8FF, 255, frame);
+            blit_scaled_rgba(preview_rgba_, preview_w_, preview_h_, px, py, pw, ph, frame);
         }
         return;
     }
@@ -480,6 +560,38 @@ void ConfirmDialog::draw(int mouse_x, int mouse_y, bool down,
         const auto label = language_ == dc4::Language::English ? u"Don't ask again" :
                            language_ == dc4::Language::Indonesian ? u"Jangan tanya lagi" : u"確認をしない";
         draw_text(font, label, chk_x + 34, chk_y + 3, 18, 0xFFFFFF, frame, 0x0088F9);
+    }
+}
+
+void blit_scaled_rgba(const std::vector<uint8_t>& rgba, int sw, int sh,
+                      int dx, int dy, int dw, int dh, std::vector<uint8_t>* dest) {
+    if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0 || !dest || rgba.size() != size_t(sw) * sh * 4) return;
+    for (int y = 0; y < dh; ++y) {
+        const int dest_y = dy + y;
+        if (dest_y < 0 || dest_y >= kH) continue;
+        const float sy = (y + 0.5f) * float(sh) / float(dh) - 0.5f;
+        const int y0 = std::clamp(int(std::floor(sy)), 0, sh - 1);
+        const int y1 = std::min(y0 + 1, sh - 1);
+        const float wy = std::clamp(sy - y0, 0.0f, 1.0f);
+        for (int x = 0; x < dw; ++x) {
+            const int dest_x = dx + x;
+            if (dest_x < 0 || dest_x >= kW) continue;
+            const float sx = (x + 0.5f) * float(sw) / float(dw) - 0.5f;
+            const int x0 = std::clamp(int(std::floor(sx)), 0, sw - 1);
+            const int x1 = std::min(x0 + 1, sw - 1);
+            const float wx = std::clamp(sx - x0, 0.0f, 1.0f);
+            const uint8_t* p00 = &rgba[(size_t(y0) * sw + x0) * 4];
+            const uint8_t* p10 = &rgba[(size_t(y0) * sw + x1) * 4];
+            const uint8_t* p01 = &rgba[(size_t(y1) * sw + x0) * 4];
+            const uint8_t* p11 = &rgba[(size_t(y1) * sw + x1) * 4];
+            uint8_t* dst = dest->data() + (size_t(dest_y) * kW + dest_x) * 4;
+            for (int c = 0; c < 3; ++c) {
+                const float top = p00[c] + (p10[c] - p00[c]) * wx;
+                const float bot = p01[c] + (p11[c] - p01[c]) * wx;
+                dst[c] = uint8_t(std::clamp(int(std::lround(top + (bot - top) * wy)), 0, 255));
+            }
+            dst[3] = 255;
+        }
     }
 }
 

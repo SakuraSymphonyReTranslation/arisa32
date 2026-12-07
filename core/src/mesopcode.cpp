@@ -322,13 +322,14 @@ const auto dalsegno_if = [] {
         {0x7E, Opcode::CHIP_ORIGIN},
         {0x7F, Opcode::SPRITE_TRANSFORM},
         {0x81, Opcode::SPRITE_EFFECT},
+        {0x82, Opcode::SPRITE_EFFECT},
         {0x84, Opcode::SPRITE_SLIDE},
-        {0x93, Opcode::SPRITE_SLIDE},
+        {0x8B, Opcode::PLAY_EFFECT},
+        {0x8F, Opcode::CAMERA_DURATION},
+        {0x93, Opcode::CAMERA},
         {0x95, Opcode::SPRITE_TRANSFORM},
         {0x96, Opcode::SPRITE_TRANSFORM},
         {0x98, Opcode::LENS_PARAMETERS},
-        {0x9A, Opcode::PLAY_EFFECT},
-        {0x9B, Opcode::CAMERA_DURATION},
     };
     for (const auto& alias : aliases)
         p.opcodes[alias.raw].operation = alias.operation;

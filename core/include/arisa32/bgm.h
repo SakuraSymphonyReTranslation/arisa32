@@ -25,8 +25,10 @@ struct BgmLoop {
 
 // The engine's own table, in its original order.
 const BgmLoop* bgm_loop_table(size_t* count);
+const BgmLoop* bgm_loop_table_dsif(size_t* count);
 
 // Looks up a track by file name ("001.pcm", "001.PCM" or "001").
 bool bgm_loop_for(const std::string& name, int* loop_start, int* loop_end);
+bool bgm_loop_for_dsif(const std::string& name, int* loop_start, int* loop_end);
 
 }  // namespace dc4

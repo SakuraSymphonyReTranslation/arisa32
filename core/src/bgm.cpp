@@ -51,26 +51,84 @@ static const BgmLoop kTable[] = {
     {"042.PCM", 717824, 3588096},
 };
 
-const BgmLoop* bgm_loop_table(size_t* count) {
-    if (count) *count = sizeof(kTable) / sizeof(kTable[0]);
-    return kTable;
-}
+// Extracted from DSIF.EXE static table at file offset 0xA5718 (VA 0x004A7118).
+static const BgmLoop kDsifTable[] = {
+    {"001.PCM", 15360, 4150272},
+    {"002.PCM", 41983, 3621268},
+    {"003.PCM", 42677, 3627580},
+    {"004.PCM", 24864, 4218592},
+    {"005.PCM", 664552, 3972044},
+    {"006.PCM", 35800, 3182264},
+    {"007.PCM", 253504, 3631754},
+    {"008.PCM", 433962, 4460356},
+    {"009.PCM", 26624, 4059136},
+    {"010.PCM", 26624, 4589568},
+    {"011.PCM", 841372, 3919871},
+    {"012.PCM", 43008, 3571712},
+    {"013.PCM", 118784, 4118773},
+    {"014.PCM", 180851, 4288076},
+    {"015.PCM", 40959, 4055039},
+    {"016.PCM", 561151, 4481023},
+    {"017.PCM", 74752, 4211200},
+    {"018.PCM", 634432, 3431936},
+    {"019.PCM", 664576, 3869708},
+    {"020.PCM", 55705, 3008083},
+    {"021.PCM", 338208, 2884736},
+    {"022.PCM", 130196, 4398073},
+    {"024.PCM", 35840, 5177344},
+    {"025.PCM", 480256, 3407119},
+    {"027.PCM", 116735, 3114579},
+    {"028.PCM", 1439742, 4085874},
+    {"029.PCM", 30719, 4292607},
+    {"031.PCM", 25600, 3636746},
+    {"032.PCM", 1199520, 5149058},
+    {"033.PCM", 26459, 4471740},
+    {"034.PCM", 139264, 3432448},
+    {"035.PCM", 28671, 4752672},
+    {"036.PCM", 116608, 4276216},
+    {"037.PCM", 671232, 4145664},
+    {"038.PCM", 36863, 4152294},
+    {"039.PCM", 356352, 4495360},
+};
 
-bool bgm_loop_for(const std::string& name, int* loop_start, int* loop_end) {
+namespace {
+
+bool lookup_bgm_loop(const BgmLoop* table, size_t count, const std::string& name,
+                     int* loop_start, int* loop_end) {
     std::string up;
     for (char c : name) up.push_back(char(std::toupper((unsigned char)c)));
     if (up.size() > 4 && up.compare(up.size() - 4, 4, ".PCM") == 0)
         up.resize(up.size() - 4);
     if (up.size() < 3) up = std::string(3 - up.size(), '0') + up;
     up += ".PCM";
-    for (const BgmLoop& e : kTable) {
-        if (std::strcmp(e.name, up.c_str()) == 0) {
-            if (loop_start) *loop_start = e.loop_start;
-            if (loop_end) *loop_end = e.loop_end;
+    for (size_t i = 0; i < count; ++i) {
+        if (std::strcmp(table[i].name, up.c_str()) == 0) {
+            if (loop_start) *loop_start = table[i].loop_start;
+            if (loop_end) *loop_end = table[i].loop_end;
             return true;
         }
     }
     return false;
+}
+
+}  // namespace
+
+const BgmLoop* bgm_loop_table(size_t* count) {
+    if (count) *count = sizeof(kTable) / sizeof(kTable[0]);
+    return kTable;
+}
+
+const BgmLoop* bgm_loop_table_dsif(size_t* count) {
+    if (count) *count = sizeof(kDsifTable) / sizeof(kDsifTable[0]);
+    return kDsifTable;
+}
+
+bool bgm_loop_for(const std::string& name, int* loop_start, int* loop_end) {
+    return lookup_bgm_loop(kTable, sizeof(kTable) / sizeof(kTable[0]), name, loop_start, loop_end);
+}
+
+bool bgm_loop_for_dsif(const std::string& name, int* loop_start, int* loop_end) {
+    return lookup_bgm_loop(kDsifTable, sizeof(kDsifTable) / sizeof(kDsifTable[0]), name, loop_start, loop_end);
 }
 
 }  // namespace dc4

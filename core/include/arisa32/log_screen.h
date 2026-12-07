@@ -80,7 +80,7 @@ public:
                                                 const dc4scene::FontRenderer* font = nullptr);
 
 private:
-    void draw_dalsegno(const std::vector<LogRow>& rows, int scroll,
+    void draw_dalsegno(const std::vector<LogRow>& rows, int scroll, bool thumbnails,
                        int mouse_x, int mouse_y, const dc4scene::FontRenderer& font,
                        std::vector<uint8_t>* frame);
     int dalsegno_row_hit(int x, int y, int scroll, size_t count, bool voice) const;
@@ -91,6 +91,8 @@ private:
               int dx, int dy, std::vector<uint8_t>* frame) const;
     void blit_image(const std::vector<uint8_t>& rgba, int w, int h,
                     int dx, int dy, std::vector<uint8_t>* frame) const;
+    void blit_scaled_image(const std::vector<uint8_t>& rgba, int sw, int sh,
+                           int dx, int dy, int dw, int dh, std::vector<uint8_t>* frame) const;
     void draw_text(const dc4scene::FontRenderer& font, const std::u16string& text,
                    int x, int baseline, std::vector<uint8_t>* frame, int size = 22,
                    const dc4scene::Image* inline_dash = nullptr,
@@ -104,6 +106,7 @@ private:
     bool latin_mode_ = false;
     bool dc2dm_ = false;
     bool dalsegno_ = false;
+    bool dalsegno_if_ = false;
     uint32_t dc2dm_text_rgb_ = 0xC8A0DC;
     uint32_t dc2dm_selected_rgb_ = 0xFFFFFF;
     int dc2dm_selected_reverse_ = 0;

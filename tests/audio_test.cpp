@@ -1,4 +1,5 @@
 #include "arisa32/audio.h"
+#include "arisa32/bgm.h"
 #include "arisa32/scene.h"
 #include "arisa32/scene_audio.h"
 #include "arisa32/log_screen.h"
@@ -454,6 +455,92 @@ static void dalsegno_audio_sentinels() {
           headless.last_error().empty(), "Dal Segno audio sentinels also work without playback assets");
 }
 
+static void dsif_bgm_looping() {
+    using namespace dc4;
+    int start = -1, end = -1;
+    check(bgm_loop_for_dsif("001.PCM", &start, &end) && start == 15360 && end == 4150272,
+          "DSIF loop table matches DSIF.EXE 001.PCM");
+    check(bgm_loop_for_dsif("011.pcm", &start, &end) && start == 841372 && end == 3919871,
+          "DSIF loop table matches DSIF.EXE 011.PCM");
+    check(!bgm_loop_for_dsif("050.PCM", &start, &end),
+          "DSIF tracks without table entry loop full track");
+
+    const auto dir = std::filesystem::temp_directory_path() / "arisa32-dsif-bgm-test";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir / "MES");
+    std::filesystem::create_directories(dir / "GRP");
+    std::filesystem::create_directories(dir / "BGM");
+    {
+        std::ofstream m(dir / "MES/fd_cm1221a.mes", std::ios::binary);
+        const uint8_t hdr[8] = {0, 0, 0, 0, 0xA1, 0xA1, 0, 0};
+        m.write(reinterpret_cast<const char*>(hdr), sizeof(hdr));
+    }
+    auto write_tiny_xpcm = [](const std::filesystem::path& path, int16_t sample) {
+        std::vector<uint8_t> bytes(28 + 32, 0);
+        bytes[0] = 'X'; bytes[1] = 'P'; bytes[2] = 'C'; bytes[3] = 'M';
+        put32(bytes, 4, 32);
+        bytes[12] = 1; bytes[14] = 1;
+        put32(bytes, 16, 44100); put32(bytes, 20, 88200);
+        bytes[24] = 2; bytes[26] = 16;
+        for (size_t i = 0; i < 16; ++i) {
+            bytes[28 + 2 * i] = uint8_t(sample & 0xFF);
+            bytes[28 + 2 * i + 1] = uint8_t((sample >> 8) & 0xFF);
+        }
+        std::ofstream out(path, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
+    };
+    write_tiny_xpcm(dir / "BGM/050.pcm", 1200);
+    write_tiny_xpcm(dir / "BGM/057.pcm", 2400);
+    {
+        // v7 NAMES.DAT: 228-byte header (u32 version=7 + 224 pad), BGM table (stride 48), SE/CG/scenes (0 each).
+        std::vector<uint8_t> names(228, 0);
+        put32(names, 0, 7);
+        auto push32 = [&](uint32_t v) {
+            for (int i = 0; i < 4; ++i) names.push_back(uint8_t(v >> (i * 8)));
+        };
+        push32(2);
+        const char* entries[2] = {"BGM\\050", "BGM\\057"};
+        for (const char* e : entries) {
+            const size_t base = names.size();
+            names.resize(base + 48, 0);
+            std::memcpy(names.data() + base, e, std::strlen(e));
+        }
+        push32(0); push32(0); push32(0);
+        std::ofstream out(dir / "GRP/NAMES.DAT", std::ios::binary);
+        out.write(reinterpret_cast<const char*>(names.data()), std::streamsize(names.size()));
+    }
+
+    AudioEngine audio;
+    SceneAudio scene(dir.string());
+    scene.set_engine(&audio, nullptr);
+    auto dsif_bgm = [](uint16_t id, uint16_t mode) {
+        MesCommand raw;
+        raw.ds = true; raw.dsif = true; raw.kind = CmdKind::Words4; raw.op = 0x67;
+        raw.words[0] = id; raw.words[1] = mode;
+        return mes_engine_command(raw);
+    };
+
+    check(scene.dispatch(dsif_bgm(0, 1)) && audio.channel_playing(0), "DSIF 0x67 mode=1 starts BGM");
+    render(audio, 48);
+    check(audio.channel_playing(0), "DSIF 0x67 mode=1 loops past track end");
+    const double pos_before = audio.channel_position(0);
+    check(scene.dispatch(dsif_bgm(0, 1)) && audio.channel_position(0) == pos_before,
+          "DSIF 0x67 mode=1 keeps playing same BGM without restarting");
+
+    auto snap = scene.capture_snapshot();
+    snap.bgm_mode = 1;
+    snap.bgm_alternate = true;
+    check(scene.restore_snapshot(snap) && audio.channel_playing(0), "restore legacy DSIF BGM snapshot");
+    render(audio, 48);
+    check(audio.channel_playing(0), "restored DSIF BGM snapshot with mode=1 continues looping");
+
+    check(scene.dispatch(dsif_bgm(1, 2)) && audio.channel_playing(0), "DSIF 0x67 mode=2 starts once");
+    render(audio, 48);
+    check(!audio.channel_playing(0), "DSIF 0x67 mode=2 plays once and stops");
+
+    std::filesystem::remove_all(dir);
+}
+
 int main(int argc, char** argv) {
     using namespace dc4;
     dc2dm_voice_prefetch();
@@ -462,6 +549,7 @@ int main(int argc, char** argv) {
     dc2dm_retained_title_bgm();
     dc2ty_character_voice_controls();
     dalsegno_audio_sentinels();
+    dsif_bgm_looping();
     AudioEngine audio;
     check(audio.play_pcm(0, {100, 200, 300, 400, 500}, 44100, 1, {true, 1, 4}), "loop PCM load");
     auto output = render(audio, 8);

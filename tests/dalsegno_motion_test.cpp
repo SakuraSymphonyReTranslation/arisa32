@@ -1,5 +1,6 @@
 #include "arisa32/scene.h"
 #include "arisa32/crx.h"
+#include "arisa32/resource.h"
 
 #include <chrono>
 #include <cmath>
@@ -358,6 +359,334 @@ void real_camera(const fs::path& data, const fs::path& root) {
         if (std::string(label) != "reset") CHECK(scene.advance_to_next_text());
     }
 }
+void dsif_effects_and_motion(const fs::path& root) {
+    image(root / "GRP/BG/room.CRX", 1280, 720, [](int x) { return 40 + (x * 160 / 1279); });
+    image(root / "GRP/BG/cg1.CRX", 1280, 720, [](int x) { return 80 + (x * 120 / 1279); });
+    image(root / "GRP/BG/cg2.CRX", 1280, 720, [](int x) { return 120 + (x * 100 / 1279); });
+    image(root / "GRP/BG/black.CRX", 1280, 720, [](int) { return 0; });
+    image(root / "GRP/BST/heroine.CRX", 32, 32, [](int) { return 210; });
+    image(root / "GRP/BST/CUT001.CRX", 64, 64, [](int) { return 240; });
+
+    std::vector<uint8_t> bytes{0,0,0,0,0xA1,0xA1,0};
+    std::vector<uint32_t> labels;
+    auto words = [&](int op, int a, int b, int c, int d) {
+        bytes.push_back(uint8_t(op));
+        for (int v : {a, b, c, d}) { bytes.push_back(uint8_t(v)); bytes.push_back(uint8_t(v >> 8)); }
+    };
+    auto p2 = [&](int op, int a, int b) { bytes.insert(bytes.end(), {uint8_t(op), uint8_t(a), uint8_t(b)}); };
+    auto pstr = [&](int op, int p1, const std::string& s) {
+        bytes.insert(bytes.end(), {uint8_t(op), uint8_t(p1)});
+        bytes.insert(bytes.end(), s.begin(), s.end()); bytes.push_back(0);
+    };
+    auto str = [&](int op, const std::string& s) {
+        bytes.push_back(uint8_t(op));
+        bytes.insert(bytes.end(), s.begin(), s.end()); bytes.push_back(0);
+    };
+    auto text = [&](const std::string& line) {
+        const auto index = labels.size();
+        bytes.insert(bytes.end(), {3, uint8_t(index), uint8_t(index >> 8)});
+        labels.push_back(uint32_t(bytes.size() - 4));
+        bytes.push_back(0x63);
+        for (unsigned char c : line) bytes.push_back(uint8_t(c - 0x20));
+        bytes.insert(bytes.end(), {0, 6, 0, 0});
+    };
+
+    // 1. Initial room + heroine + Indonesian patch space '"' decode.
+    pstr(0x3B, 1, "BG\\room"); str(0x44, "BG\\room");
+    words(0x81, 200, 100, 0, 0);
+    pstr(0x3B, 3, "BST\\heroine"); pstr(0x3E, 0, ".");
+    text("\x81\x67Halo\"dunia!\x81\x68");
+    // 2. Shock hop (0x0F 52, 1) and sprite horizontal shake (0x0F 51, 1).
+    p2(0x0F, 52, 1); text("HOP");
+    p2(0x0F, 51, 1); text("SHIVER");
+    // 3. Screen shake (0x0F 4, 0) & white flash (0x0F 17, 1).
+    p2(0x0F, 4, 0); text("SHAKE");
+    p2(0x0F, 17, 1); text("FLASH");
+    // 4. Black fade-out (0x0F 2, 0 -> bg\black) + fade-in (0x0F 32 -> cg1 -> 0x0F 1, 0).
+    p2(0x0F, 2, 0); pstr(0x3B, 1, "bg\\black"); str(0x44, "bg\\black");
+    p2(0x0F, 32, 0); pstr(0x3B, 1, "BG\\cg1"); str(0x44, "BG\\cg1"); p2(0x0F, 1, 0);
+    text("CG1");
+    // 5. Fast camera zoom (0x8F 1 + 0x93) preserved across :n CG swap, plus slow zoom (0x8F 100)
+    //    continuing across dialogue advances without snapping or leaving black borders!
+    str(0x44, ":n"); words(0x8F, 1, 0, 0, 0); words(0x93, 1, 140, 200, uint16_t(-50));
+    pstr(0x3B, 1, "BG\\cg2"); str(0x44, "BG\\cg2");
+    text("ZOOMED");
+    words(0x8F, 100, 0, 0, 0); words(0x93, 1, 200, uint16_t(-100), 450);
+    words(0x8F, 100, 0, 0, 0); words(0x93, 1, 200, uint16_t(-100), 450);
+    text("SLOW1"); text("SLOW2");
+    // 6. Cut-in entrance (0x82 w3=64) & fade-out (0x82 w3=128).
+    pstr(0x3B, 20, "BST\\CUT001"); pstr(0x3F, 0, ".");
+    words(0x82, 3, 2, 0, 64); text("CUTIN");
+    words(0x82, 0, 2, 0, 128); text("CUTOUT");
+
+    bytes.push_back(0);
+    std::vector<uint8_t> table;
+    for (auto offset : labels) for (int i = 0; i < 4; ++i) table.push_back(uint8_t(offset >> (i * 8)));
+    for (size_t idx = 0; idx < labels.size(); ++idx) {
+        table.push_back(uint8_t(idx)); table.push_back(uint8_t(idx >> 8));
+    }
+    for (int i = 0; i < 4; ++i) bytes[i] = uint8_t(labels.size() >> (i * 8));
+    bytes.insert(bytes.begin() + 4, table.begin(), table.end());
+    write(root / "MES/main.mes", bytes);
+    write(root / "MES/fd_cm1221a.mes", {0,0,0,0,0xA1,0xA1,0,0});
+
+    dc4scene::SceneRunner scene(root.string());
+    scene.set_animation_enabled(true);
+    scene.set_message_visible(false);
+    CHECK(scene.load_script((root / "MES/main.mes").string()));
+    scene.set_variable(99, 10, 1);
+    CHECK(scene.advance_to_next_text());
+    // Patch space decode: '"' -> ' ', Shift-JIS quotes preserved in JP and tightened to '"' in Latin mode.
+    CHECK(scene.visible_text() == u"\u201cHalo dunia!\u201d");
+    dc4::set_language(dc4::Language::Indonesian);
+    CHECK(scene.visible_text() == u"\"Halo dunia!\"");
+    dc4::set_language(dc4::Language::Japanese);
+
+    // Shock hop moves sprite UP (negative dy) then returns.
+    CHECK(scene.advance_to_next_text());
+    CHECK(scene.sprite(0).moving());
+    scene.update(67);
+    CHECK(scene.sprite(0).position(1) < 100);
+    scene.finish_animations();
+    CHECK(scene.sprite(0).cur_y == 100);
+
+    // Sprite horizontal shake oscillates cur_x then returns.
+    CHECK(scene.advance_to_next_text());
+    CHECK(scene.sprite(0).moving());
+    scene.update(34);
+    CHECK(scene.sprite(0).position(0) != 200);
+    scene.finish_animations();
+    CHECK(scene.sprite(0).cur_x == 200);
+
+    // Screen shake shifts pixels while active and settles.
+    scene.draw(-1);
+    const auto steady = scene.frame();
+    CHECK(scene.advance_to_next_text());
+    CHECK(scene.animating());
+    scene.update(30); scene.draw(-1);
+    CHECK(scene.frame() != steady);
+    scene.update(400); scene.draw(-1);
+    CHECK(!scene.animating() && scene.frame() == steady);
+
+    // White flash brightens frame while active.
+    CHECK(scene.advance_to_next_text());
+    CHECK(scene.animating());
+    scene.update(20); scene.draw(-1);
+    CHECK(scene.frame()[0] > steady[0]);
+    scene.update(300);
+    CHECK(!scene.animating());
+
+    // Fade-out (0x0F 2,0 -> bg\black) waits ~400ms, then fade-in (0x0F 1,0) waits ~500ms.
+    CHECK(!scene.advance_to_next_text() && scene.waiting_for_time());
+    scene.update(200); scene.draw(-1);
+    CHECK(scene.frame()[(360 * 1280 + 640) * 4] > 0);
+    scene.update(250); scene.draw(-1);
+    CHECK(scene.frame()[(360 * 1280 + 640) * 4] == 0);
+    CHECK(!scene.advance_to_next_text() && scene.waiting_for_time());
+    scene.update(250); scene.draw(-1);
+    const uint8_t mid_in = scene.frame()[(360 * 1280 + 640) * 4];
+    CHECK(mid_in > 20 && mid_in < 140);
+    scene.update(300);
+    CHECK(scene.advance_to_next_text() && scene.current_line() == "CG1");
+
+    // Fast camera zoom (0x8F 1 = 200ms) preserved across :n CG swap!
+    scene.draw(-1);
+    const auto unzoomed = scene.frame();
+    CHECK(scene.advance_to_next_text() && scene.current_line() == "ZOOMED");
+    CHECK(scene.animating());
+    scene.update(100); scene.draw(-1);
+    CHECK(scene.animating() && scene.frame() != unzoomed);
+    scene.update(120); scene.draw(-1);
+    CHECK(!scene.animating() && near(scene.camera_scale(), 1.4));
+
+    // Slow camera zoom (0x8F 100 = 20s, duplicate 0x93 ignored) MUST NOT snap on dialogue advance
+    // and MUST never leave black borders at bottom/top/sides when settled!
+    CHECK(scene.advance_to_next_text() && scene.current_line() == "SLOW1");
+    CHECK(scene.animating());
+    scene.update(2000);
+    const float mid_scale = scene.camera_scale();
+    CHECK(mid_scale > 1.41f && mid_scale < 1.95f);
+    CHECK(scene.advance_to_next_text() && scene.current_line() == "SLOW2");
+    CHECK(scene.animating() && near(scene.camera_scale(), mid_scale));
+    scene.finish_animations(true);
+    scene.draw(-1);
+    CHECK(near(scene.camera_scale(), 2.0));
+    // Bottom-center pixel MUST NOT be black (CG covers full 1280x720 viewport).
+    CHECK(scene.frame()[(700 * 1280 + 640) * 4] >= 120);
+
+    // Cut-in 0x82 entrance & fade-out on sprite 12.
+    CHECK(scene.advance_to_next_text() && scene.current_line() == "CUTIN");
+    CHECK(scene.sprite(12).visible && scene.sprite(12).fade.active());
+    scene.finish_animations();
+    CHECK(scene.sprite(12).visible && scene.sprite(12).alpha == 255);
+    CHECK(scene.advance_to_next_text() && scene.current_line() == "CUTOUT");
+    CHECK(scene.sprite(12).fade.active());
+    scene.update(500);
+    CHECK(!scene.sprite(12).visible);
+}
+void dalsegno_and_dsif_choices(const fs::path& root) {
+    auto write_meswin = [&](const fs::path& path) {
+        // 1280x544 24-bit CRX (comp=1 LZSS literal flags): normal (0,468) = RGB(30,90,200), hover (576,468) = RGB(230,90,190).
+        std::vector<uint8_t> out{'C','R','X','G',0,0,0,0, 0,5, 32,2, 1,0,0,0, 0,0,0,0};
+        const int stride = 1280 * 3;
+        size_t emitted = 0;
+        auto push = [&](uint8_t b) {
+            if (emitted % 8 == 0) out.push_back(255);
+            out.push_back(b);
+            ++emitted;
+        };
+        for (int y = 0; y < 544; ++y) {
+            for (int x = 0; x < 1280; ++x) {
+                uint8_t r = 0, g = 0, b = 0;
+                if (y >= 468 && x < 576) { r = 30; g = 90; b = 200; }
+                else if (y >= 468 && x < 1152) { r = 230; g = 90; b = 190; }
+                push(b); push(g); push(r);
+            }
+            for (int pad = stride; pad < ((stride + 3) & ~3); ++pad) push(0);
+        }
+        write(path, out);
+    };
+
+    auto run_choice_case = [&](const fs::path& dir, bool dsif, int choice_count) {
+        write_meswin(dir / "GRP/SYSTEM/MESWIN.CRX");
+        image(dir / "GRP/BG/bg0.CRX", 1280, 720, [](int) { return 20; });
+        std::vector<uint8_t> bytes{0,0,0,0, uint8_t(dsif ? 0xA1 : 0x9A), uint8_t(dsif ? 0xA1 : 0x9F), 0};
+        std::vector<uint32_t> labels;
+        auto add_str = [&](int op, const std::string& s) {
+            bytes.push_back(uint8_t(op));
+            bytes.insert(bytes.end(), s.begin(), s.end()); bytes.push_back(0);
+        };
+        auto add_pstr = [&](int op, int p1, const std::string& s) {
+            bytes.insert(bytes.end(), {uint8_t(op), uint8_t(p1)});
+            bytes.insert(bytes.end(), s.begin(), s.end()); bytes.push_back(0);
+        };
+        auto add_text = [&](const std::string& line) {
+            const auto index = labels.size();
+            bytes.insert(bytes.end(), {3, uint8_t(index), uint8_t(index >> 8)});
+            labels.push_back(uint32_t(bytes.size() - 4));
+            bytes.push_back(uint8_t(dsif ? 0x63 : 0x61));
+            for (unsigned char c : line) bytes.push_back(uint8_t(c - 0x20));
+            bytes.insert(bytes.end(), {0, 6, 0, 0});
+        };
+        // Load MESWIN into native sheet (29 for DSIF, 26 for DS) via LOAD_SHEET (0x3C/0x3B).
+        const int slot_op = dsif ? 0x3B : 0x3A;
+        const int sheet_op = dsif ? 0x3C : 0x3B;
+        const int bg_op = dsif ? 0x44 : 0x42;
+        const int clear_op = dsif ? 0x09 : 0x08;
+        const int choice_op = dsif ? 0x55 : 0x53;
+        const int text_op = dsif ? 0x63 : 0x61;
+        const int deflabel_op = dsif ? 0x45 : 0x43;
+        const int show_op = dsif ? 0x0A : 0x09;
+        add_pstr(sheet_op, dsif ? 29 : 26, "SYSTEM\\MESWIN");
+        add_pstr(slot_op, 1, "BG\\bg0");
+        add_str(bg_op, "BG\\bg0");
+        bytes.insert(bytes.end(), {uint8_t(clear_op), 1, 0});
+        for (int i = 0; i < choice_count; ++i) {
+            add_str(choice_op, "lbl" + std::to_string(i));
+            bytes.push_back(uint8_t(text_op));
+            for (unsigned char c : ("Choice" + std::to_string(i))) bytes.push_back(uint8_t(c - 0x20));
+            bytes.push_back(0);
+        }
+        bytes.insert(bytes.end(), {uint8_t(show_op), 0, 0});
+        for (int i = 0; i < choice_count; ++i) {
+            add_str(deflabel_op, "lbl" + std::to_string(i));
+            add_text("BRANCH_" + std::to_string(i));
+            bytes.push_back(0);
+        }
+        std::vector<uint8_t> table;
+        for (auto offset : labels) for (int i = 0; i < 4; ++i) table.push_back(uint8_t(offset >> (i * 8)));
+        for (size_t idx = 0; idx < labels.size(); ++idx) {
+            table.push_back(uint8_t(idx)); table.push_back(uint8_t(idx >> 8));
+        }
+        for (int i = 0; i < 4; ++i) bytes[i] = uint8_t(labels.size() >> (i * 8));
+        bytes.insert(bytes.begin() + 4, table.begin(), table.end());
+        write(dir / "MES/main.mes", bytes);
+        write(dir / (dsif ? "MES/fd_cm1221a.mes" : "MES/DS_1129B_CM.mes"),
+              {0,0,0,0, uint8_t(dsif ? 0xA1 : 0x9A), uint8_t(dsif ? 0xA1 : 0x9F), 0, 0});
+
+        const int expected_top = choice_count >= 5 ? 64 : 108;
+        for (int target = 0; target < choice_count; ++target) {
+            dc4scene::SceneRunner scene(dir.string());
+            CHECK(scene.load_script((dir / "MES/main.mes").string()));
+            CHECK(!scene.advance_to_next_text() && scene.waiting_for_choice());
+            CHECK(int(scene.choices().size()) == choice_count);
+            CHECK(scene.choice_at(351, expected_top + 10) == -1);
+            CHECK(scene.choice_at(928, expected_top + 10) == -1);
+            CHECK(scene.choice_at(500, expected_top + 76) == -1);
+            CHECK(scene.choice_at(500, expected_top + target * 90 + 30) == target);
+
+            // Verify normal vs hovered chip pixels come from MESWIN (0,468) and (576,468).
+            scene.set_pointer(0, 0, false);
+            scene.draw(-1);
+            const size_t px = (size_t(expected_top + target * 90 + 30) * 1280 + 400) * 4;
+            CHECK(scene.frame()[px] == 30 && scene.frame()[px + 1] == 90 && scene.frame()[px + 2] == 200);
+            scene.set_pointer(500, expected_top + target * 90 + 30, false);
+            scene.draw(-1);
+            CHECK(scene.frame()[px] == 230 && scene.frame()[px + 1] == 90 && scene.frame()[px + 2] == 190);
+
+            CHECK(scene.choose(size_t(target)));
+            CHECK(scene.advance_to_next_text());
+            CHECK(scene.current_line() == "BRANCH_" + std::to_string(target));
+        }
+    };
+
+    run_choice_case(root / "dsif_choices", true, 5);
+    run_choice_case(root / "ds_choices", false, 4);
+
+    // DSIF Scenario Replay exit loads sce_end.mes (which has NO 'menu' label and transfers to SCE_HM:menu).
+    const auto rdir = root / "dsif_replay_end";
+    auto build_dsif_mes = [](const std::vector<uint8_t>& body) {
+        std::vector<uint8_t> b{0,0,0,0, 0xA1,0xA1,0};
+        b.insert(b.end(), body.begin(), body.end());
+        b.push_back(0);
+        return b;
+    };
+    auto str_cmd = [](std::vector<uint8_t>& out, uint8_t op, const std::string& s) {
+        out.push_back(op); out.insert(out.end(), s.begin(), s.end()); out.push_back(0);
+    };
+    auto pstr_cmd = [](std::vector<uint8_t>& out, uint8_t op, uint8_t p1, const std::string& s) {
+        out.push_back(op); out.push_back(p1); out.insert(out.end(), s.begin(), s.end()); out.push_back(0);
+    };
+    // sce_end.mes: has NO 'menu' label, jumps straight to SCE_HM:menu.
+    std::vector<uint8_t> end_body;
+    str_cmd(end_body, 0x4B, "menu");
+    pstr_cmd(end_body, 0x3B, 0, "SCE_HM");
+    str_cmd(end_body, 0x49, "SCE_HM");
+    write(rdir / "MES/sce_end.mes", build_dsif_mes(end_body));
+    // SCE_HM.mes: defines label 'menu' and prints text.
+    std::vector<uint8_t> hm_body;
+    str_cmd(hm_body, 0x45, "menu");
+    hm_body.push_back(0x63);
+    for (unsigned char c : std::string("REPLAY_MENU")) hm_body.push_back(uint8_t(c - 0x20));
+    hm_body.insert(hm_body.end(), {0, 6, 0, 0});
+    write(rdir / "MES/SCE_HM.mes", build_dsif_mes(hm_body));
+    // Replay scene script that ends naturally after one line.
+    std::vector<uint8_t> replay_body;
+    replay_body.push_back(0x63);
+    for (unsigned char c : std::string("IN_REPLAY")) replay_body.push_back(uint8_t(c - 0x20));
+    replay_body.insert(replay_body.end(), {0, 6, 0, 0});
+    write(rdir / "MES/fd_cm1221a.mes", build_dsif_mes(replay_body));
+    // Trigger ds_replay_active_ via native 0x42(0, "sce_set") callback + jump_to_label("sce_set").
+    std::vector<uint8_t> entry_body;
+    pstr_cmd(entry_body, 0x42, 0, "sce_set");
+    entry_body.push_back(0x63);
+    for (unsigned char c : std::string("MENU")) entry_body.push_back(uint8_t(c - 0x20));
+    entry_body.insert(entry_body.end(), {0, 6, 0, 0});
+    str_cmd(entry_body, 0x45, "sce_set");
+    pstr_cmd(entry_body, 0x3B, 0, "fd_cm1221a");
+    str_cmd(entry_body, 0x49, "fd_cm1221a");
+    write(rdir / "MES/main.mes", {0,0,0,0, 0xA1,0xA1,0,0});
+    write(rdir / "MES/sce_entry.mes", build_dsif_mes(entry_body));
+    dc4scene::SceneRunner replay_scene(rdir.string());
+    replay_scene.set_use_system_menu(false);
+    CHECK(replay_scene.load_script((rdir / "MES/sce_entry.mes").string()));
+    replay_scene.advance_to_next_text();
+    CHECK(replay_scene.jump_to_label("sce_set"));
+    CHECK(replay_scene.advance_to_next_text() && replay_scene.current_line() == "IN_REPLAY");
+    // Natural end of DSIF replay loads sce_end.mes (NOT sc_end.mes) and lands cleanly on SCE_HM:menu!
+    CHECK(replay_scene.advance_to_next_text());
+    CHECK(replay_scene.last_error().empty() && replay_scene.current_line() == "REPLAY_MENU");
+}
 }
 int main(int argc, char** argv) {
     const auto root = fs::temp_directory_path() / ("dalsegno-motion-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -366,7 +695,7 @@ int main(int argc, char** argv) {
     } else if (argc > 1) {
         const auto captures = argc > 2 ? fs::path(argv[2]) : root / "real";
         real_camera(argv[1], captures);
-    } else { sprites(root / "sprites"); camera(root / "camera"); lens(root / "lens"); masked_transitions(root / "wipes"); screen_petals(root / "petals"); }
+    } else { sprites(root / "sprites"); camera(root / "camera"); lens(root / "lens"); masked_transitions(root / "wipes"); screen_petals(root / "petals"); dsif_effects_and_motion(root / "dsif"); dalsegno_and_dsif_choices(root / "choices"); }
     fs::remove_all(root);
     return failures ? 1 : 0;
 }

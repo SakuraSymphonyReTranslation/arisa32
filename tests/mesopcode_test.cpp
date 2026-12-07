@@ -399,14 +399,20 @@ void dal_segno_in_future_profile() {
     raw.op = 0x81;
     CHECK(dc4::mes_engine_command(raw).opcode() == dc4::Opcode::SPRITE_EFFECT);
     CHECK(dc4::mes_engine_command(raw).raw_op == 0x7E);
+    raw.op = 0x82;
+    CHECK(dc4::mes_engine_command(raw).opcode() == dc4::Opcode::SPRITE_EFFECT);
+    CHECK(dc4::mes_engine_command(raw).raw_op == 0x82);
     raw.op = 0x83;
     CHECK(dc4::mes_engine_command(raw).raw_op == 0x7F);
     raw.op = 0x84;
     CHECK(dc4::mes_engine_command(raw).opcode() == dc4::Opcode::SPRITE_SLIDE);
     CHECK(dc4::mes_engine_command(raw).raw_op == 0x80);
+    raw.op = 0x8B;
+    CHECK(dc4::mes_engine_command(raw).opcode() == dc4::Opcode::PLAY_EFFECT);
+    raw.op = 0x8F;
+    CHECK(dc4::mes_engine_command(raw).opcode() == dc4::Opcode::CAMERA_DURATION);
     raw.op = 0x93;
-    CHECK(dc4::mes_engine_command(raw).opcode() == dc4::Opcode::SPRITE_SLIDE);
-    CHECK(dc4::mes_engine_command(raw).raw_op == 0x8E);
+    CHECK(dc4::mes_engine_command(raw).opcode() == dc4::Opcode::CAMERA);
     raw.op = 0x98;
     CHECK(dc4::mes_engine_command(raw).opcode() == dc4::Opcode::LENS_PARAMETERS);
 }

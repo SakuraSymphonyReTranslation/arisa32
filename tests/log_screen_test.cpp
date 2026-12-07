@@ -592,6 +592,78 @@ void dc2dm_pretendard(const fs::path& root, const char* gothic_path, const char*
     CHECK(empty[0]>=453 && empty[2]>600 && empty[2]<1094 && empty[1]>=50 && empty[3]<82);
     font_capture("dc2dm-pretendard-empty",frame);
 }
+void dsif_backlog(const fs::path& parent) {
+    const auto root = parent / "dsif-log";
+    fs::create_directories(root / "MES");
+    write(root / "MES/main.mes", {0,0,0,0,0xA1,0xA1,0,0});
+    write(root / "MES/fd_cm1221a.mes", {0,0,0,0,0xA1,0xA1,0,0});
+    crx(root / "GRP/SYSTEM/LOGBACK.CRX", 1280, 720, false);
+    crx(root / "GRP/SYSTEM/LOGCHIP.CRX", 589, 248, true);
+
+    dc4ui::LogScreen log;
+    CHECK(log.load(root.string()));
+    CHECK(log.checkbox_hit(30, 80));
+    CHECK(!log.checkbox_hit(400, 80));
+
+    dc4ui::LogRow row;
+    row.name = u"Noeri";
+    row.text = u"Halo dunia!";
+    row.thumb.assign(dc4ui::LogRow::kThumbW * dc4ui::LogRow::kThumbH * 4, 255);
+    for (size_t i = 0; i < row.thumb.size(); i += 4) {
+        row.thumb[i] = 230; row.thumb[i + 1] = 20; row.thumb[i + 2] = 60;
+    }
+    const dc4scene::FontRenderer no_font;
+    std::vector<uint8_t> enabled(1280 * 720 * 4, 0), disabled = enabled;
+    // Hovering row 0's jump button (x=40, y=120) renders the hover scene preview when thumbnails=true.
+    log.draw({row}, 0, true, 40, 120, no_font, &enabled);
+    log.draw({row}, 0, false, 40, 120, no_font, &disabled);
+    // Checkmark sprite (148,50) drawn at (15,63) only when thumbnails=true.
+    CHECK(pixel(enabled, 15, 63) == atlas(148, 50));
+    CHECK(pixel(disabled, 15, 63) != atlas(148, 50));
+    // Hover thumbnail image (160x90) is drawn on top of the frame interior (fx+18, fy+6), not covered by it.
+    CHECK(pixel(enabled, 148 + 18 + 80, 63 + 6 + 45) == (Color{230, 20, 60}));
+    CHECK(pixel(disabled, 148 + 18 + 80, 63 + 6 + 45) != (Color{230, 20, 60}));
+
+    // Even with <= 5 rows, DSIF renders the 4 scroll arrows + gear thumb at (1114, 84).
+    CHECK(pixel(enabled, 1114, 84) == atlas(216, 0));
+    CHECK(pixel(enabled, 1117, 48) == atlas(153, 96));
+    CHECK(pixel(enabled, 1117, 73) == atlas(97, 97));
+    CHECK(pixel(enabled, 1117, 649) == atlas(97, 116));
+    CHECK(pixel(enabled, 1117, 673) == atlas(153, 122));
+    CHECK(log.scroll_button(1130, 55, 0, 10) == -5);
+    CHECK(log.scroll_button(1130, 80, 0, 10) == -1);
+    CHECK(log.scroll_button(1130, 655, 0, 10) == 1);
+    CHECK(log.scroll_button(1130, 680, 0, 10) == 5);
+
+    // DSIF scrollbar thumb sits inside the shorter y=[95..640] track: top y=88, bottom y=614 (x=1114).
+    const std::vector<dc4ui::LogRow> many(10, row);
+    std::vector<uint8_t> top_frame(1280 * 720 * 4, 0), bot_frame = top_frame;
+    log.draw(many, 0, false, -1, -1, no_font, &top_frame);
+    log.draw(many, 5, false, -1, -1, no_font, &bot_frame);
+    CHECK(pixel(top_frame, 1114, 88) == atlas(216, 0));
+    CHECK(pixel(bot_frame, 1114, 614) == atlas(216, 0));
+    CHECK(pixel(bot_frame, 1114, 670) != atlas(216, 0));
+    CHECK(log.thumb_hit(1130, 100, 0, many.size()));
+    CHECK(!log.thumb_hit(1130, 670, 5, many.size()));
+    CHECK(log.thumb_scroll(103, many.size()) == 0);
+    CHECK(log.thumb_scroll(629, many.size()) == 5);
+
+    // Dal Segno (0x9F9A) also always renders the gear ball even with <= 5 rows, without arrows.
+    const auto ds_root = parent / "ds-log";
+    fs::create_directories(ds_root / "MES");
+    write(ds_root / "MES/main.mes", {0,0,0,0,0x9A,0x9F,0,0});
+    write(ds_root / "MES/DS_1129B_CM.mes", {0,0,0,0,0x9A,0x9F,0,0});
+    crx(ds_root / "GRP/SYSTEM/LOGBACK.CRX", 1280, 720, false);
+    crx(ds_root / "GRP/SYSTEM/LOGCHIP.CRX", 248, 140, true);
+    dc4ui::LogScreen ds_log;
+    CHECK(ds_log.load(ds_root.string()));
+    std::vector<uint8_t> ds_frame(1280 * 720 * 4, 0);
+    ds_log.draw({row}, 0, false, -1, -1, no_font, &ds_frame);
+    CHECK(pixel(ds_frame, 1115, 78) == atlas(216, 0));
+    CHECK(ds_log.scroll_button(1130, 55, 0, 10) == 0);
+    fs::remove_all(ds_root);
+    fs::remove_all(root);
+}
 }
 int main(int argc, char** argv) {
     if (argc<3) { std::cerr<<"Pass MSGOTHIC.TTC and PretendardJP-Bold.ttf for backlog text checks.\n"; return 1; }
@@ -605,6 +677,7 @@ int main(int argc, char** argv) {
         modern_selection_unchanged(root,argv[1]); dc2dm(root,argv[1]);
         dc2dm_selection(root,argv[1]);
         dc2dm_pretendard(root,argv[1],argv[2]);
+        dsif_backlog(root);
     } catch(const std::exception& e) { std::cerr<<e.what()<<'\n'; ++failures; }
     std::error_code ec;
     if (fs::weakly_canonical(root,ec)==root && !ec && root.parent_path()==parent)

@@ -491,6 +491,49 @@ void dalsegno_artwork_and_actions(const fs::path& root) {
     CHECK(is_action(click(screen,1250,620),SaveActionType::Back));
 }
 
+void dsif_slot_preview_and_layout(const fs::path& root) {
+    const auto system = root / "GRP/SYSTEM";
+    write_bytes(root / "MES/main.mes", {0,0,0,0,0xA1,0xA1,0,0});
+    write_bytes(root / "MES/fd_cm1221a.mes", {0,0,0,0,0xA1,0xA1,0,0});
+    write_crx(system / "saveback.crx", 1280, 720, {10,20,30});
+    write_crx(system / "loadback.crx", 1280, 720, {40,50,60});
+    write_crx(system / "saveloadchip.crx", 940, 891, {}, true);
+    write_crx(system / "systemgoto.crx", 472, 230, {}, true);
+    SaveScreen screen;
+    std::string error;
+    CHECK(screen.load(root.string(), &error));
+    CHECK(screen.dalsegno() && screen.dalsegno_if());
+
+    dc4scene::Image thumb;
+    thumb.w = 128; thumb.h = 72;
+    thumb.rgba.resize(size_t(thumb.w) * thumb.h * 4);
+    for (size_t i = 0; i < thumb.rgba.size(); i += 4) {
+        thumb.rgba[i] = 20; thumb.rgba[i + 1] = 200; thumb.rgba[i + 2] = 60; thumb.rgba[i + 3] = 255;
+    }
+    std::vector<dc4ui::SaveSlot> slots(97);
+    slots[0].occupied = true;
+    slots[0].timestamp = u"2026 12/07 16:00:00";
+    slots[0].excerpt = u"Preview test";
+    slots[0].thumbnail = thumb;
+    dc4ui::SaveSlot quick = slots[0], latest = slots[0], auto_slot = slots[0];
+    screen.set_slot_occupied(0, true);
+    screen.set_special_slots(quick, latest, auto_slot);
+    screen.set_shortcuts(true, true, true);
+
+    const dc4scene::FontRenderer no_font;
+    std::vector<uint8_t> frame;
+    screen.draw(slots, -1, -1, false, no_font, &frame);
+    // Data slot 0 (visible 3, card at 422,386) and Quick Save (visible 2, card at 422,284) render 64x36 preview at (+7,+37).
+    CHECK(pixel_is(frame, 422 + 7, 386 + 37, {20, 200, 60}));
+    CHECK(pixel_is(frame, 422 + 70, 386 + 72, {20, 200, 60}));
+    CHECK(pixel_is(frame, 422 + 7, 284 + 37, {20, 200, 60}));
+    // Empty Data slot 1 (visible 4, card at 422,488) keeps card atlas pixel (no preview drawn).
+    CHECK(pixel_is(frame, 422 + 7, 488 + 37, atlas_color(190 + 7, 452 + 37)));
+    // Latest (visible 0) and Auto (visible 1) have document icons, not preview boxes.
+    CHECK(pixel_is(frame, 422 + 7, 80 + 37, atlas_color(190 + 7, 185 + 37)));
+    CHECK(pixel_is(frame, 422 + 7, 182 + 37, atlas_color(190 + 7, 274 + 37)));
+}
+
 void installed_assets(const fs::path& data) {
     SaveScreen screen;
     std::string error;
@@ -550,6 +593,7 @@ int main(int argc, char** argv) {
         geometry_and_navigation(); input_lifecycle(); rendering_and_failure(root);
         dc2dm_artwork_and_actions(root / "dc2dm");
         dalsegno_artwork_and_actions(root / "dalsegno");
+        dsif_slot_preview_and_layout(root / "dsif");
         if (argc > 1) installed_assets(argv[1]);
         fs::remove_all(root);
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; ++failures; }

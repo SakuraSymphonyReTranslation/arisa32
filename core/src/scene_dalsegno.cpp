@@ -45,6 +45,91 @@ void SceneRunner::finish_dalsegno_break() {
     scene_dirty_ = true;
 }
 
+void SceneRunner::start_dalsegno_fade_from_black(int frames) {
+    if (!animation_enabled_ || !effects_enabled_ || !visual_effects_enabled_ || frames <= 0) return;
+    transition_snap_.assign(size_t(kScreenW) * kScreenH * 4, 0);
+    for (size_t pixel = 3; pixel < transition_snap_.size(); pixel += 4) transition_snap_[pixel] = 255;
+    transition_pending_ = true;
+    transition_type_ = 0;
+    start_transition(frames, false);
+}
+
+void SceneRunner::start_dalsegno_shake(int mode, int parameter) {
+    (void)parameter;
+    if (!animation_enabled_ || !effects_enabled_ || !visual_effects_enabled_ || variable(99, 10) == 0) return;
+    ds_shake_ = {};
+    switch (mode) {
+    case 3:
+        ds_shake_ = {0, 200, 10.f, 8.f, 150};
+        break;
+    case 4:
+        ds_shake_ = {0, 340, 14.f, 10.f, 0};
+        break;
+    case 6:
+        ds_shake_ = {0, 460, 18.f, 22.f, 0};
+        break;
+    case 17:
+        ds_shake_ = {0, 260, 0.f, 0.f, 200};
+        break;
+    default:
+        return;
+    }
+    scene_dirty_ = true;
+}
+
+void SceneRunner::start_dalsegno_sprite_reaction(int mode, uint8_t mask) {
+    if (!animation_enabled_ || !effects_enabled_) return;
+    for (size_t slot = 0; slot < 4; ++slot) {
+        if (!(mask & (1u << slot))) continue;
+        auto& s = sprites_[slot];
+        if (!s.img.valid()) continue;
+        s.finish_motion();
+        const int x = s.cur_x, y = s.cur_y;
+        if (mode == 52) {
+            queue_sprite_move(slot, x, y - 22, 4);
+            queue_sprite_move(slot, x, y, 4);
+            queue_sprite_move(slot, x, y - 10, 3);
+            queue_sprite_move(slot, x, y, 3);
+        } else if (mode == 51) {
+            queue_sprite_move(slot, x + 12, y, 2);
+            queue_sprite_move(slot, x - 12, y, 3);
+            queue_sprite_move(slot, x + 8, y, 3);
+            queue_sprite_move(slot, x - 8, y, 3);
+            queue_sprite_move(slot, x + 4, y, 2);
+            queue_sprite_move(slot, x, y, 2);
+        }
+    }
+    scene_dirty_ = true;
+}
+
+void SceneRunner::draw_dalsegno_shake() {
+    if (!ds_shake_.active() || frame_.size() != size_t(kScreenW) * kScreenH * 4) return;
+    const double t = std::clamp(ds_shake_.elapsed_ms / ds_shake_.duration_ms, 0.0, 1.0);
+    const double decay = 1.0 - t;
+    const int ox = ds_shake_.amp_x > 0 ? int(std::lround(std::sin(t * 24.0) * ds_shake_.amp_x * decay)) : 0;
+    const int oy = ds_shake_.amp_y > 0 ? int(std::lround(std::cos(t * 30.0) * ds_shake_.amp_y * decay)) : 0;
+    if (ox != 0 || oy != 0) {
+        const std::vector<uint8_t> src = frame_;
+        for (int y = 0; y < kScreenH; ++y) {
+            const int sy = std::clamp(y - oy, 0, kScreenH - 1);
+            const uint8_t* src_row = src.data() + size_t(sy) * kScreenW * 4;
+            uint8_t* dst_row = frame_.data() + size_t(y) * kScreenW * 4;
+            for (int x = 0; x < kScreenW; ++x) {
+                const int sx = std::clamp(x - ox, 0, kScreenW - 1);
+                std::copy_n(src_row + size_t(sx) * 4, 4, dst_row + size_t(x) * 4);
+            }
+        }
+    }
+    const int flash = int(std::lround(ds_shake_.flash_alpha * decay));
+    if (flash > 0) {
+        for (size_t i = 0; i < frame_.size(); i += 4) {
+            frame_[i] = uint8_t(frame_[i] + ((255 - frame_[i]) * flash) / 255);
+            frame_[i + 1] = uint8_t(frame_[i + 1] + ((255 - frame_[i + 1]) * flash) / 255);
+            frame_[i + 2] = uint8_t(frame_[i + 2] + ((255 - frame_[i + 2]) * flash) / 255);
+        }
+    }
+}
+
 void SceneRunner::draw_dalsegno_break() {
     constexpr int tile_size = DsBreakTransition::tile_size;
     constexpr int columns = kScreenW / tile_size;
@@ -356,6 +441,8 @@ bool SceneRunner::dispatch_dalsegno_music(const dc4::MesCommand& c) {
 bool SceneRunner::play_dalsegno_music() {
     dc4::MesCommand music;
     music.op = dc4::opcode_byte(dc4::Opcode::PLAY_BGM);
+    music.ds = true;
+    music.dsif = is_dalsegno_if_profile_;
     music.kind = dc4::CmdKind::Words4;
     music.words[0] = uint16_t(ds_music_bgm_id(is_dalsegno_if_profile_, ds_music_track_));
     music.words[1] = variable(9,30) == 0 ? 0 : 2;
@@ -364,6 +451,7 @@ bool SceneRunner::play_dalsegno_music() {
     }
     ds_music_has_title_ = true;
     vm_.write_variable(3,11,0);
+    vm_.write_variable(99,189,0);
     vm_.write_variable(99,253,ds_music_track_);
     vm_.write_variable(99,254,ds_music_track_);
     vm_.write_variable(7,98,ds_music_track_);
@@ -397,8 +485,28 @@ void SceneRunner::refresh_dalsegno_music() {
 }
 
 void SceneRunner::update_dalsegno_music() {
-    if (!ds_music_active_ || !audio_ || !ds_music_has_title_ || variable(3,11) != 0 ||
-        !pending_movie_.empty() || audio_->channel_playing(0)) return;
+    if (!ds_music_active_ || !audio_ || !ds_music_has_title_ || !pending_movie_.empty()) return;
+    if (variable(3, 11) != 0) {
+        if (variable(99, 189) != 0) {
+            vm_.write_variable(99, 189, 0);
+            scene_dirty_ = true;
+        }
+        return;
+    }
+    if (audio_->channel_playing(0)) {
+        const bool dragging_progress = captured_slider_ >= 0 &&
+            size_t(captured_slider_) < buttons_.size() &&
+            buttons_[size_t(captured_slider_)].slider_bank == 99 &&
+            buttons_[size_t(captured_slider_)].slider_index == 189;
+        if (!dragging_progress) {
+            const int progress = std::clamp(int(std::lround(audio_->channel_fraction(0) * 99.0)), 0, 99);
+            if (progress != variable(99, 189)) {
+                vm_.write_variable(99, 189, progress);
+                scene_dirty_ = true;
+            }
+        }
+        return;
+    }
     if (variable(9,30) != 0) step_dalsegno_music(1);
     play_dalsegno_music();
     refresh_dalsegno_music();
@@ -452,8 +560,7 @@ void SceneRunner::reset_dalsegno_ui() {
     ds_captions_.clear();
     ds_has_caption_ = false;
     ds_callbacks_ = {};
-    ds_modal_buttons_.clear();
-    ds_modal_chips_.clear();
+    clear_dalsegno_modal();
     captured_slider_ = -1;
     ds_focus_ = -1;
     ds_quit_requested_ = false;
@@ -559,6 +666,14 @@ bool SceneRunner::dispatch_dalsegno_ui(const dc4::MesCommand& c) {
         script_wait_pending_ = true; script_wait_ms_ = -1; script_wait_skippable_ = false;
         return true;
     }
+    if (c.dsif && c.raw_op == 0x14 && c.kind == K::Param2 && (c.p1 & 2)) {
+        if (animation_enabled_ && audio_ && audio_->device_ready() && voice_playing()) {
+            script_wait_pending_ = true;
+            script_wait_skippable_ = true;
+            script_wait_ms_ = kDc2dmVoiceWait;
+        }
+        return true;
+    }
     if (c.raw_op == 0x13 && c.kind == K::Param2 && c.p1 == 255) {
         // Native 0x4263B9 waits for chip animation, not another menu click.
         const double remaining = std::max({screen_effect_remaining_ms(),
@@ -606,10 +721,32 @@ bool SceneRunner::dispatch_dalsegno_ui(const dc4::MesCommand& c) {
         scene_dirty_ = true;
         return true;
     }
+    if (c.dsif && c.raw_op == 0x6E && c.kind == K::Words4) {
+        if (!scene_chips_.empty()) {
+            UiChip ch = scene_chips_.back();
+            scene_chips_.pop_back();
+            if (animation_enabled_ && effects_enabled_ && visual_effects_enabled_ && variable(99, 10) != 0) {
+                ch.slide_x = c.words[2] == 1 ? 120 : -120;
+                ch.anim_elapsed_ms = 0;
+                ch.anim_duration_ms = 550.0;
+            }
+            // Native 0x23(254) title intro places each subsequent heroine behind earlier foreground chips.
+            scene_chips_.insert(scene_chips_.begin(), ch);
+            scene_dirty_ = true;
+        }
+        return true;
+    }
     if (c.raw_op != 0x6C || c.kind != K::Words4) return false;
     if (ds_callbacks_[0].empty() || ds_callbacks_[1].empty()) {
         last_error_ = "Dal Segno confirmation has no Yes/No callbacks";
         scene_end_ = true;
+        return true;
+    }
+    if (c.dsif && c.words[3] <= 16 && variable(93, c.words[3]) != 0) {
+        if (!jump_to_label(ds_callbacks_[0])) {
+            if (last_error_.empty()) last_error_ = vm_.error();
+            scene_end_ = true;
+        }
         return true;
     }
     show_dalsegno_confirmation(int16_t(c.words[0]), int16_t(c.words[1]), c.words[3],
@@ -620,18 +757,64 @@ bool SceneRunner::dispatch_dalsegno_ui(const dc4::MesCommand& c) {
     return true;
 }
 
+void SceneRunner::clear_dalsegno_modal() {
+    ds_modal_buttons_.clear();
+    ds_modal_chips_.clear();
+    ds_modal_checkbox_ = {};
+    ds_modal_has_checkbox_ = false;
+    ds_modal_dont_ask_ = false;
+    ds_modal_confirm_index_ = -1;
+}
+
+void SceneRunner::commit_dalsegno_confirmation_dont_ask() {
+    if (!is_dalsegno_if_profile_ || !ds_modal_dont_ask_ ||
+            ds_modal_confirm_index_ < 0 || ds_modal_confirm_index_ > 16) return;
+    set_variable(93, ds_modal_confirm_index_, 1);
+    if (ds_modal_confirm_index_ == 1 || ds_modal_confirm_index_ == 2) {
+        set_variable(93, 1, 1);
+        set_variable(93, 2, 1);
+    } else if (ds_modal_confirm_index_ == 5 || ds_modal_confirm_index_ == 16) {
+        set_variable(93, 5, 1);
+        set_variable(93, 16, 1);
+    }
+}
+
 void SceneRunner::show_dalsegno_confirmation(int x, int y, int message,
                                              const std::string& yes, const std::string& no) {
+    clear_dalsegno_modal();
     const int sheet = is_dalsegno_if_profile_ ? 30 : 27;
     load_sheet(sheet, "SYSTEM/ADVMENUCHIP");
-    ds_modal_chips_ = {UiChip{x, y, 0, 0, 700, 184, sheet, true}};
-    static constexpr int message_x[] = {0, 0, 0, 0, 388, 388, 388, 0, 388, 388};
-    static constexpr int message_y[] = {249, 279, 309, 339, 309, 279, 339, 369, 249, 369};
-    if (message < 10)
+    const bool with_checkbox = is_dalsegno_if_profile_ && message >= 0 && message <= 16;
+    const int panel_y = (!is_dalsegno_if_profile_ || with_checkbox) ? 0 : 935;
+    ds_modal_chips_ = {UiChip{x, y, 0, panel_y, 700, 184, sheet, true}};
+    if (is_dalsegno_if_profile_) {
+        int mx = -1, my = 0;
+        switch (message) {
+        case 0: mx = 0; my = 249; break;
+        case 1: mx = 0; my = 279; break;
+        case 2: mx = 0; my = 309; break;
+        case 3: mx = 0; my = 339; break;
+        case 4: mx = 388; my = 279; break;
+        case 5: case 16: mx = 388; my = 309; break;
+        case 6: mx = 388; my = 339; break;
+        case 7: mx = 388; my = 752; break;
+        case 8: mx = 388; my = 249; break;
+        case 9: mx = 388; my = 369; break;
+        default: break;
+        }
+        if (mx >= 0) ds_modal_chips_.push_back(UiChip{x + 160, y + 20, mx, my, 388, 30, sheet, true});
+    } else if (message >= 0 && message < 10) {
+        static constexpr int message_x[] = {0, 0, 0, 0, 388, 388, 388, 0, 388, 388};
+        static constexpr int message_y[] = {249, 279, 309, 339, 309, 279, 339, 369, 249, 369};
         ds_modal_chips_.push_back(UiChip{x + 160, y + 20, message_x[message],
             message_y[message], 388, 30, sheet, true});
+    }
     ds_modal_chips_.push_back(UiChip{x + 336, y + 100, 700, 0, 23, 35, sheet, true});
-    ds_modal_buttons_.clear();
+    if (with_checkbox) {
+        ds_modal_has_checkbox_ = true;
+        ds_modal_confirm_index_ = message;
+        ds_modal_checkbox_ = UiButton{x + 250, y + 138, 210, 38, ":dsconfirmdontask"};
+    }
     for (int i = 0; i < 2; ++i) {
         UiButton button;
         button.x = x + (i == 0 ? 190 : 376); button.y = y + 80;
@@ -661,17 +844,27 @@ bool SceneRunner::handle_dalsegno_action(const std::string& action) {
         if (action == ":dscgnext") advance_dalsegno_gallery();
         return true;
     }
+    if (action == ":dsconfirmdontask") {
+        if (ds_modal_buttons_.empty() || !ds_modal_has_checkbox_) return false;
+        ds_modal_dont_ask_ = !ds_modal_dont_ask_;
+        scene_dirty_ = true;
+        return true;
+    }
     if (ds_replay_active_) {
         if (action == ":disabled" || replay_action_disabled(action)) return true;
         if (action == ":dsreplayexit" && ds_modal_buttons_.empty()) {
+            if (is_dalsegno_if_profile_ && variable(93, 8) != 0) {
+                if (load_script(data_ + "/MES/sce_end.mes")) advance_to_next_text();
+                return true;
+            }
             show_dalsegno_confirmation(292, 160, 8, ":dsreplayyes", ":dsreplayno");
             return true;
         }
         if (action == ":dsreplayyes" || action == ":dsreplayno") {
             if (ds_modal_buttons_.empty() || ds_modal_buttons_.front().action != ":dsreplayyes") return true;
             const bool end_replay = action == ":dsreplayyes";
-            ds_modal_buttons_.clear();
-            ds_modal_chips_.clear();
+            if (end_replay) commit_dalsegno_confirmation_dont_ask();
+            clear_dalsegno_modal();
             ds_focus_ = -1;
             scene_dirty_ = true;
             if (end_replay) {
@@ -741,6 +934,7 @@ bool SceneRunner::resume_dalsegno_config() {
     std::map<std::pair<int, int>, int> settings;
     for (int index : {5,7,8,9,10,11,12,14,15,26,27,28,29,30,190,194,197,198,199,200,201,202,203,205,206,207,208,209,210,211,212,213,214,217,218,221,222,225,237})
         settings[{99, index}] = variable(99, index);
+    for (int i = 0; i < 20; ++i) settings[{93, i}] = variable(93, i);
     for (int bank : {94, 95}) for (int i = 0; i <= 50; ++i) settings[{bank, i}] = variable(bank, i);
     settings[{100, 49}] = variable(100, 49);
     if (!restore_state(ds_config_return_)) return false;
@@ -752,8 +946,16 @@ bool SceneRunner::resume_dalsegno_config() {
 std::string SceneRunner::dalsegno_text(const std::string& text) const {
     if (!dc4::is_dalsegno_version(mes_.version)) return text;
     if (text == "&n" || text == "$n") return vm_.given_name();
+    const bool dsif = dc4::is_dalsegno_if_version(mes_.version);
     std::string result;
     for (size_t at = 0; at < text.size();) {
+        const unsigned char ch = static_cast<unsigned char>(text[at]);
+        if (((ch >= 0x81 && ch <= 0x9F) || (ch >= 0xE0 && ch <= 0xFC)) && at + 1 < text.size()) {
+            result.push_back(text[at]);
+            result.push_back(text[at + 1]);
+            at += 2;
+            continue;
+        }
         const char* original = nullptr;
         const std::string* replacement = nullptr;
         for (const auto& item : {std::make_pair("Takamura", &vm_.family_name()), std::make_pair("Atsuya", &vm_.given_name())}) {
@@ -763,7 +965,7 @@ std::string SceneRunner::dalsegno_text(const std::string& text) const {
                 (at + length == text.size() || !letter(text[at+length]))) { original = item.first; replacement = item.second; break; }
         }
         if (replacement) { result += *replacement; at += std::char_traits<char>::length(original); }
-        else { result += text[at] == '$' ? ' ' : text[at]; ++at; }
+        else { result += (text[at] == '$' || (dsif && text[at] == '"')) ? ' ' : text[at]; ++at; }
     }
     return result;
 }
@@ -874,6 +1076,16 @@ void SceneRunner::draw_dalsegno_confirmation() {
             pointer_y_ >= b.y && pointer_y_ < b.y + b.h);
         blit_chip(b.state[hover ? (pointer_down_ ? 2 : 1) : 0], 255);
     }
+    if (ds_modal_buttons_.empty() || !ds_modal_has_checkbox_ || ds_modal_chips_.empty()) return;
+    const auto& panel = ds_modal_chips_.front();
+    const int bx = panel.dst_x + 255;
+    const int by = panel.dst_y + 144;
+    const bool hover_chk = pointer_x_ >= ds_modal_checkbox_.x &&
+        pointer_x_ < ds_modal_checkbox_.x + ds_modal_checkbox_.w &&
+        pointer_y_ >= ds_modal_checkbox_.y &&
+        pointer_y_ < ds_modal_checkbox_.y + ds_modal_checkbox_.h;
+    if (hover_chk) blit_chip(UiChip{bx, by, 756, 0, 25, 25, panel.sheet, true}, 255);
+    if (ds_modal_dont_ask_) blit_chip(UiChip{bx - 1, by - 3, 724, 0, 27, 28, panel.sheet, true}, 255);
 }
 
 } // namespace dc4scene

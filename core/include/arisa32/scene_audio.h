@@ -52,6 +52,7 @@ public:
         dc2ty_ = profile == MesProfileId::DC2TY;
         dc2fl_ = profile == MesProfileId::DC2FL;
         dc2sc_ = profile == MesProfileId::DC2SC;
+        if (profile == MesProfileId::DalSegnoInFuture) dsif_ = true;
     }
     void set_character_volume(size_t id, int percent, bool muted = false);
     // Host menu voices share channels 8..11 but bypass dialogue actor controls.
@@ -83,6 +84,7 @@ private:
     bool dc2ty_ = false;
     bool dc2fl_ = false;
     bool dc2sc_ = false;
+    bool dsif_ = false;
     std::array<int, 51> character_volume_ = [] { std::array<int, 51> values{}; values.fill(100); return values; }();
     size_t voice_character_ = 15;
     void apply_character_volume(const std::string& name);

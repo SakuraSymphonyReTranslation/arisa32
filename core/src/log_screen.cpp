@@ -190,6 +190,7 @@ bool LogScreen::load(const std::string& data_dir) {
     dc2dm_=main.load_file(data_dir+"/MES/main.mes") && main.dialect==dc4::MesDialect::ClassicDM;
     const bool is_ds = dc4::is_dalsegno_game(data_dir);
     const bool is_dsif = dc4::is_dalsegno_in_future_game(data_dir);
+    dalsegno_if_ = is_dsif;
     dalsegno_ = is_ds || is_dsif;
     if (dalsegno_) {
         read_crx(data_dir, "bar.CRX", &inline_bar_, "");
@@ -338,11 +339,44 @@ void LogScreen::blit_image(const std::vector<uint8_t>& rgba, int w, int h,
     }
 }
 
+void LogScreen::blit_scaled_image(const std::vector<uint8_t>& rgba, int sw, int sh,
+                                  int dx, int dy, int dw, int dh,
+                                  std::vector<uint8_t>* frame) const {
+    if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0 || rgba.size() != size_t(sw) * sh * 4) return;
+    for (int y = 0; y < dh; ++y) {
+        const int fy = dy + y;
+        if (fy < 0 || fy >= dc4scene::kScreenH) continue;
+        const float sy = (y + 0.5f) * float(sh) / float(dh) - 0.5f;
+        const int y0 = std::clamp(int(std::floor(sy)), 0, sh - 1);
+        const int y1 = std::min(y0 + 1, sh - 1);
+        const float wy = std::clamp(sy - y0, 0.0f, 1.0f);
+        for (int x = 0; x < dw; ++x) {
+            const int fx = dx + x;
+            if (fx < 0 || fx >= dc4scene::kScreenW) continue;
+            const float sx = (x + 0.5f) * float(sw) / float(dw) - 0.5f;
+            const int x0 = std::clamp(int(std::floor(sx)), 0, sw - 1);
+            const int x1 = std::min(x0 + 1, sw - 1);
+            const float wx = std::clamp(sx - x0, 0.0f, 1.0f);
+            const uint8_t* p00 = &rgba[(size_t(y0) * sw + x0) * 4];
+            const uint8_t* p10 = &rgba[(size_t(y0) * sw + x1) * 4];
+            const uint8_t* p01 = &rgba[(size_t(y1) * sw + x0) * 4];
+            const uint8_t* p11 = &rgba[(size_t(y1) * sw + x1) * 4];
+            uint8_t* dst = &(*frame)[(size_t(fy) * dc4scene::kScreenW + fx) * 4];
+            for (int c = 0; c < 3; ++c) {
+                const float top = p00[c] + (p10[c] - p00[c]) * wx;
+                const float bot = p01[c] + (p11[c] - p01[c]) * wx;
+                dst[c] = uint8_t(std::clamp(int(std::lround(top + (bot - top) * wy)), 0, 255));
+            }
+            dst[3] = 255;
+        }
+    }
+}
+
 void LogScreen::draw(const std::vector<LogRow>& rows, int scroll, bool thumbnails,
                      int mouse_x, int mouse_y, const dc4scene::FontRenderer& font,
                      std::vector<uint8_t>* frame) {
     if (!loaded() || !frame || frame->size()!=size_t(dc4scene::kScreenW)*dc4scene::kScreenH*4) return;
-    if(dalsegno_) {draw_dalsegno(rows,scroll,mouse_x,mouse_y,font,frame);return;}
+    if(dalsegno_) {draw_dalsegno(rows,scroll,thumbnails,mouse_x,mouse_y,font,frame);return;}
     if(dc2dm_) {draw_dc2dm(rows,scroll,mouse_x,mouse_y,font,frame);return;}
     // Opaque full-screen background: title, rules, track and arrows are baked in.
     blit(back_, 0, 0, back_.w, back_.h, 0, 0, frame);
@@ -430,6 +464,7 @@ bool LogScreen::back_hit(int x, int y) const {
 }
 
 bool LogScreen::checkbox_hit(int x, int y) const {
+    if (dalsegno_if_) return x >= 12 && x < 265 && y >= 62 && y < 100;
     if(dc2dm_ || dalsegno_)return false;
     return x >= 327 && x < 666 && y >= 38 && y < 76;
 }
@@ -469,6 +504,7 @@ int LogScreen::thumb_y(size_t row_count, int scroll) {
 }
 
 bool LogScreen::thumb_hit(int x, int y, int scroll, size_t row_count) const {
+    if (dalsegno_if_) return row_count > 5 && x >= 1108 && x < 1152 && y >= 90 && y < 646;
     if (dalsegno_) return row_count > 5 && x >= 1108 && x < 1152 && y >= 78 && y < 697;
     if (dc2dm_) return row_count > 4 && dm_hit(x, y, 944, 114, 40, 330);
     if (row_count <= kVisibleRows || x < 1222 || x >= 1266) return false;
@@ -477,6 +513,7 @@ bool LogScreen::thumb_hit(int x, int y, int scroll, size_t row_count) const {
 }
 
 int LogScreen::thumb_scroll(int y, size_t row_count) const {
+    if (dalsegno_if_) return std::clamp(int(std::lround((y - 103) * last_scroll(row_count) / 526.0)), 0, last_scroll(row_count));
     if (dalsegno_) return std::clamp(int(std::lround((y - 93) * last_scroll(row_count) / 588.0)), 0, last_scroll(row_count));
     if (row_count <= kVisibleRows) return 0;
     if (dc2dm_) return std::clamp((y * 4 / 5 - 114) * (int(row_count) - 1) / 330, 0, last_scroll(row_count));
@@ -485,6 +522,14 @@ int LogScreen::thumb_scroll(int y, size_t row_count) const {
 }
 
 int LogScreen::scroll_button(int x, int y, int scroll, size_t row_count) const {
+    if (dalsegno_if_) {
+        if (x < 1108 || x >= 1152) return 0;
+        if (y >= 44 && y < 71) return -5;
+        if (y >= 71 && y < 90) return -1;
+        if (y >= 646 && y < 668) return 1;
+        if (y >= 668 && y < 700) return 5;
+        return 0;
+    }
     if (!dc2dm_ || row_count <= 4) return 0;
     if (scroll > 0) {
         if (dm_hit(x, y, 120, 136, 72, 40)) return -4;
@@ -514,11 +559,15 @@ int LogScreen::dalsegno_row_hit(int x, int y, int scroll, size_t count, bool voi
     return -1;
 }
 
-void LogScreen::draw_dalsegno(const std::vector<LogRow>& rows, int scroll,
+void LogScreen::draw_dalsegno(const std::vector<LogRow>& rows, int scroll, bool thumbnails,
                               int mouse_x, int mouse_y, const dc4scene::FontRenderer& font,
                               std::vector<uint8_t>* frame) {
     scroll = std::clamp(scroll,0,last_scroll(rows.size()));
     blit(back_,0,0,back_.w,back_.h,0,0,frame);
+    if (dalsegno_if_ && chip_.w >= 588) {
+        if (checkbox_hit(mouse_x, mouse_y)) blit(chip_, 180, 56, 25, 25, 15, 69, frame);
+        if (thumbnails) blit(chip_, 148, 50, 29, 34, 15, 63, frame);
+    }
     for (int slot = 0; slot < 5 && scroll + slot < int(rows.size()); ++slot) {
         const auto& row = rows[size_t(scroll + slot)];
         const int top = 75 + slot * 125;
@@ -553,9 +602,34 @@ void LogScreen::draw_dalsegno(const std::vector<LogRow>& rows, int scroll,
     }
     blit(chip_, back_hit(mouse_x, mouse_y) ? 48 : 0, 96, 46, 44,
          kDalSegnoBackX, kDalSegnoBackY, frame);
-    if (rows.size() > 5) {
-        const int center = 93 + int(588.0 * scroll / last_scroll(rows.size()));
-        blit(chip_,216,thumb_hit(mouse_x,mouse_y,scroll,rows.size()) ? 32 : 0,30,30,1115,center-15,frame);
+    const bool thumb_hover = thumb_hit(mouse_x, mouse_y, scroll, rows.size());
+    if (dalsegno_if_) {
+        // DSIF.EXE 0x00405950..0x00406245: always render the 4 scroll arrows + gear thumb.
+        const int arrow_dir = scroll_button(mouse_x, mouse_y, scroll, rows.size());
+        blit(chip_, arrow_dir == -5 ? 181 : 153, 96, 27, 22, 1117, 48, frame);
+        blit(chip_, arrow_dir == -1 ? 125 : 97, 97, 27, 15, 1117, 73, frame);
+        blit(chip_, arrow_dir == 1 ? 125 : 97, 116, 27, 15, 1117, 649, frame);
+        blit(chip_, arrow_dir == 5 ? 181 : 153, 122, 27, 22, 1117, 673, frame);
+        const int dst_y = rows.size() > 5
+            ? 88 + int(std::lround(526.0 * scroll / last_scroll(rows.size())))
+            : 84;
+        blit(chip_, 216, thumb_hover ? 32 : 0, 32, 31, 1114, dst_y, frame);
+    } else {
+        const int center = rows.size() > 5
+            ? 93 + int(588.0 * scroll / last_scroll(rows.size()))
+            : 93;
+        blit(chip_, 216, thumb_hover ? 32 : 0, 30, 30, 1115, center - 15, frame);
+    }
+    if (dalsegno_if_ && thumbnails && chip_.w >= 588 && chip_.h >= 247) {
+        const int hovered = jump_hit(mouse_x, mouse_y, scroll, rows.size());
+        if (hovered >= scroll && hovered < int(rows.size()) && !rows[size_t(hovered)].thumb.empty()) {
+            const int slot = hovered - scroll;
+            const int fx = 148;
+            const int fy = std::clamp(75 + slot * 125 - 12, 62, dc4scene::kScreenH - 106);
+            blit(chip_, 3, 145, 194, 102, fx, fy, frame);
+            blit_scaled_image(rows[size_t(hovered)].thumb, LogRow::kThumbW, LogRow::kThumbH,
+                              fx + 18, fy + 6, 160, 90, frame);
+        }
     }
 }
 

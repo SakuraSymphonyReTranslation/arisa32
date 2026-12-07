@@ -509,6 +509,7 @@ void SceneRunner::DsPetalAtlas::composite(std::vector<uint8_t>& frame) const {
 }
 
 void SceneRunner::start_transition(int frames, bool scale_speed) {
+    ds_keep_transition_snap_ = false;
     if (!animation_enabled_ || !effects_enabled_ || !transition_pending_ || transition_snap_.empty() || frames <= 0) {
         transition_pending_ = false;
         if (!transition_active_) transition_snap_.clear();
@@ -529,6 +530,7 @@ void SceneRunner::start_transition(int frames, bool scale_speed) {
 
 void SceneRunner::finish_transition() {
     transition_active_ = transition_pending_ = false;
+    ds_fade_out_pending_ = false;
     transition_elapsed_ms_ = transition_duration_ms_ = 0;
     transition_snap_.clear();
     transition_snap_.shrink_to_fit();

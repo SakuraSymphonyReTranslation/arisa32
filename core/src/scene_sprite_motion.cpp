@@ -28,11 +28,13 @@ void BstSprite::finish_motion() {
 }
 
 bool SceneRunner::animating() const {
-    if (ds_break_.active()) return true;
+    if (ds_break_.active() || ds_shake_.active()) return true;
     return !dialogue_actions_.empty() || !camera_motion_.empty() || !ds_background_motion_.empty() || dc2pc_transition_active_ || dc2dm_transition_.active ||
+        std::any_of(scene_chips_.begin(), scene_chips_.end(), [](const UiChip& ch) { return ch.anim_duration_ms > 0 && ch.anim_elapsed_ms < ch.anim_duration_ms; }) ||
         std::any_of(ds_camera_layers_.begin(), ds_camera_layers_.end(), [](const auto& item) { return item.second.motion.duration_ms > 0; }) ||
         std::any_of(sprites_.begin(), sprites_.end(), [](const BstSprite& s) { return s.moving() || s.fade.active(); }) ||
-        !screen_effect_.empty() || (is_dc4_or_dc4ph_ && transition_active_);
+        !screen_effect_.empty() || ((is_dc4_or_dc4ph_ || is_dalsegno_if_profile_) && transition_active_) ||
+        (is_dalsegno_if_profile_ && effect_pck_.active);
 }
 
 void SceneRunner::set_text_speed(int value) { text_speed_ = std::clamp(value, 0, 11); }
@@ -267,7 +269,7 @@ bool SceneRunner::collect_dialogue_command(const dc4::MesCommand& c) {
 
 void SceneRunner::schedule_dialogue_actions() {
     dialogue_actions_.clear(); dialogue_action_ms_ = 0;
-    if (!dc4_message_faces()) return;
+    if (!dc4_message_faces() && !is_dalsegno_if_profile_) return;
     size_t prefix_bytes = 0;
     int delay = 0;
     for (size_t i = 0; i < current_line_.size();) {
@@ -316,6 +318,7 @@ void SceneRunner::schedule_dialogue_actions() {
 
 void SceneRunner::run_dialogue_action(int kind, int index) {
     if (kind == 2) {
+        if (!dc4_message_faces()) return;
         const auto commands = dialogue_batches_[size_t(index)];
         reset_sprite_motion_batch();
         size_t transfers = 0;
@@ -324,8 +327,15 @@ void SceneRunner::run_dialogue_action(int kind, int index) {
         auto& s = sprites_[size_t(index)];
         s.finish_motion();
         const int x = s.cur_x, y = s.cur_y;
-        for (int offset : {8, 0, -8, 0})
-            queue_sprite_move(size_t(index), x + (kind == 1 ? offset : 0), y + (kind == 0 ? offset : 0), 10);
+        if (is_dalsegno_if_profile_ && kind == 0) {
+            queue_sprite_move(size_t(index), x, y - 16, 4);
+            queue_sprite_move(size_t(index), x, y, 4);
+            queue_sprite_move(size_t(index), x, y - 8, 3);
+            queue_sprite_move(size_t(index), x, y, 3);
+        } else {
+            for (int offset : {8, 0, -8, 0})
+                queue_sprite_move(size_t(index), x + (kind == 1 ? offset : 0), y + (kind == 0 ? offset : 0), 10);
+        }
     }
     scene_dirty_ = true;
 }

@@ -182,5 +182,103 @@ void dc2dm(bool ds=false){
     std::error_code ec;
     if(fs::weakly_canonical(root,ec)==root && !ec && root.parent_path()==parent)fs::remove_all(root,ec);
 }
+
+void dsif_confirm() {
+    namespace fs = std::filesystem;
+    const auto parent = fs::current_path() / "save-screen-test-data";
+    const auto root = parent / ("dsif-confirm-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(root / "MES");
+    fs::create_directories(root / "GRP/SYSTEM");
+    const uint8_t main_mes[] = {0, 0, 0, 0, 0xA1, 0xA1, 0x00, 0x00};
+    std::ofstream(root / "MES/main.mes", std::ios::binary).write(reinterpret_cast<const char*>(main_mes), sizeof(main_mes));
+    const int w = 948, h = 1200;
+    std::vector<uint8_t> bytes{'C','R','X','G', 0,0,0,0};
+    auto word = [&](int n) { bytes.push_back(uint8_t(n)); bytes.push_back(uint8_t(n >> 8)); };
+    word(w); word(h); word(1); word(0); word(0); word(0);
+    const int stride = (w * 3 + 3) & ~3;
+    std::vector<uint8_t> pixels(size_t(stride) * h, 0);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            const size_t at = size_t(y) * stride + x * 3;
+            pixels[at] = uint8_t((x + y) % 251);
+            pixels[at + 1] = uint8_t(y % 251);
+            pixels[at + 2] = uint8_t(x % 251);
+        }
+    }
+    for (size_t at = 0; at < pixels.size(); at += 8) {
+        bytes.push_back(255);
+        bytes.insert(bytes.end(), pixels.begin() + at, pixels.begin() + std::min(at + 8, pixels.size()));
+    }
+    std::ofstream(root / "GRP/SYSTEM/ADVMENUCHIP.CRX", std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+
+    ConfirmDialog d; std::string error;
+    CHECK(d.load(root.string(), &error)); CHECK(error.empty());
+    std::array<int, size_t(ConfirmKind::Count)> prefs{};
+    d.set_preferences(
+        [&](ConfirmKind k) { return prefs[size_t(k)]; },
+        [&](ConfirmKind k) { prefs[size_t(k)] = 1; });
+
+    const dc4scene::FontRenderer font; std::vector<uint8_t> frame(1280 * 720 * 4, 0);
+    auto matches = [&](int x, int y, int sx, int sy) {
+        const size_t at = (size_t(y) * 1280 + x) * 4;
+        return frame[at] == sx % 251 && frame[at + 1] == sy % 251 && frame[at + 2] == (sx + sy) % 251;
+    };
+    struct DsifPrompt { ConfirmKind kind; int sx, sy, top; };
+    const DsifPrompt prompts[] = {
+        {ConfirmKind::Load, 388, 279, 268},
+        {ConfirmKind::Save, 388, 309, 268},
+        {ConfirmKind::ResetSettings, 388, 752, 268},
+        {ConfirmKind::SceneJump, 0, 752, 164},
+        {ConfirmKind::SceneReplay, 0, 782, 268},
+    };
+    for (const auto& p : prompts) {
+        CHECK(d.open(p.kind));
+        std::fill(frame.begin(), frame.end(), 0);
+        d.draw(-1, -1, false, font, &frame);
+        CHECK(matches(451, p.top + 21, p.sx + 1, p.sy + 1));
+        d.close();
+    }
+    // SceneJump draws centered 320x180 scene preview + cyan border below the dialog.
+    CHECK(d.open(ConfirmKind::SceneJump));
+    std::vector<uint8_t> preview(128 * 72 * 4, 255);
+    for (size_t i = 0; i < preview.size(); i += 4) { preview[i] = 220; preview[i + 1] = 40; preview[i + 2] = 90; }
+    d.set_preview(preview, 128, 72);
+    std::fill(frame.begin(), frame.end(), 0);
+    d.draw(-1, -1, false, font, &frame);
+    const size_t border_at = (size_t(164 + 188) * 1280 + 480) * 4;
+    CHECK(frame[border_at] == 0x00 && frame[border_at + 1] == 0xC8 && frame[border_at + 2] == 0xFF);
+    const size_t inner_at = (size_t(164 + 220) * 1280 + 640) * 4;
+    CHECK(frame[inner_at] == 220 && frame[inner_at + 1] == 40 && frame[inner_at + 2] == 90);
+    d.close();
+    // Interactive "Don't ask again" checkbox + hover/checked sprites + preference persistence.
+    CHECK(d.open(ConfirmKind::Quit));
+    CHECK(d.hit_checkbox(290 + 260, 268 + 150));
+    CHECK(!d.hit_checkbox(290 + 100, 268 + 150));
+    // Hover draws cyan square (756,0) at (290+255, 268+144).
+    std::fill(frame.begin(), frame.end(), 0);
+    d.draw(290 + 260, 268 + 150, false, font, &frame);
+    CHECK(matches(290 + 255, 268 + 144, 756, 0));
+    // Toggle checkbox ON, then cancel with No -> preference stays 0.
+    d.pointer_down(290 + 260, 268 + 150);
+    CHECK(d.pointer_up(290 + 260, 268 + 150) == ConfirmResult::None);
+    CHECK(d.dont_confirm());
+    std::fill(frame.begin(), frame.end(), 0);
+    d.draw(-1, -1, false, font, &frame);
+    CHECK(matches(290 + 254, 268 + 141, 724, 0));
+    d.pointer_down(700, 380);
+    CHECK(d.pointer_up(700, 380) == ConfirmResult::No);
+    CHECK(prefs[size_t(ConfirmKind::Quit)] == 0);
+    // Reopen, check box, click Yes -> preference becomes 1 and next open() skips dialog.
+    CHECK(d.open(ConfirmKind::Quit));
+    d.pointer_down(290 + 260, 268 + 150);
+    CHECK(d.pointer_up(290 + 260, 268 + 150) == ConfirmResult::None);
+    d.pointer_down(500, 380);
+    CHECK(d.pointer_up(500, 380) == ConfirmResult::Yes);
+    CHECK(prefs[size_t(ConfirmKind::Quit)] == 1);
+    CHECK(!d.open(ConfirmKind::Quit));
+
+    std::error_code ec;
+    if (fs::weakly_canonical(root, ec) == root && !ec && root.parent_path() == parent) fs::remove_all(root, ec);
 }
-int main(){dialog();scene_replay_prompt();saves();dc2dm();dc2dm(true);return failures?1:0;}
+}
+int main(){dialog();scene_replay_prompt();saves();dc2dm();dc2dm(true);dsif_confirm();return failures?1:0;}

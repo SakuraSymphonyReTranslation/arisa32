@@ -2459,6 +2459,83 @@ void dalsegno_identity_regressions(const fs::path& root) {
     CHECK(dsif_reloaded.current_line() == "Hello DSIF");
     // Cross-profile isolation: Dal Segno (0x9F9A) runner rejects 0xA1A1 script.
     CHECK(!verified.load_script((dsif_mes / "main.mes").string()));
+
+    // DSIF intro animation (0x71 slide/fade + 0x23(255) snapshot), confirmation checkbox + bank 93, and 0x0F(2,0) exit cleanup.
+    auto append_p2 = [](std::vector<uint8_t>& out, uint8_t op, uint8_t p1, uint8_t p2) {
+        out.push_back(op); out.push_back(p1); out.push_back(p2);
+    };
+    auto append_ps = [](std::vector<uint8_t>& out, uint8_t op, uint8_t p1, const std::string& s) {
+        out.push_back(op); out.push_back(p1);
+        out.insert(out.end(), s.begin(), s.end()); out.push_back(0);
+    };
+    auto append_s = [](std::vector<uint8_t>& out, uint8_t op, const std::string& s) {
+        out.push_back(op);
+        out.insert(out.end(), s.begin(), s.end()); out.push_back(0);
+    };
+    auto append_w4 = [](std::vector<uint8_t>& out, uint8_t op, int16_t a, int16_t b, int16_t c, int16_t d) {
+        out.push_back(op);
+        for (int16_t v : {a, b, c, d}) {
+            out.push_back(uint8_t(uint16_t(v) & 0xFF));
+            out.push_back(uint8_t(uint16_t(v) >> 8));
+        }
+    };
+    std::vector<uint8_t> dsif_ui{0,0,0,0, 0xA1,0xA1,0x00};
+    // Intro: 0x70 + 0x6D + 0x71 animated chip, then wait(2,0), then 0x23(255,0) -> 0x0F(32,0)
+    append_w4(dsif_ui, 0x70, 10, 20, 0, 0);
+    append_w4(dsif_ui, 0x6D, 64, 64, 15, 1);
+    append_w4(dsif_ui, 0x71, 0, 768, 0, 0);
+    append_p2(dsif_ui, 0x14, 2, 0);
+    append_p2(dsif_ui, 0x23, 255, 0);
+    // Title menu button + confirmation prompt (0x6F message=0)
+    append_s(dsif_ui, 0x45, "ask_end");
+    append_w4(dsif_ui, 0x69, 100, 680, 200, 720);
+    append_s(dsif_ui, 0x4E, "ask_end");
+    append_ps(dsif_ui, 0x42, 0, "do_end");
+    append_ps(dsif_ui, 0x42, 1, "ask_end");
+    append_w4(dsif_ui, 0x6F, 292, 160, 0, 0);
+    append_s(dsif_ui, 0x53, "");
+    // Accept label: 0x15(2,0) waits for voice (no-op without audio device), 0x0F(2,0) clears menu buttons and fades to black
+    append_s(dsif_ui, 0x45, "do_end");
+    append_p2(dsif_ui, 0x15, 2, 0);
+    append_p2(dsif_ui, 0x0F, 2, 0);
+    append_p2(dsif_ui, 0x14, 5, 1);
+    append_p2(dsif_ui, 0x10, 0, 0);
+    dsif_ui.push_back(0x00);
+    write_file(dsif_mes / "intro_test.mes", dsif_ui);
+
+    dc4scene::SceneRunner dsif_anim(dsif_mes.parent_path().string());
+    dsif_anim.set_animation_enabled(true);
+    dsif_anim.set_variable(99, 10, 1);
+    CHECK(dsif_anim.load_script((dsif_mes / "intro_test.mes").string()));
+    dsif_anim.advance_to_next_text();
+    // Paused at WAIT(2,0) while 0x71 chip is animating (550ms).
+    CHECK(dsif_anim.animating());
+    dsif_anim.update(600);
+    CHECK(!dsif_anim.animating());
+    // Advance into ask_end confirmation dialog.
+    dsif_anim.advance_to_next_text();
+    CHECK(dsif_anim.dalsegno_confirmation_active());
+    const std::string* chk_hit = dsif_anim.hit_test(292 + 260, 160 + 150);
+    CHECK(chk_hit && *chk_hit == ":dsconfirmdontask");
+    // Check the box, then cancel (No -> ask_end): bank 93[0] must remain 0.
+    CHECK(dsif_anim.handle_dalsegno_action(":dsconfirmdontask"));
+    CHECK(dsif_anim.jump_to_label("ask_end"));
+    CHECK(dsif_anim.variable(93, 0) == 0);
+    dsif_anim.advance_to_next_text();
+    CHECK(dsif_anim.dalsegno_confirmation_active());
+    // Check the box, then accept (Yes -> do_end): bank 93[0] becomes 1, and 0x0F(2,0) clears buttons.
+    CHECK(dsif_anim.handle_dalsegno_action(":dsconfirmdontask"));
+    CHECK(dsif_anim.jump_to_label("do_end"));
+    CHECK(dsif_anim.variable(93, 0) == 1);
+    dsif_anim.advance_to_next_text();
+    CHECK(dsif_anim.hit_test(150, 700) == nullptr);
+    // Jumping back to ask_end with bank 93[0]==1 must auto-skip the modal straight into do_end.
+    CHECK(dsif_anim.jump_to_label("ask_end"));
+    dsif_anim.advance_to_next_text();
+    CHECK(!dsif_anim.dalsegno_confirmation_active());
+    dsif_anim.update(1200);
+    dsif_anim.advance_to_next_text();
+    CHECK(dsif_anim.quit_requested());
 }
 
 int main(int argc, char** argv) {

@@ -1033,6 +1033,8 @@ int run(const Options& o) {
         const dc4ui::LogRow row = backlog.rows[size_t(row_index)];
         if (row.snapshot.empty()) { notify("This older log row has no retained scene snapshot"); return; }
         if(!scene->restore_state(row.snapshot,&err)){notify("Scene jump failed: "+err);return;}
+        if (dc4::is_dalsegno_if_version(scene->save_format_version()))
+            scene->start_dalsegno_fade_from_black(24);
         system_menu.restore_scene_progress(*scene);
         backlog.rows.erase(backlog.rows.begin() + size_t(row_index)+1, backlog.rows.end());
         backlog.scroll = backlog.max_scroll();
@@ -1799,7 +1801,14 @@ int run(const Options& o) {
                             else if (const int direction = log_screen.scroll_button(mx, my, backlog.scroll, backlog.rows.size())) backlog.move(direction);
                             else {
                                 const int jump = log_screen.jump_hit(mx, my, backlog.scroll, backlog.rows.size());
-                                if (jump >= 0) prompt(dc4ui::ConfirmKind::SceneJump,[&,jump]{jump_to_row(jump);});
+                                if (jump >= 0) {
+                                    prompt(dc4ui::ConfirmKind::SceneJump,[&,jump]{jump_to_row(jump);});
+                                    if (global_confirm.active() && thumbnails_on &&
+                                        size_t(jump) < backlog.rows.size() && !backlog.rows[size_t(jump)].thumb.empty()) {
+                                        global_confirm.set_preview(backlog.rows[size_t(jump)].thumb,
+                                                                   dc4ui::LogRow::kThumbW, dc4ui::LogRow::kThumbH);
+                                    }
+                                }
                                 else {
                                     const int voice = log_screen.voice_hit(mx, my, backlog.scroll, backlog.rows.size());
                                     if (voice >= 0) play_row_voice(backlog.rows[size_t(voice)]);

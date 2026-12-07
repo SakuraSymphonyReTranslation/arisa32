@@ -79,6 +79,7 @@ public:
 
     bool dont_confirm() const { return dont_confirm_; }
     void set_dont_confirm(bool val) { dont_confirm_ = val; }
+    void set_preview(std::vector<uint8_t> rgba, int w, int h);
 
 private:
     int dalsegno_top() const { return kind_ == ConfirmKind::SceneJump ? 164 : 268; }
@@ -87,6 +88,7 @@ private:
     bool dc2pc_ = false;
     bool dc2dm_ = false;
     bool dalsegno_ = false;
+    bool dalsegno_if_ = false;
     dc4scene::Image chip_; // GRP/SYSTEM/ADVMENUCHIP.CRX
     std::u16string message_;
     std::u16string title_;
@@ -97,6 +99,9 @@ private:
     bool pressed_chk_ = false;
     mutable bool dont_confirm_ = false;
     dc4::Language language_ = dc4::Language::Japanese;
+    std::vector<uint8_t> preview_rgba_;
+    int preview_w_ = 0;
+    int preview_h_ = 0;
     ConfirmKind kind_ = ConfirmKind::Count;
     std::array<bool, size_t(ConfirmKind::Count)> skipped_{};
     std::function<int(ConfirmKind)> read_preference_;
