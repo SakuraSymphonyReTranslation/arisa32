@@ -4,7 +4,7 @@
 
 Arisa32 adalah implementasi ulang runtime visual novel CIRCUS adv32 dalam C++17 untuk seri Da Capo dan Dal Segno. Arisa32 berjalan di Windows dengan SDL2 dan di Android dengan NativeActivity + JNI, serta membaca skrip MES, gambar CRX/CRM, dan audio XPCM langsung dari instalasi game.
 
-Arisa32 **v0.7.9** menambahkan profil khusus dan kompatibilitas penuh untuk **D.C. II Spring Celebration** serta **D.C. II Fall in Love**, pengenalan folder resmi Jepang dan `.exe` untuk seluruh 21 game, serta optimasi transisi layar dan load save di Android. [Rilis terbaru](https://github.com/SakuraSymphonyReTranslation/arisa32/releases/tag/v0.7.9) · [Catatan rilis](docs/releases/v0.7.9/id.md) · [Riwayat versi](CHANGELOG.md)
+Arisa32 **v0.8.0** menambahkan profil khusus dan dukungan penuh untuk **D.S.i.F. -Dal Segno- in Future**, perbaikan kamera, penempatan sprite, transisi, getar layar, dan animasi dialog **D.S. -Dal Segno-**, serta gambar centang asli pada checkbox konfirmasi **D.C.4 Da Capo 4** dan **D.C.4 Plus Harmony**. [Rilis terbaru](https://github.com/SakuraSymphonyReTranslation/arisa32/releases/tag/v0.8.0) · [Catatan rilis](docs/releases/v0.8.0/id.md) · [Riwayat versi](CHANGELOG.md)
 
 > [!IMPORTANT]
 > Seluruh kode sumber, arsitektur sistem, rekayasa balik opcode MES adv32, dekoder aset, antarmuka Android/JNI, dan dokumentasi repositori ini dibuat oleh Large Language Model (LLM).
@@ -58,7 +58,7 @@ Pada game asli D.C. II P.C. (DC2PC) dan D.C. II To You (DC2TY), panah atas/bawah
 - `D.S. -Dal Segno-`
 - `D.S. i.F. -Dal Segno- in Future`
 
-Arisa32 mendukung D.S. -Dal Segno- edisi MangaGamer dengan terjemahan Inggris resmi mulai v0.7.5. Dukungan mencakup Save/Load, Backlog, Scenario Replay, CG Mode, dan Music Mode. Seluruh rute, ending, dan unlock masih perlu divalidasi. [Catatan rilis Dal Segno](docs/releases/v0.7.5/id.md)
+Arisa32 mendukung D.S. -Dal Segno- (mulai v0.7.5) dan **D.S.i.F. -Dal Segno- in Future** (mulai v0.8.0). Dukungan mencakup Save/Load, Backlog, Scenario Replay, CG Mode, Music Mode, transisi, efek layar, dan BGM loop. [Catatan rilis v0.8.0](docs/releases/v0.8.0/id.md)
 
 Edisi Standard, Limited, Deluxe, dan Download dikelompokkan ke judul utamanya. Game yang memakai engine lain, seperti D.C.4 Fortunate Departures & D.C.4 Sweet Harmony, tidak didukung.
 
@@ -148,10 +148,10 @@ Build menghasilkan APK universal yang berisi ARM64 dan ARMv7. Di PowerShell, gun
 
 APK siap pasang tersedia di [GitHub Releases](https://github.com/SakuraSymphonyReTranslation/arisa32/releases):
 
-| APK v0.7.9 | Android minimum | Kegunaan |
+| APK v0.8.0 | Android minimum | Kegunaan |
 | --- | --- | --- |
-| `Arisa32-v0.7.9.apk` | 5.0 / API 21 | Rilis untuk penggunaan biasa |
-| `Arisa32-v0.7.9-debug.apk` | 5.0 / API 21 | Debug untuk pengujian dan diagnosis |
+| `Arisa32-v0.8.0.apk` | 5.0 / API 21 | Rilis untuk penggunaan biasa |
+| `Arisa32-v0.8.0-debug.apk` | 5.0 / API 21 | Debug untuk pengujian dan diagnosis |
 
 Kedua APK bersifat universal dan masing-masing berisi ARM64 serta ARMv7. `SHA256SUMS.txt` memuat checksum kedua APK.
 

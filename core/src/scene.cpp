@@ -617,9 +617,13 @@ bool SceneRunner::replay_action_disabled(const std::string& action) const {
     if (dc2dm_ui_ && (action == ":voice" || action == ":torisetu"))
         return scene_audio_.last_voice_name().empty();
     if (save_load_allowed()) return false;
-    if (ds_replay_active_) return dc4_persistence_action(action) || action == ":option" ||
-        action == ":sidebar" || action == ":aasave" || action == ":aaload" ||
-        action == ":aaqsave" || action == ":aaqload" || action == ":aaconfig" || action == ":aatitle";
+    if (ds_replay_active_) {
+        const bool block_config = !is_dalsegno_if_profile_ &&
+            (action == ":option" || action == ":aaconfig");
+        return dc4_persistence_action(action) || block_config ||
+            action == ":sidebar" || action == ":aasave" || action == ":aaload" ||
+            action == ":aaqsave" || action == ":aaqload" || action == ":aatitle";
+    }
     if (dc4_replay_profile_) return dc4_persistence_action(action);
     return dc2dm_ui_ && (dc4_persistence_action(action) || action == ":qsave" ||
                         action == ":qload" || action == ":option");
@@ -756,6 +760,7 @@ bool SceneRunner::load_script(const std::string& mes_path, const std::string& en
     finish_dc2dm_transition();
     finish_dalsegno_break();
     ds_keep_transition_snap_ = false;
+    ds_screen_black_ = false;
     ds_fade_out_pending_ = false;
     ds_shake_ = {};
     dc2ty_draw_pending_ = false;
@@ -898,6 +903,7 @@ bool SceneRunner::jump_to_label(std::string label) {
     }
     if (!vm_.jump(label)) { last_error_ = vm_.error(); return false; }
     ds_keep_transition_snap_ = false;
+    ds_screen_black_ = false;
     ds_fade_out_pending_ = false;
     ds_shake_ = {};
     if (dc2pc_button_wait_) {
@@ -973,12 +979,7 @@ void SceneRunner::finish_script_wait() {
     if (dc2pc_transition_active_) finish_dc2pc_transition();
     finish_dc2dm_transition();
     finish_dalsegno_break();
-    if (transition_active_) {
-        transition_active_ = false;
-        transition_elapsed_ms_ = transition_duration_ms_ = 0;
-        transition_snap_.clear();
-        transition_snap_.shrink_to_fit();
-    }
+    if (transition_active_) finish_transition();
     screen_effect_.clear();
     if (!input_skip_label_.empty()) {
         if (!vm_.jump(input_skip_label_)) last_error_ = vm_.error();
@@ -990,6 +991,12 @@ void SceneRunner::finish_script_wait() {
 }
 
 bool SceneRunner::dispatch_command(const MesCommand& c, size_t& transfers) {
+    // DSAO.exe 0x00424EB8: raw 0x35 settles sprite motions and clears [+0x15F0C].
+    if (c.ds && !c.dsif && c.kind == CmdKind::Param2 && c.raw_op == 0x35) {
+        for (auto& sprite : sprites_) sprite.finish_motion();
+        ds_camera_locked_ = false;
+        return true;
+    }
     // DC2DM raw 13 tests audio groups. Bit 1 waits for the current voice before the fade.
     if (c.dc2dm && mes_.version == 0x9D72 && c.raw_op == 0x13 && (c.p1 & 2)) {
         if (animation_enabled_ && dc2dm_voice_audible()) {
@@ -1103,6 +1110,11 @@ bool SceneRunner::dispatch_command(const MesCommand& c, size_t& transfers) {
 
 bool SceneRunner::dispatch_timing_command(const dc4::MesCommand& c) {
     using K = dc4::CmdKind;
+    if (c.ds && !c.dsif && c.kind == K::Param2 &&
+        (c.opcode() == dc4::Opcode::WAIT || c.opcode() == dc4::Opcode::WAIT_INPUT ||
+         c.opcode() == dc4::Opcode::WAIT_INPUT_ALT)) {
+        flush_dalsegno_camera();
+    }
     if (c.dc2dm && c.kind == K::Param2 && c.opcode() == dc4::Opcode::SYSTEM_SERVICE) {
         if (c.p1 == 200 && c.p2 <= 1) {
             auto game = std::make_unique<Dc2dmMinigame>();
@@ -1479,6 +1491,7 @@ bool SceneRunner::dispatch_ui_chip_command(const dc4::MesCommand& c) {
 }
 
 void SceneRunner::handle_transition_command(const dc4::MesCommand& c, bool modern_dc4) {
+    if (c.ds && !c.dsif && c.p1 != 32) flush_dalsegno_camera();
     if (c.dc2dm && mes_.version == 0x9D72 && start_dc2dm_transition(c.p1, c.p2)) return;
     if ((c.dc2ty || c.dc2fl || c.dc2sc) && start_dc2ty_transition(c.p1, c.p2)) return;
     if (c.classic_dc2()) {
@@ -1531,6 +1544,20 @@ void SceneRunner::handle_transition_command(const dc4::MesCommand& c, bool moder
             return;
         }
     }
+    if (c.ds && !c.dsif && c.p1 == 1) {
+        if (!transition_pending_ || transition_snap_.empty()) {
+            transition_snap_.assign(frame_.size(), 0);
+            for (size_t i = 3; i < transition_snap_.size(); i += 4) transition_snap_[i] = 255;
+            transition_pending_ = true;
+        }
+        transition_type_ = 0;
+        start_transition(20 * (int(c.p2) + 1), false);
+        if (transition_active_) {
+            script_wait_ms_ = transition_duration_ms_;
+            script_wait_pending_ = script_wait_skippable_ = true;
+        }
+        return;
+    }
     if (c.ds && c.p1 == 2) {
         buttons_.clear();
         scene_chips_.clear();
@@ -1541,9 +1568,30 @@ void SceneRunner::handle_transition_command(const dc4::MesCommand& c, bool moder
         scene_dirty_ = true;
         if (animation_enabled_ && effects_enabled_ && visual_effects_enabled_) {
             snapshot_for_transition();
+            ds_screen_black_ = true;
             transition_type_ = 0;
-            start_transition(24, false);
+            start_transition(20 * (int(c.p2) + 1), false);
+            if (transition_active_) {
+                script_wait_ms_ = transition_duration_ms_;
+                script_wait_pending_ = script_wait_skippable_ = true;
+            }
         }
+        return;
+    }
+    if (c.ds && !c.dsif && (c.p1 == 3 || c.p1 == 4 || c.p1 == 6 || c.p1 == 17)) {
+        start_dalsegno_shake(c.p1, c.p2);
+        return;
+    }
+    if (c.ds && !c.dsif && c.p1 == 5) {
+        ds_fade_out_pending_ = false;
+        ds_keep_transition_snap_ = false;
+        ds_screen_black_ = false;
+        finish_transition();
+        scene_dirty_ = true;
+        return;
+    }
+    if (c.ds && !c.dsif && (c.p1 == 51 || c.p1 == 52)) {
+        start_dalsegno_sprite_reaction(c.p1, c.p2);
         return;
     }
     if (c.ds && c.p1 == 16) {
@@ -1648,6 +1696,7 @@ void SceneRunner::handle_background_command(const dc4::MesCommand& c, bool moder
     if (modern_dc4 && is_bg) comu_command(65535, 0, 0, 0);
     if (c.str.find('\\') == std::string::npos && c.str.find('/') == std::string::npos) return;
     if (is_bg) {
+        if (c.ds && !c.dsif && !preserve_scene_) ds_camera_locked_ = false;
         load_layer(1, c.str);
         const auto background = layers_.find(1);
         if (c.ds && !ds_replay_active_ && background != layers_.end() && background->second.name == c.str)
@@ -1742,7 +1791,15 @@ bool SceneRunner::dispatch_sprite_command(const dc4::MesCommand& c) {
                                           c.words[0] == 3 ? std::max(1u, c.words[1] * 12u) : 20);
                     pending_sprites_[index] = true;
                 }
-            } else set_sprite_transform(c.words[0], c.words[1], c.words[2], c.words[3]);
+            } else {
+                // DSAO.exe 0x00423575..0x0042359C: while camera-locked, 0x7E
+                // (mode & 0x10) is ignored unless bank 3[98] names slot + 1.
+                if (!c.dsif && (c.words[3] & 0x10) && ds_camera_locked_ &&
+                    variable(3, 98) != int(index + 1)) {
+                    return true;
+                }
+                set_sprite_transform(c.words[0], c.words[1], c.words[2], c.words[3]);
+            }
             scene_dirty_ = true;
             return true;
         }
@@ -1782,7 +1839,14 @@ bool SceneRunner::dispatch_sprite_command(const dc4::MesCommand& c) {
             return true;
         }
         if (c.raw_op == 0x8E) {
-            apply_dalsegno_camera(c.words[0], c.words[1], c.words[2], c.words[3]);
+            if (c.dsif) {
+                apply_dalsegno_camera(c.words[0], c.words[1], c.words[2], c.words[3]);
+                return true;
+            }
+            if (c.words[1] == 100) preserve_scene_ = false;
+            ds_camera_locked_ = true;
+            ds_pending_camera_ = {true, c.words[0], c.words[1], c.words[2], c.words[3], ds_pending_camera_duration_};
+            ds_pending_camera_duration_ = 0;
             return true;
         }
         if (c.raw_op == 0x7C || c.raw_op == 0x90 || c.raw_op == 0x91) {
@@ -1969,6 +2033,10 @@ bool SceneRunner::dispatch_sprite_command(const dc4::MesCommand& c) {
 bool SceneRunner::dispatch_camera_command(const dc4::MesCommand& c) {
     using K = dc4::CmdKind;
     if (c.kind == K::Words4 && c.opcode() == dc4::Opcode::CAMERA_DURATION) {
+        if (c.ds && !c.dsif && c.raw_op == 0x8A) {
+            ds_pending_camera_duration_ = c.words[0];
+            return true;
+        }
         camera_duration_ = c.words[0];
         return true;
     }
@@ -2003,6 +2071,7 @@ bool SceneRunner::dispatch_text_command(const dc4::MesCommand& c) {
         scene_dirty_ = true;
         return true;
     }
+    if (c.ds && !c.dsif) flush_dalsegno_camera();
     current_line_ = dalsegno_text(c.str);
     if (c.ds && !current_line_.empty() && !ds_dialogue_buttons_.empty())
         buttons_ = ds_dialogue_buttons_;
@@ -2056,11 +2125,15 @@ bool SceneRunner::advance_to_next_text() {
         if(c.dc2dm && c.opcode()==dc4::Opcode::CHECKPOINT && !auto_save_path_.empty() && save_load_allowed())
             save_state(auto_save_path_);
         if (dispatch_command(c, transfers)) {
-            if (script_wait_pending_ || scene_end_ || !pending_movie_.empty()) return false;
+            if (script_wait_pending_ || scene_end_ || !pending_movie_.empty()) {
+                flush_dalsegno_camera();
+                return false;
+            }
             if (!current_line_.empty()) { record_dialogue(); return true; }
             continue;
         }
     }
+    flush_dalsegno_camera();
     if (vm_.waiting_for_choice()) {
         speaker_ = prev_speaker;
         current_line_ = prev_line;
@@ -2542,6 +2615,7 @@ void SceneRunner::load_layer(int layer, const std::string& path) {
     if (dc4::is_dalsegno_version(mes_.version)) {
         img.native_placement = true;
         if (layer == 1) {
+            ds_screen_black_ = false;
             const auto existing = layers_.find(1);
             const bool keep_camera = preserve_scene_ && existing != layers_.end() &&
                 existing->second.native_placement &&
@@ -3842,6 +3916,9 @@ void SceneRunner::reset_camera() {
     camera_motion_.clear();
     ds_background_motion_.clear();
     ds_camera_layers_.clear();
+    ds_camera_locked_ = false;
+    ds_pending_camera_ = {};
+    ds_pending_camera_duration_ = 0;
     camera_scale_ = 1; camera_x_ = 512; camera_y_ = 288;
     scene_dirty_ = true;
 }
@@ -4043,7 +4120,7 @@ void SceneRunner::update(uint32_t elapsed_ms) {
 }
 
 void SceneRunner::finish_animations(bool finish_screen_effect) {
-    if (!is_dalsegno_if_profile_ || finish_screen_effect)
+    if (!is_dalsegno_profile_ || finish_screen_effect)
         update_dalsegno_camera(0, true);
     if (finish_screen_effect) {
         ds_lens_.elapsed_ms = ds_lens_.parameters.duration_ms;
@@ -4087,6 +4164,11 @@ void SceneRunner::compose_scene() {
     if (scene_dirty_) {
     std::fill(frame_.begin(), frame_.end(), 0);
     for (size_t i = 3; i < frame_.size(); i += 4) frame_[i] = 255;
+    if (ds_screen_black_) {
+        scene_frame_ = frame_;
+        scene_dirty_ = false;
+        return;
+    }
     for (auto& kv : layers_) {
         Image& l = kv.second;
         if (l.name.find("EFF") != std::string::npos) continue;  // particles
@@ -4346,7 +4428,8 @@ void SceneRunner::draw(int reveal_chars) {
                         else if (b.action == ":ql") source_x = 730;
                         else if (b.action == ":ds") source_x = 788;
                         else if (b.action == ":dl") source_x = 817;
-                        if (source_x >= 0) blit_chip(UiChip{b.x,b.y,source_x,182,28,27,26,true},255);
+                        const int sheet = is_dalsegno_if_profile_ ? 29 : 26;
+                        if (source_x >= 0) blit_chip(UiChip{b.x, b.y, source_x, 182, 28, 27, sheet, true}, 255);
                         continue;
                     }
                     if (dc2dm_ui_ && disabled && (b.action == ":qs" || b.action == ":ql" ||

@@ -541,7 +541,7 @@ void SceneRunner::draw_dalsegno_music() {
         else if (hover || focus) blit_chip(UiChip{356,y,0,208,710,51,music_sheet,true},255);
         if (font_) font_->rasterize_line(sjis_to_utf16(ds_music_titles_[size_t(track)]),374,y+46,
             &frame_,kScreenW,kScreenH,22,0xFFFFFF,false,0);
-        if (slot < 5) {
+        if (!is_dalsegno_if_profile_ && slot < 5) {
             auto pixel = frame_.begin() + (size_t(y + 57) * kScreenW + 356) * 4;
             constexpr uint8_t cyan[] = {130, 208, 234, 255};
             for (int x = 356; x < 1066; ++x, pixel += 4) std::copy_n(cyan, 4, pixel);
@@ -913,14 +913,22 @@ bool SceneRunner::handle_dalsegno_action(const std::string& action) {
 }
 
 bool SceneRunner::open_dalsegno_config() {
-    if (!dc4::is_dalsegno_version(mes_.version) || ds_replay_active_ || dalsegno_gallery_active() ||
+    const bool replay_blocked = ds_replay_active_ && !is_dalsegno_if_profile_;
+    if (!dc4::is_dalsegno_version(mes_.version) || replay_blocked || dalsegno_gallery_active() ||
         ds_name_pending_ || !ds_modal_buttons_.empty()) return false;
     if (!current_line_.empty()) {
         set_sidebar_visible(false);
         std::vector<uint8_t> state;
         if (!capture_state(&state, &last_error_)) return false;
+        const bool was_replay = ds_replay_active_;
+        const int replay_route = ds_replay_route_;
+        const int replay_page = ds_replay_page_;
         if (!load_script(dc4::resolve_asset(data_ + "/MES/config.mes"))) return false;
+        ds_replay_active_ = false;
         ds_config_return_ = std::move(state);
+        ds_config_return_replay_ = was_replay;
+        ds_config_return_route_ = replay_route;
+        ds_config_return_page_ = replay_page;
     } else if (has_label("config")) {
         if (!jump_to_label("config")) return false;
     } else if (!load_script(dc4::resolve_asset(data_ + "/MES/config.mes"))) return false;
@@ -937,9 +945,19 @@ bool SceneRunner::resume_dalsegno_config() {
     for (int i = 0; i < 20; ++i) settings[{93, i}] = variable(93, i);
     for (int bank : {94, 95}) for (int i = 0; i <= 50; ++i) settings[{bank, i}] = variable(bank, i);
     settings[{100, 49}] = variable(100, 49);
+    const bool restore_replay = ds_config_return_replay_;
+    const int replay_route = ds_config_return_route_;
+    const int replay_page = ds_config_return_page_;
     if (!restore_state(ds_config_return_)) return false;
     ds_config_return_.clear();
+    ds_config_return_replay_ = false;
     for (const auto& setting : settings) set_variable(setting.first.first, setting.first.second, setting.second);
+    if (restore_replay) {
+        ds_replay_active_ = true;
+        ds_replay_route_ = replay_route;
+        ds_replay_page_ = replay_page;
+        set_variable(9, 7, 1);
+    }
     return true;
 }
 

@@ -68,10 +68,10 @@ public:
     static constexpr int kNoW = 75;
     static constexpr int kNoH = 45;
 
-    static constexpr int kChkRelX = 140;
-    static constexpr int kChkRelY = 178;
-    static constexpr int kChkW = 170;
-    static constexpr int kChkH = 34;
+    static constexpr int kChkRelX = 158;
+    static constexpr int kChkRelY = 182;
+    static constexpr int kChkW = 151;
+    static constexpr int kChkH = 31;
 
     bool hit_yes(int x, int y) const;
     bool hit_no(int x, int y) const;

@@ -675,17 +675,201 @@ void dalsegno_and_dsif_choices(const fs::path& root) {
     str_cmd(entry_body, 0x45, "sce_set");
     pstr_cmd(entry_body, 0x3B, 0, "fd_cm1221a");
     str_cmd(entry_body, 0x49, "fd_cm1221a");
+    // start.mes + MESWIN.CRX + config.mes to verify DSIF replay toolbar buttons (sheet 29 dimmed Q.S/Q.L/Save/Load + enabled Config).
+    image(rdir / "GRP/SYSTEM/MESWIN.CRX", 920, 220, [](int x) { return 90 + (x % 120); });
+    auto words_cmd = [](std::vector<uint8_t>& out, uint8_t op, int a, int b, int c, int d) {
+        out.push_back(op);
+        for (int v : {a, b, c, d}) { out.push_back(uint8_t(v)); out.push_back(uint8_t(v >> 8)); }
+    };
+    std::vector<uint8_t> start_body;
+    pstr_cmd(start_body, 0x3C, 0, "SYSTEM\\MESWIN");
+    auto add_btn = [&](int x, int sx, const std::string& act) {
+        words_cmd(start_body, 0x69, x, 574, x + 28, 602);
+        str_cmd(start_body, 0x4E, act);
+        words_cmd(start_body, 0x6A, x, 574, sx, 154);
+        words_cmd(start_body, 0x6D, 28, 27, 29, 99);
+    };
+    add_btn(1060, 701, ":qs");
+    add_btn(1090, 730, ":ql");
+    add_btn(1150, 788, ":ds");
+    add_btn(1180, 817, ":dl");
+    add_btn(1210, 846, ":option");
+    start_body.insert(start_body.end(), {0x19, 6, 0});
+    write(rdir / "MES/start.mes", build_dsif_mes(start_body));
+    std::vector<uint8_t> cfg_body;
+    pstr_cmd(cfg_body, 0x42, 3, "retchk");
+    cfg_body.insert(cfg_body.end(), {0x09, 0, 0});
+    write(rdir / "MES/config.mes", build_dsif_mes(cfg_body));
     write(rdir / "MES/main.mes", {0,0,0,0, 0xA1,0xA1,0,0});
     write(rdir / "MES/sce_entry.mes", build_dsif_mes(entry_body));
     dc4scene::SceneRunner replay_scene(rdir.string());
     replay_scene.set_use_system_menu(false);
+    CHECK(replay_scene.load_ui_script((rdir / "MES/start.mes").string()));
     CHECK(replay_scene.load_script((rdir / "MES/sce_entry.mes").string()));
     replay_scene.advance_to_next_text();
     CHECK(replay_scene.jump_to_label("sce_set"));
     CHECK(replay_scene.advance_to_next_text() && replay_scene.current_line() == "IN_REPLAY");
+    CHECK(replay_scene.dalsegno_replay_active());
+    // Draw during DSIF replay: Q.S/Q.L/Save/Load must blit dimmed chips from sheet 29 (non-black) and Config (:option) must be enabled!
+    replay_scene.draw(-1);
+    const auto pixel_nonzero = [&](int x, int y) {
+        const size_t off = (size_t(y) * 1280 + x) * 4;
+        return replay_scene.frame()[off] > 0 || replay_scene.frame()[off + 1] > 0 || replay_scene.frame()[off + 2] > 0;
+    };
+    for (int bx : {1074, 1104, 1164, 1194, 1224}) CHECK(pixel_nonzero(bx, 588));
+    const auto* opt_hit = replay_scene.hit_test(1224, 588);
+    CHECK(opt_hit && *opt_hit == ":option");
+    CHECK(replay_scene.open_dalsegno_config());
+    CHECK(!replay_scene.dalsegno_replay_active() && replay_scene.dalsegno_back_action() == "retchk");
+    CHECK(replay_scene.resume_dalsegno_config());
+    CHECK(replay_scene.dalsegno_replay_active() && replay_scene.current_line() == "IN_REPLAY");
     // Natural end of DSIF replay loads sce_end.mes (NOT sc_end.mes) and lands cleanly on SCE_HM:menu!
     CHECK(replay_scene.advance_to_next_text());
     CHECK(replay_scene.last_error().empty() && replay_scene.current_line() == "REPLAY_MENU");
+}
+void dalsegno_camera_lock_and_effects(const fs::path& root) {
+    image(root / "GRP/BST/ame.CRX");
+    image(root / "GRP/BST/himari.CRX");
+    image(root / "GRP/BG/bg1.CRX", 1280, 720, [](int x) { return 40 + (x % 160); });
+    image(root / "GRP/BG/bg2.CRX", 1280, 720, [](int x) { return 120 + (x % 100); });
+    Script script;
+    const auto bg = [&](const std::string& name) {
+        script.bytes.push_back(0x42);
+        script.bytes.insert(script.bytes.end(), name.begin(), name.end());
+        script.bytes.push_back(0);
+    };
+    const auto show = [&](int idx, const std::string& s) {
+        script.bytes.insert(script.bytes.end(), {0x3D, uint8_t(idx)});
+        script.bytes.insert(script.bytes.end(), s.begin(), s.end());
+        script.bytes.push_back(0);
+    };
+    // Mirror ds_1129b_cm.mes lines 2150..2294:
+    // Initial 0.78 scale -> 8E(0, 170, -360, -180) BEFORE 7E + 3A + 0E(0,0) ->
+    // 7E(100, 524, 288, 17) must be ignored while camera-locked (Pair #1) ->
+    // 8A(1) + 8E(1, 100, 0, 0) restores 0.78 in 200ms and KEEPS camera lock ->
+    // 7E(100, 524, 288, 17) must still be ignored so Himari stays 0.78 (Pair #2).
+    script.slot(1, "BG\\bg1"); bg("BG\\bg1");
+    script.words(0x7E, 378, -40, 0, 0);
+    script.words(0x7E, -122, -40, 1, 0);
+    script.words(0x7E, 78, 494, 298, 16); script.slot(2, "BST\\ame"); show(0, ".");
+    script.words(0x7E, 78, 524, 288, 17); script.slot(3, "BST\\himari"); show(1, ".");
+    script.words(0x8E, 0, 170, -360, -180);
+    script.text("ZOOM1");
+    // New non-preserved BG clears lock, then deferred 8E precedes 7E/3A/0E(0,0).
+    script.bytes.insert(script.bytes.end(), {0x0E, 32, 0});
+    script.slot(1, "BG\\bg1"); bg("BG\\bg1");
+    script.words(0x8E, 0, 170, -360, -180);
+    script.words(0x7E, 78, 494, 298, 16); script.slot(2, "BST\\ame"); show(0, ".");
+    script.words(0x7E, 78, 524, 288, 17); script.slot(3, "BST\\himari"); show(1, ".");
+    script.bytes.insert(script.bytes.end(), {0x0E, 0, 0});
+    // Must be ignored because 8E locked 0x7E (mode & 0x10).
+    script.words(0x7E, 100, 524, 288, 17);
+    script.slot(3, "BST\\himari"); show(1, ".");
+    script.text("PAIR1");
+    // 8A(1) sets 200ms duration for 8E(1, 100, 0, 0); camera lock stays active!
+    script.words(0x8A, 1, 0, 0, 0);
+    script.words(0x8E, 1, 100, 0, 0);
+    script.bytes.insert(script.bytes.end(), {0x0E, 6, 0});
+    script.text("HUWAHH");
+    // Still locked -> 7E(100) ignored -> Himari stays 0.78!
+    script.words(0x7E, 100, 524, 288, 17);
+    script.slot(3, "BST\\himari"); show(1, ".");
+    script.text("PAIR2");
+    // Unlock via bank 3[98] == slot + 1 (2 for slot 1).
+    script.words(0x75, 3, 98, 2, 0);
+    script.words(0x7E, 90, 524, 288, 17);
+    script.words(0x75, 3, 98, 0, 0);
+    script.text("OVERRIDE");
+    // Non-preserved 42 clears lock; 7E(100) applies again.
+    script.slot(1, "BG\\bg2"); bg("BG\\bg2");
+    script.words(0x7E, 100, 524, 288, 17);
+    script.slot(3, "BST\\himari"); show(1, ".");
+    script.text("UNLOCKED");
+    // Slow zoom (8A 6 = 1200ms) keeps gliding across dialogue advance without snapping.
+    script.words(0x8A, 6, 0, 0, 0);
+    script.words(0x8E, 1, 160, -100, 80);
+    script.text("SLOW1");
+    script.text("SLOW2");
+    // Sprite reaction 0E 52,1 (hop), dialogue @bt1 bounce, white flash 0E 3,0, and 0E 2,0 fade-to-black -> 0E 0,0 fade-in.
+    script.slot(2, "BST\\ame"); show(0, ".");
+    script.bytes.insert(script.bytes.end(), {0x0E, 52, 1});
+    script.text("HOP");
+    script.text("@bt1BOUNCE");
+    script.bytes.insert(script.bytes.end(), {0x0E, 3, 0});
+    script.text("FLASH");
+    script.bytes.insert(script.bytes.end(), {0x0E, 2, 0, 0x0E, 32, 0});
+    script.slot(1, "BG\\bg1"); bg("BG\\bg1");
+    script.bytes.insert(script.bytes.end(), {0x0E, 0, 0});
+    script.text("AFTER_FADE");
+    script.save(root);
+
+    dc4scene::SceneRunner scene(root.string());
+    start(scene, root, true);
+    scene.set_variable(99, 10, 1);
+    scene.set_message_visible(false);
+    // ZOOM1: Himari zoomed to 1.52 (floor(170 * 0.78 * 1.15) / 100).
+    CHECK(near(scene.sprite(1).scale, 1.52));
+    // Deferred 8E + 0E(0,0) transition wait, then PAIR1 keeps Himari zoomed at 1.52!
+    CHECK(!scene.advance_to_next_text() && scene.waiting_for_time());
+    scene.update(1000);
+    CHECK(scene.advance_to_next_text() && scene.current_line() == "PAIR1");
+    CHECK(near(scene.sprite(1).scale, 1.52));
+    // HUWAHH: 8A(1) -> 200ms zoom-out (at 100ms halfway, at 200ms done!) + 0E 6,0 screen shake!
+    CHECK(scene.advance_to_next_text() && scene.current_line() == "HUWAHH");
+    CHECK(scene.animating());
+    scene.update(100);
+    CHECK(scene.sprite(1).scale > 0.85 && scene.sprite(1).scale < 1.45);
+    scene.update(100);
+    CHECK(near(scene.sprite(1).scale, 0.78));
+    // Capture & restore state AFTER zoom-out completed (ds_camera_layers_ empty, ds_camera_locked_ true!).
+    std::vector<uint8_t> saved;
+    std::string err;
+    CHECK(scene.capture_state(&saved, &err));
+    CHECK(saved[8] == 16);
+    CHECK(scene.restore_state(saved, &err));
+    // PAIR2: 7E(100) is STILL ignored -> Himari stays 0.78!
+    CHECK(scene.advance_to_next_text() && scene.current_line() == "PAIR2");
+    CHECK(near(scene.sprite(1).scale, 0.78));
+    // OVERRIDE via bank 3[98] == 2 allows 7E(90).
+    CHECK(scene.advance_to_next_text() && scene.current_line() == "OVERRIDE");
+    CHECK(near(scene.sprite(1).scale, 0.90));
+    // Non-preserved BG unlocks 7E(100).
+    CHECK(scene.advance_to_next_text() && scene.current_line() == "UNLOCKED");
+    CHECK(near(scene.sprite(1).scale, 1.00));
+    // SLOW1 -> SLOW2: 1200ms zoom continues smoothly across dialogue advance without snapping!
+    CHECK(scene.advance_to_next_text() && scene.current_line() == "SLOW1");
+    scene.update(300);
+    const float mid_slow = scene.sprite(1).scale;
+    CHECK(mid_slow > 1.05f && mid_slow < 1.80f);
+    CHECK(scene.advance_to_next_text() && scene.current_line() == "SLOW2");
+    CHECK(near(scene.sprite(1).scale, mid_slow));
+    scene.update(950);
+    CHECK(!scene.animating());
+    // HOP (0E 52,1) moves Ame up then returns.
+    CHECK(scene.advance_to_next_text() && scene.current_line() == "HOP");
+    CHECK(scene.sprite(0).moving());
+    scene.update(67);
+    CHECK(scene.sprite(0).position(1) < scene.sprite(0).cur_y);
+    scene.finish_animations();
+    // @bt1 dialogue bounce animates Ame during dialogue.
+    CHECK(scene.advance_to_next_text());
+    scene.update(50);
+    CHECK(scene.sprite(0).moving());
+    scene.finish_animations();
+    // FLASH (0E 3,0) brightens frame while active.
+    scene.draw(-1);
+    const auto before_flash = scene.frame();
+    CHECK(scene.advance_to_next_text() && scene.current_line() == "FLASH");
+    scene.update(20); scene.draw(-1);
+    CHECK(scene.frame()[0] > before_flash[0]);
+    scene.update(250);
+    // 0E 2,0 fades out to black (~333ms), then 0E 0,0 fades in from black!
+    CHECK(!scene.advance_to_next_text() && scene.waiting_for_time());
+    scene.update(350); scene.draw(-1);
+    CHECK(scene.frame()[(360 * 1280 + 640) * 4] == 0);
+    CHECK(!scene.advance_to_next_text() && scene.waiting_for_time());
+    scene.update(1000);
+    CHECK(scene.advance_to_next_text() && scene.current_line() == "AFTER_FADE");
 }
 }
 int main(int argc, char** argv) {
@@ -695,7 +879,7 @@ int main(int argc, char** argv) {
     } else if (argc > 1) {
         const auto captures = argc > 2 ? fs::path(argv[2]) : root / "real";
         real_camera(argv[1], captures);
-    } else { sprites(root / "sprites"); camera(root / "camera"); lens(root / "lens"); masked_transitions(root / "wipes"); screen_petals(root / "petals"); dsif_effects_and_motion(root / "dsif"); dalsegno_and_dsif_choices(root / "choices"); }
+    } else { sprites(root / "sprites"); camera(root / "camera"); lens(root / "lens"); masked_transitions(root / "wipes"); screen_petals(root / "petals"); dsif_effects_and_motion(root / "dsif"); dalsegno_and_dsif_choices(root / "choices"); dalsegno_camera_lock_and_effects(root / "ds_lock_fx"); }
     fs::remove_all(root);
     return failures ? 1 : 0;
 }

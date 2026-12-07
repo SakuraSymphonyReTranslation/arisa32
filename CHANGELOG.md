@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.0 - 2026-12-07
+
+[Bahasa Indonesia](docs/releases/v0.8.0/id.md) | [English](docs/releases/v0.8.0/en.md)
+
+- **D.S.i.F. -Dal Segno- in Future (`dalsegno_if`, `0xA1A1`)**: profil khusus lengkap mencakup Title, Extra, CG Gallery, Config, Save/Load dengan pratinjau thumbnail `64x36`, Backlog 4 tombol panah & jempol scroll, Scenario Replay (`sce_end.mes`, tombol Config aktif, ikon redup `Q.S`/`Q.L`/`Save`/`Load` dari sheet `29`), Music Mode 40 lagu tanpa garis ganda, pilihan dialog native `MESWIN.CRX`, tabel loop BGM 36 lagu `DSIF.EXE`, zoom kamera cepat/lambat (`0x8F`/`0x93`), transisi/getar layar `0x0F`, reaksi sprite, dan efek `PCK`.
+- **D.S. -Dal Segno- (`dalsegno`, `0x9F9A`)**: kunci kamera `ds_camera_locked_` (`DSAO.exe [+0x15F0C]`) dan antrean flush `0x8E` untuk semua slot karakter (save state v16, kompatibel v13–v15), durasi zoom `0x8A`, zoom lambat mulus antar baris dialog, transisi/getar/reaksi sprite `0x0E` (`1/2/3/4/5/6/17/51/52`), animasi dialog `@bt`/`@by`, pilihan dialog native `MESWIN.CRX`, dan jempol scroll Backlog selalu terlihat.
+- **D.C.4 Da Capo 4 & D.C.4 Plus Harmony**: merender gambar centang biru muda asli `ADVMENUCHIP.CRX` (`725, 60`) pada checkbox konfirmasi "Jangan tanya lagi", sorotan biru muda saat disentuh/hover, reset hover sentuhan di Android, dan penyimpanan preferensi `bank 93` saat dikonfirmasi dengan YES.
+
 ## 0.7.9 - 2026-12-06
 
 [Bahasa Indonesia](docs/releases/v0.7.9/id.md) | [English](docs/releases/v0.7.9/en.md)

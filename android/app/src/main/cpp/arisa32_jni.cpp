@@ -1501,8 +1501,8 @@ Java_org_dc4engine_Dc4Activity_dc4MenuTouch(JNIEnv* env,jobject,jint action,jint
     const auto before = e->menu.page();
     if (action == 0) {e->menu_down = true; e->menu.pointer_down(x,y);}
     else if (action == 2 && e->menu_down) result = menu_action(e,e->menu.pointer_move(x,y));
-    else if (action == 1) {e->menu_down = false; result = menu_action(e,e->menu.pointer_up(x,y));}
-    else if (action == 3) {e->menu_down = false; e->menu.cancel_pointer();}
+    else if (action == 1) {e->menu_down = false; e->menu_x = e->menu_y = -1; result = menu_action(e,e->menu.pointer_up(x,y));}
+    else if (action == 3) {e->menu_down = false; e->menu_x = e->menu_y = -1; e->menu.cancel_pointer();}
     if (e->menu_open) menu_page_changed(e,before);
     if (e->movie_suspended && (!e->menu_open || e->menu.page() != dc4ui::SystemMenuPage::Config)) {
         e->movie_suspended = false; e->movie.set_paused(false); e->movie_frame_serial = UINT64_MAX; e->tick = Clock::now();
@@ -1573,9 +1573,9 @@ Java_org_dc4engine_Dc4Activity_dc4ConfirmTouch(JNIEnv* env,jobject,jint action,j
     Engine* e=g_engine;if(!e||e->paused||!e->confirm.active())return env->NewStringUTF("");
     e->confirm_x=x;e->confirm_y=y;
     if(action==0){e->confirm_down=true;e->confirm.pointer_down(x,y);}
-    else if(action==3){e->confirm_down=false;e->confirm.cancel_pointer();}
+    else if(action==3){e->confirm_down=false;e->confirm_x=e->confirm_y=-1;e->confirm.cancel_pointer();}
     else if(action==1){
-        e->confirm_down=false;auto result=e->confirm.pointer_up(x,y);
+        e->confirm_down=false;e->confirm_x=e->confirm_y=-1;auto result=e->confirm.pointer_up(x,y);
         if(result!=dc4ui::ConfirmResult::None)return env->NewStringUTF(answer_confirm(e,result==dc4ui::ConfirmResult::Yes).c_str());
     }
     return env->NewStringUTF("");
@@ -2066,6 +2066,7 @@ Java_org_dc4engine_Dc4Activity_dc4SlotsTouch(JNIEnv* env, jobject, jint action, 
         e->save_screen.cancel_pointer();
     } else if (action == 1) {
         e->save_down = false;
+        e->save_mx = e->save_my = -1;
         const auto selected = e->save_screen.pointer_up(x, y);
         using Action = dc4ui::SaveActionType;
         switch (selected.type) {

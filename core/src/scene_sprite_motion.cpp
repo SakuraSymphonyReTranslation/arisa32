@@ -109,7 +109,15 @@ void SceneRunner::queue_sprite_slide(uint16_t x, uint16_t y, uint16_t target, ui
                       int(int16_t(y)) + (relative ? s.relative_y : 0), mode ? mode * 6u : 60u);
 }
 
-void SceneRunner::apply_dalsegno_camera(uint16_t mode, uint16_t scale_pct, uint16_t x, uint16_t y) {
+void SceneRunner::flush_dalsegno_camera() {
+    if (!ds_pending_camera_.active) return;
+    const auto pending = ds_pending_camera_;
+    ds_pending_camera_ = {};
+    apply_dalsegno_camera(pending.mode, pending.scale_pct, pending.x, pending.y, pending.duration);
+}
+
+void SceneRunner::apply_dalsegno_camera(uint16_t mode, uint16_t scale_pct, uint16_t x, uint16_t y,
+                                        uint16_t duration_override) {
     if (mode > 3 || !scale_pct) return;
     ds_background_motion_.clear();
     for (int index = -1; index < 4; ++index) {
@@ -163,8 +171,9 @@ void SceneRunner::apply_dalsegno_camera(uint16_t mode, uint16_t scale_pct, uint1
                 motion.to_y = std::trunc(motion.to_y + (layer.base_y - int16_t(y)) * position_scale);
             }
         }
+        const uint16_t duration = duration_override ? duration_override : camera_duration_;
         motion.duration_ms = animation_enabled_ && effects_enabled_ && (mode == 1 || mode == 3) ?
-            camera_duration_ * 12.0 * 1000 / 60 : 0;
+            duration * 12.0 * 1000 / 60 : 0;
         motion.elapsed_ms = -1;
     }
     update_dalsegno_camera(0);
@@ -269,7 +278,7 @@ bool SceneRunner::collect_dialogue_command(const dc4::MesCommand& c) {
 
 void SceneRunner::schedule_dialogue_actions() {
     dialogue_actions_.clear(); dialogue_action_ms_ = 0;
-    if (!dc4_message_faces() && !is_dalsegno_if_profile_) return;
+    if (!dc4_message_faces() && !is_dalsegno_profile_) return;
     size_t prefix_bytes = 0;
     int delay = 0;
     for (size_t i = 0; i < current_line_.size();) {
@@ -327,7 +336,7 @@ void SceneRunner::run_dialogue_action(int kind, int index) {
         auto& s = sprites_[size_t(index)];
         s.finish_motion();
         const int x = s.cur_x, y = s.cur_y;
-        if (is_dalsegno_if_profile_ && kind == 0) {
+        if (is_dalsegno_profile_ && kind == 0) {
             queue_sprite_move(size_t(index), x, y - 16, 4);
             queue_sprite_move(size_t(index), x, y, 4);
             queue_sprite_move(size_t(index), x, y - 8, 3);

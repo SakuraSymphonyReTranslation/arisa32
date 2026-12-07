@@ -243,6 +243,7 @@ const auto dalsegno = [] {
         {0x7C, Opcode::SPRITE_TRANSFORM},
         {0x7E, Opcode::SPRITE_EFFECT},
         {0x80, Opcode::SPRITE_SLIDE},
+        {0x8A, Opcode::CAMERA_DURATION},
         {0x8E, Opcode::SPRITE_SLIDE},
         {0x90, Opcode::SPRITE_TRANSFORM},
         {0x91, Opcode::SPRITE_TRANSFORM},

@@ -508,7 +508,9 @@ private:
     void draw_dc2pc_choices();
     UiButton dc2pc_choice_button(size_t index) const;
     void apply_camera(uint16_t mode, uint16_t scale_pct, uint16_t x, uint16_t y);
-    void apply_dalsegno_camera(uint16_t mode, uint16_t scale_pct, uint16_t x, uint16_t y);
+    void apply_dalsegno_camera(uint16_t mode, uint16_t scale_pct, uint16_t x, uint16_t y,
+                               uint16_t duration_override = 0);
+    void flush_dalsegno_camera();
     void update_dalsegno_camera(double elapsed_ms, bool finish = false);
     void reset_camera();
     void queue_sprite_slide(uint16_t x, uint16_t y, uint16_t target, uint16_t mode);
@@ -761,6 +763,8 @@ private:
     std::vector<UiButton> ds_name_buttons_;
     std::vector<UiChip> ds_upper_chips_;
     std::vector<uint8_t> ds_config_return_;
+    bool ds_config_return_replay_ = false;
+    int ds_config_return_route_ = 0, ds_config_return_page_ = 0;
     bool ds_music_active_ = false, ds_music_building_ = false, ds_music_drag_ = false;
     bool ds_music_has_title_ = false;
     int ds_music_track_ = 0, ds_music_scroll_ = 0, ds_music_repeat_ = 0;
@@ -827,6 +831,15 @@ private:
         CameraMotion motion;
     };
     std::map<int, DsCameraLayer> ds_camera_layers_;
+    // DSAO.exe [+0x15F0C]: 0x8E locks subsequent 0x7E (mode & 0x10) scale writes
+    // until a non-preserved 0x42 background or 0x35 reset, and defers camera
+    // application until the end of the current command batch.
+    bool ds_camera_locked_ = false;
+    struct DsPendingCamera {
+        bool active = false;
+        uint16_t mode = 0, scale_pct = 0, x = 0, y = 0, duration = 0;
+    } ds_pending_camera_;
+    uint16_t ds_pending_camera_duration_ = 0;
     uint16_t camera_duration_ = 5; // MES 0x99, native default 5 * 12 updates
     bool animation_enabled_ = false;
     bool effects_enabled_ = true;
@@ -847,6 +860,7 @@ private:
     bool transition_active_ = false;
     bool transition_pending_ = false;
     bool ds_keep_transition_snap_ = false;
+    bool ds_screen_black_ = false;
     bool ds_fade_out_pending_ = false;
     int ds_fade_out_frames_ = 24;
     struct DsScreenShake {

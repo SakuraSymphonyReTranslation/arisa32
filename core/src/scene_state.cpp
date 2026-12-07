@@ -256,6 +256,7 @@ bool SceneRunner::capture_state(std::vector<uint8_t>* bytes, std::string* captur
         if (!bytes) throw std::runtime_error("missing snapshot destination");
         if (!pending_movie_.empty() || script_wait_pending_ || !screen_effect_.empty())
             throw std::runtime_error("wait for the current movie or timed sequence to finish before saving");
+        flush_dalsegno_camera();
         dc4::MesVmSnapshot snapshot;
         std::string error;
         if (!vm_.capture_snapshot(&snapshot, &error)) throw std::runtime_error(error);
@@ -378,6 +379,7 @@ bool SceneRunner::capture_state(std::vector<uint8_t>* bytes, std::string* captur
                 out.u32(uint32_t(chip.sheet)); out.flag(chip.valid);
             }
         }
+        const bool save_ds_camera_lock = ds && !dc4::is_dalsegno_if_version(mes_.version) && ds_camera_locked_;
         if (ds) {
             out.u32(uint32_t(layers_.size()));
             for (const auto& layer : layers_) {
@@ -402,11 +404,12 @@ bool SceneRunner::capture_state(std::vector<uint8_t>* bytes, std::string* captur
                 out.number(motion.to_x); out.number(motion.to_y); out.number(motion.to_scale);
                 out.number(motion.elapsed_ms); out.number(motion.duration_ms);
             }
+            if (save_ds_camera_lock) out.flag(ds_camera_locked_);
         }
         if (out.bytes.size() > kMaxSave) throw std::runtime_error("save exceeds size limit");
         Writer header;
         header.bytes.insert(header.bytes.end(), kMagic, kMagic + 8);
-        header.u32(ds ? 15 : ty ? 12 : save_motion ? 11 : save_effects ? 9 : save_priority ? 8 : dc2dm_ending_reference_valid_ ? 6 : 5);
+        header.u32(save_ds_camera_lock ? 16 : ds ? 15 : ty ? 12 : save_motion ? 11 : save_effects ? 9 : save_priority ? 8 : dc2dm_ending_reference_valid_ ? 6 : 5);
         header.u32(uint32_t(out.bytes.size())); header.u64(checksum(out.bytes));
         header.bytes.insert(header.bytes.end(), out.bytes.begin(), out.bytes.end());
         *bytes = std::move(header.bytes);
@@ -1134,6 +1137,7 @@ bool SceneRunner::restore_dalsegno_pc_save(const std::vector<uint8_t>& bytes, st
                 candidate.ds_camera_layers_.emplace(index,camera);
             }
         }
+        candidate.ds_camera_locked_ = !candidate.ds_camera_layers_.empty();
         auto audio=candidate.scene_audio_.capture_snapshot(); candidate.scene_audio_.load_names();
         auto normal=[](std::string value) {
             std::replace(value.begin(),value.end(),'\\','/'); value=dc4::save_lower(value);
@@ -1826,7 +1830,7 @@ struct StateRestore {
         if (std::memcmp(bytes.data(), kMagic, 8)) throw std::runtime_error("not a dc4engine save");
         Reader header{bytes, 8};
         version = header.u32();
-        if (version < 1 || version > 15) throw std::runtime_error("unsupported save version");
+        if (version < 1 || version > 16) throw std::runtime_error("unsupported save version");
         if (header.u32() != bytes.size() - 24) throw std::runtime_error("invalid save payload length");
         const uint64_t expected_checksum = header.u64();
         payload.assign(bytes.begin() + 24, bytes.end());
@@ -2285,6 +2289,7 @@ struct StateRestore {
                 throw std::runtime_error("invalid Dal Segno camera animation");
             candidate.ds_camera_layers_.emplace(index, layer);
         }
+        candidate.ds_camera_locked_ = version >= 16 ? in.flag() : !candidate.ds_camera_layers_.empty();
     }
 
     static void merge_dalsegno_profile_vars(const SceneRunner& owner, const SceneRunner& candidate,
@@ -2322,6 +2327,9 @@ struct StateRestore {
         owner.camera_duration_ = camera_duration; owner.camera_motion_ = std::move(camera_motion);
         owner.ds_background_motion_ = std::move(candidate.ds_background_motion_);
         owner.ds_camera_layers_ = std::move(candidate.ds_camera_layers_);
+        owner.ds_camera_locked_ = candidate.ds_camera_locked_;
+        owner.ds_pending_camera_ = {};
+        owner.ds_pending_camera_duration_ = 0;
         owner.scene_end_ = h.ended; owner.message_visible_ = h.message_visible; owner.preserve_scene_ = h.preserve_scene;
         owner.reset_restore_transients();
         owner.dialogue_actions_ = std::move(candidate.dialogue_actions_);
@@ -2433,6 +2441,7 @@ void SceneRunner::reset_restore_transients() {
     screen_effect_.clear(); screen_effect_atlas_ = {}; mask_ = {};
     ds_petals_ = {};
     transition_active_ = transition_pending_ = false; transition_snap_.clear();
+    ds_screen_black_ = false;
     ds_break_ = {};
     dc2pc_transition_active_ = dc2pc_present_pending_ = dc2pc_black_ = false;
     dc2ty_draw_pending_ = false;

@@ -280,5 +280,65 @@ void dsif_confirm() {
     std::error_code ec;
     if (fs::weakly_canonical(root, ec) == root && !ec && root.parent_path() == parent) fs::remove_all(root, ec);
 }
+void dc4_checkbox_rendering() {
+    dc4scene::Image chip;
+    chip.w = 800; chip.h = 481;
+    chip.rgba.resize(size_t(chip.w) * chip.h * 4);
+    for (int y = 0; y < chip.h; ++y) {
+        for (int x = 0; x < chip.w; ++x) {
+            const size_t at = (size_t(y) * chip.w + x) * 4;
+            chip.rgba[at] = uint8_t(x % 251);
+            chip.rgba[at + 1] = uint8_t(y % 251);
+            chip.rgba[at + 2] = uint8_t((x + y) % 251);
+            chip.rgba[at + 3] = 255;
+        }
+    }
+    ConfirmDialog d;
+    d.set_chip(chip);
+    d.set_language(dc4::Language::Indonesian);
+    std::array<int, size_t(ConfirmKind::Count)> prefs{};
+    d.set_preferences([&](ConfirmKind k) { return prefs[size_t(k)]; },
+                      [&](ConfirmKind k) { prefs[size_t(k)] = 1; });
+    CHECK(d.open(ConfirmKind::Load));
+    const dc4scene::FontRenderer font;
+    std::vector<uint8_t> frame(1280 * 720 * 4, 0);
+    const auto matches = [&](int x, int y, int sx, int sy) {
+        const size_t at = (size_t(y) * 1280 + x) * 4;
+        return frame[at] == sx % 251 && frame[at + 1] == sy % 251 && frame[at + 2] == (sx + sy) % 251;
+    };
+    const int chk_x = ConfirmDialog::kBoxX + ConfirmDialog::kChkRelX;
+    const int chk_y = ConfirmDialog::kBoxY + ConfirmDialog::kChkRelY;
+    // Unchecked + not hovered: normal white box (435, 180), NO checkmark at (chk_x+2, chk_y-4).
+    d.draw(-1, -1, false, font, &frame);
+    CHECK(matches(chk_x + 50, chk_y + 10, 435 + 50, 180 + 10));
+    CHECK(!matches(chk_x + 2, chk_y - 4, 725, 60));
+    // Unchecked + hovered: cyan hover box (587, 180), NO checkmark.
+    std::fill(frame.begin(), frame.end(), 0);
+    d.draw(chk_x + 10, chk_y + 10, false, font, &frame);
+    CHECK(matches(chk_x + 50, chk_y + 10, 587 + 50, 180 + 10));
+    CHECK(!matches(chk_x + 2, chk_y - 4, 725, 60));
+    // Toggle ON + mouse away: normal white box (435, 180) + checkmark overlay (725, 60) at (chk_x+2, chk_y-4)!
+    d.pointer_down(chk_x + 10, chk_y + 10);
+    CHECK(d.pointer_up(chk_x + 10, chk_y + 10) == ConfirmResult::None);
+    CHECK(d.dont_confirm());
+    std::fill(frame.begin(), frame.end(), 0);
+    d.draw(-1, -1, false, font, &frame);
+    CHECK(matches(chk_x + 50, chk_y + 10, 435 + 50, 180 + 10));
+    CHECK(matches(chk_x + 2, chk_y - 4, 725, 60));
+    // Toggle OFF: checkmark disappears again.
+    d.pointer_down(chk_x + 10, chk_y + 10);
+    CHECK(d.pointer_up(chk_x + 10, chk_y + 10) == ConfirmResult::None);
+    CHECK(!d.dont_confirm());
+    std::fill(frame.begin(), frame.end(), 0);
+    d.draw(-1, -1, false, font, &frame);
+    CHECK(!matches(chk_x + 2, chk_y - 4, 725, 60));
+    // Re-check and press Yes -> suppresses future Load confirmations.
+    d.pointer_down(chk_x + 10, chk_y + 10);
+    CHECK(d.pointer_up(chk_x + 10, chk_y + 10) == ConfirmResult::None);
+    d.pointer_down(ConfirmDialog::kBoxX + ConfirmDialog::kYesRelX + 10, ConfirmDialog::kBoxY + ConfirmDialog::kYesRelY + 10);
+    CHECK(d.pointer_up(ConfirmDialog::kBoxX + ConfirmDialog::kYesRelX + 10, ConfirmDialog::kBoxY + ConfirmDialog::kYesRelY + 10) == ConfirmResult::Yes);
+    CHECK(prefs[size_t(ConfirmKind::Load)] == 1);
+    CHECK(!d.open(ConfirmKind::Load));
 }
-int main(){dialog();scene_replay_prompt();saves();dc2dm();dc2dm(true);dsif_confirm();return failures?1:0;}
+}
+int main(){dialog();scene_replay_prompt();saves();dc2dm();dc2dm(true);dsif_confirm();dc4_checkbox_rendering();return failures?1:0;}

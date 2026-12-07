@@ -540,26 +540,37 @@ void ConfirmDialog::draw(int mouse_x, int mouse_y, bool down,
     }
 
     // 4. Checkbox row: [ ] 確認をしない / Jangan tanya lagi / Don't ask again
-    const int chk_sx = dont_confirm_ ? 588 : 436;
+    // Native DC4/DC4PH start.mes (ADVMENUCHIP.CRX):
+    //   normal:    (435, 180, 151, 31) at (kBoxX + 158, kBoxY + 182)
+    //   hover:     (587, 180, 151, 31) at (kBoxX + 158, kBoxY + 182)
+    //   checkmark: (725,  60,  35, 29) at (kBoxX + 160, kBoxY + 178)
+    const bool hover_chk = hit_checkbox(mouse_x, mouse_y);
+    const int chk_sx = hover_chk ? 587 : 435;
     const int chk_x = kBoxX + kChkRelX;
     const int chk_y = kBoxY + kChkRelY;
-    if (chip_.valid() && chip_.w >= 760 && chip_.h >= 210) {
+    if (chip_.valid() && chip_.w >= 760 && chip_.h >= 211) {
         if (language_ == dc4::Language::Japanese || language_ == dc4::Language::Indonesian) {
-            blit_subimage(chip_, chk_sx, 181, 149, 28, chk_x, chk_y, frame);
+            blit_subimage(chip_, chk_sx, 180, 151, 31, chk_x, chk_y, frame);
         } else {
-            // Blit authentic 28x28 stylized checkbox icon from game asset
-            blit_subimage(chip_, chk_sx, 181, 28, 28, chk_x, chk_y, frame);
+            blit_subimage(chip_, chk_sx, 180, 31, 31, chk_x, chk_y, frame);
             const auto label = language_ == dc4::Language::English ? u"Don't ask again" : u"確認をしない";
-            draw_text(font, label, chk_x + 34, chk_y + 3, 18, 0xFFFFFF, frame, 0x0088F9);
+            draw_text(font, label, chk_x + 34, chk_y + 4, 18, 0xFFFFFF, frame, 0x0088F9);
+        }
+        if (dont_confirm_) {
+            blit_subimage(chip_, 725, 60, 35, 29, chk_x + 2, chk_y - 4, frame);
         }
     } else {
-        stroke_rect(chk_x + 4, chk_y + 4, 20, 20, 2, 0x0090D0, 255, frame);
+        fill_rect(chk_x + 4, chk_y + 4, 22, 22, hover_chk ? 0x00F0FF : 0xFFFFFF, 255, frame);
+        stroke_rect(chk_x + 4, chk_y + 4, 22, 22, 2, 0x0090D0, 255, frame);
         if (dont_confirm_) {
-            fill_rect(chk_x + 8, chk_y + 8, 12, 12, 0x00C0FF, 255, frame);
+            for (int i = 0; i < 6; ++i)
+                fill_rect(chk_x + 8 + i, chk_y + 14 + i, 3, 3, 0x45C8F5, 255, frame);
+            for (int i = 0; i < 12; ++i)
+                fill_rect(chk_x + 13 + i, chk_y + 19 - i, 3, 3, 0x45C8F5, 255, frame);
         }
         const auto label = language_ == dc4::Language::English ? u"Don't ask again" :
                            language_ == dc4::Language::Indonesian ? u"Jangan tanya lagi" : u"確認をしない";
-        draw_text(font, label, chk_x + 34, chk_y + 3, 18, 0xFFFFFF, frame, 0x0088F9);
+        draw_text(font, label, chk_x + 34, chk_y + 4, 18, 0xFFFFFF, frame, 0x0088F9);
     }
 }
 
