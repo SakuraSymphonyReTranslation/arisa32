@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.2 - 2026-12-11
+
+[Bahasa Indonesia](docs/releases/v0.8.2/id.md) | [English](docs/releases/v0.8.2/en.md)
+
+- D.S. -Dal Segno- 18+ dan All Age memakai profil dan folder save terpisah. Skrip MES dan executable PC membantu mengenali edisi. Slot native memakai awalan `DSAO` dan `DST`.
+- Menu **Name** D.C.P.C. di Android mendukung nama depan kustom, dengan pilihan **Bawaan** (純一) dan **Junichi**.
+- Impor ZIP di Android memeriksa judul dan edisi sebelum mengganti berkas save. ZIP lama tetap bisa diimpor jika metadata atau nama slot native mengidentifikasi judul dan edisi yang dipilih.
+
 ## 0.8.1 - 2026-12-10
 
 [Bahasa Indonesia](docs/releases/v0.8.1/id.md) | [English](docs/releases/v0.8.1/en.md)

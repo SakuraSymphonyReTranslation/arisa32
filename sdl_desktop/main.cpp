@@ -292,11 +292,21 @@ fs::path dcpc_save_directory(const fs::path& data) {
     return target;
 }
 
-fs::path save_directory(const std::string& data = "") {
+fs::path save_directory(const std::string& data, const std::string& overlay = {}) {
     if (const char* env = save_directory_override()) return fs::absolute(env);
     if (!data.empty()) {
         const fs::path data_path(data);
         if (dc4::is_dcpc_game(data)) return dcpc_save_directory(data_path);
+        if (dc4::dalsegno_game_version(data) == dc4::kDalSegnoAllAgeMesVersion) {
+            const auto patch = fs::u8path(overlay);
+            const bool local_patch = !patch.empty() &&
+                fs::weakly_canonical(patch).parent_path() == fs::weakly_canonical(data_path).parent_path();
+            const auto& save_data = local_patch ? patch : data_path;
+            const auto existing = dc4::resolve_original_asset(save_data.u8string(), "savedata");
+            const auto target = existing.empty() ? save_data / "savedata" : fs::u8path(existing);
+            fs::create_directories(target);
+            return target;
+        }
         dc4::MesFile main_script;
         const bool native_saves = main_script.load_file(dc4::resolve_asset((data_path / "MES/main.mes").string())) &&
             !dc4::native_save_prefix(main_script.version).empty();
@@ -648,8 +658,11 @@ int run(const Options& o) {
         }
     }
     printf("AdvData: %s\n", data.c_str());
+    if (!dc4::configure_resources(data, overlay, o.encoding)) {
+        fprintf(stderr, "Ignoring a patch from a different Dal Segno edition: %s\n", overlay.c_str());
+        overlay.clear();
+    }
     if (!overlay.empty()) printf("Overlay: %s\n", overlay.c_str());
-    dc4::configure_resources(data, overlay, o.encoding);
     if (!o.lang.empty()) {
         std::string l = o.lang;
         std::transform(l.begin(), l.end(), l.begin(), [](unsigned char c) { return char(std::tolower(c)); });
@@ -740,7 +753,7 @@ int run(const Options& o) {
     };
     fs::path profile_dir;
     try {
-        profile_dir = save_directory(data);
+        profile_dir = save_directory(data, overlay);
         if (scripted_dcpc && o.shot.empty() && !save_directory_override())
             dc4::migrate_dcpc_saves(fs::u8path(data), profile_dir);
     } catch (const std::exception& failure) {
@@ -842,6 +855,7 @@ int run(const Options& o) {
         }
         if (scripted_dcpc) {
             const std::string directory = profile_allowed ? profile_dir.u8string() : "";
+            rebuilt->load_dcpc_given_name(directory);
             rebuilt->load_dcpc_system_voice(directory);
             if (!rebuilt->load_dcpc_gallery_progress(directory, &err))
                 fprintf(stderr, "D.C.P.C. gallery: %s\n", err.c_str());
@@ -1181,7 +1195,7 @@ int run(const Options& o) {
             std::string(load ? "Load" : "Save") + " - slot " + std::to_string(slot + 1);
         bool preview_ok = true;
         try {
-            const fs::path directory = save_directory(data);
+            const fs::path directory = save_directory(data, overlay);
             if (!engine_save_directory_allowed(directory, data)) {
                 notify("Set DC4_SAVE_DIR to a separate directory for emulator saves"); return;
             }
@@ -1250,7 +1264,7 @@ int run(const Options& o) {
         save_screen.set_mode(load ? dc4ui::SaveMode::Load : dc4ui::SaveMode::Save);
         save_screen.cancel_pointer();
         try {
-            const fs::path directory = save_directory(data);
+            const fs::path directory = save_directory(data, overlay);
             if (!engine_save_directory_allowed(directory, data)) {
                 notify("Set DC4_SAVE_DIR to a separate directory for emulator saves"); return;
             }
@@ -2053,7 +2067,7 @@ int run(const Options& o) {
                     else if (scene && scene->waiting_for_choice()) {
                         const int choice = scene->choice_at(mx, my);
                         if (choice >= 0) select_choice(size_t(choice));
-                    } else if (!scene || (scene->save_format_version() & 0xFFFF) != 0x9F9A ||
+                    } else if (!scene || !dc4::is_dalsegno_base_version(scene->save_format_version()) ||
                                !scene->current_line().empty() || scene->buttons().empty()) advance();
                     update_title();
                 }
@@ -2123,7 +2137,7 @@ int run(const Options& o) {
                 continue;
             }
             if (event.key.repeat) continue;
-            if (scene && (scene->save_format_version() & 0xFFFF) == 0x9F9A) {
+            if (scene && dc4::is_dalsegno_base_version(scene->save_format_version())) {
                 const auto back = scene->dalsegno_back_action();
                 if (key == SDLK_ESCAPE && !back.empty()) { action(back); continue; }
                 using UiKey = dc4scene::SceneRunner::UiKey;

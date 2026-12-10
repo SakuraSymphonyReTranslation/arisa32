@@ -28,7 +28,8 @@ public final class DalSegnoInFutureProfile implements GameProfile {
     @Override
     public boolean matches(File dataRoot, String pathLower) {
         if (dataRoot == null && pathLower == null) return false;
-        if (hasNativeScenario(dataRoot)) return true;
+        String edition = DalSegnoProfile.detectedEditionId(dataRoot);
+        if (edition != null) return ID.equals(edition);
         String p = GameDataFiles.pathHint(dataRoot, pathLower);
         if (isExcludedGamePath(p)) return false;
         if (dataRoot != null) {
@@ -47,13 +48,6 @@ public final class DalSegnoInFutureProfile implements GameProfile {
         return p.contains("plus harmony") || p.contains("dc4") || p.contains("da capo") || p.contains("d.c.")
                 || Dc4Profile.kirikiriTitle(p) != null || p.contains("dc3") || p.contains("dc2")
                 || p.contains("dcpc") || p.contains("dcas") || p.contains("dcdx") || p.contains("dsao");
-    }
-
-    static boolean hasNativeScenario(File root) {
-        if (root == null) return false;
-        File mes = GameDataFiles.child(root, "MES");
-        if (!mes.isDirectory()) mes = GameDataFiles.child(GameDataFiles.child(root, "AdvData"), "MES");
-        return DalSegnoProfile.hasMesVersion(GameDataFiles.child(mes, "main.mes"), 0xA1, 0xA1);
     }
 
     @Override

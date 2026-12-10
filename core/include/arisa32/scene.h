@@ -44,6 +44,8 @@ constexpr int kDcpcCanvasH = 600;
 constexpr int kDcpcViewportW = kScreenH * kDcpcCanvasW / kDcpcCanvasH;
 constexpr int kDcpcViewportLeft = (kScreenW - kDcpcViewportW) / 2;
 constexpr int kDcpcSaveIconCount = 18;
+constexpr size_t kDcpcMaxGivenNameCharacters = 10;
+constexpr size_t kDcpcMaxGivenNameBytes = 2 * kDcpcMaxGivenNameCharacters;
 
 struct DcpcSaveMetadata {
     int character_icon = -1;
@@ -343,6 +345,10 @@ public:
     const Image* dcpc_gallery_image();
     bool load_dcpc_gallery_progress(const std::string& directory, std::string* error = nullptr);
     void load_dcpc_system_voice(const std::string& directory);
+    void load_dcpc_given_name(const std::string& directory);
+    std::string dcpc_default_given_name() const;
+    std::string dcpc_given_name();
+    bool set_dcpc_given_name(const std::string& name);
     // Hosts keep updating while a script wait is pending, then advance once
     // script_ready() is true. Input can finish a skippable wait/credit sequence.
     bool waiting_for_time() const {
@@ -713,6 +719,8 @@ private:
     bool dispatch_sprite_command(const dc4::MesCommand& c);
     bool dispatch_camera_command(const dc4::MesCommand& c);
     bool dispatch_text_command(const dc4::MesCommand& c);
+    static constexpr const char* kDcpcGivenNameMarker = "$n";
+    std::string dcpc_inherited_given_name();
     std::string expand_dcpc_given_name(std::string text);
     bool replay_action_disabled(const std::string& action) const;
 
@@ -762,6 +770,7 @@ private:
     std::string pending_movie_, input_skip_label_;
     bool pending_movie_is_effect_ = false;
     bool is_dc4_or_dc4ph_ = false;
+    uint32_t dalsegno_game_version_ = 0;
     bool is_dalsegno_profile_ = false;
     bool is_dalsegno_if_profile_ = false;
     bool is_dc2pc_profile_ = false;
@@ -892,7 +901,9 @@ private:
     std::vector<std::string> dcpc_cg_names_;
     std::map<std::string, uint16_t> dcpc_cg_ids_;
     std::map<std::string, uint16_t> dcpc_replay_ids_;
-    std::string dcpc_given_name_;
+    std::filesystem::path dcpc_given_name_path_;
+    std::string dcpc_native_given_name_, dcpc_given_name_override_;
+    bool dcpc_native_given_name_loaded_ = false;
     std::array<int16_t, 4> dcpc_sprite_positions_{};
     std::array<int16_t, 2> dcpc_background_offset_{};
     struct DcpcPan {

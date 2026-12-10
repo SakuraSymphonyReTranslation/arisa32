@@ -191,13 +191,16 @@ Standalone export checks (Java 11+ and Android SDK; no device required):
 ```powershell
 javac -encoding UTF-8 -cp "$env:LOCALAPPDATA/Android/Sdk/platforms/android-36/android.jar" -d build/java-export-check `
   android/app/src/main/java/org/dc4engine/SaveArchive.java `
+  (Get-ChildItem android/app/src/main/java/org/dc4engine/profile/*.java).FullName `
   tests/android/ExportChecks.java
 java -cp build/java-export-check org.dc4engine.ExportChecks
 ```
 
 These check both companion modes across DC2PC/DC4/Plus Harmony filenames,
 mixed-case extensions, retained save/profile/preview bytes, source preservation,
-round trips into fresh directories, progress and failed/empty exports.
+round trips into fresh directories, progress and failed/empty exports. They also
+check that the profiled ZIP importer rejects cross-title and unidentified archives
+before replacing existing files, and accepts older Plus Harmony PC saves.
 
 Profile checks need a Java 11+ JDK and the Android SDK's `android.jar` on the
 compile classpath; they do not start an Android runtime:
@@ -205,6 +208,7 @@ compile classpath; they do not start an Android runtime:
 ```powershell
 javac -encoding UTF-8 -cp "$env:LOCALAPPDATA/Android/Sdk/platforms/android-36/android.jar" -d build/java-check `
   android/app/src/main/java/org/dc4engine/GameLibrary.java `
+  android/app/src/main/java/org/dc4engine/SaveArchive.java `
   (Get-ChildItem android/app/src/main/java/org/dc4engine/profile/*.java).FullName `
   tests/android/ProfileChecks.java
 java -cp build/java-check org.dc4engine.ProfileChecks
@@ -233,9 +237,9 @@ The harness creates isolated temporary data, then checks portable archive round
 trips, rejection of malicious or damaged ZIP/save/profile records, preservation
 of existing data on failures and old archives, interrupted-import recovery,
 and catalogue fingerprint/persistence behavior. It removes only its temporary
-root after execution. Its archive expectations describe the older strict
-identity-validation API; the current archive importer skips the manifest, so
-the harness currently fails at `wrong game rejected`.
+root after execution. It exercises the unprofiled `SaveArchive.read` method,
+which currently fails the harness's `wrong game rejected` check. The Android
+app uses `SaveArchive.readForProfile`, covered by `ExportChecks` above.
 
 The generated save records have valid emulator envelopes/checksums; complete
 VM/resource restoration is tested by the C++ `scene_test` target. Android UI,

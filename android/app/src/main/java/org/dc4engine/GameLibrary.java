@@ -50,6 +50,15 @@ final class GameLibrary {
             File dataRoot = path == null || path.isEmpty() ? null : new File(path);
             profile = GameProfileRegistry.resolveProfile(dataRoot, title);
         }
+
+        boolean refreshDalSegnoIdentity() {
+            String edition = path == null || path.isEmpty() ? null : DalSegnoProfile.detectedEditionId(new File(path));
+            if (edition == null) return false;
+            gameTitle = GameTitle.byId(edition);
+            profile = GameProfileRegistry.getProfileById(edition);
+            if (title == null || title.isEmpty() || GameTitle.byTitle(title) != null) title = gameTitle.displayName;
+            return true;
+        }
         String overlay() { return language.equals("en") ? english : language.equals("id") ? indonesian : ""; }
         String encoding() { return language.equals("en") ? enEncoding : language.equals("id") ? idEncoding : "windows-31j"; }
         String contentId() { return language.equals("en") ? enFingerprint : language.equals("id") ? idFingerprint : id; }
@@ -75,21 +84,7 @@ final class GameLibrary {
             Entry e = new Entry(); e.id = id;
             e.path = p.getProperty(id + ".path", "");
             e.title = p.getProperty(id + ".title", "");
-            String titleId = p.getProperty(id + ".titleId");
-            e.gameTitle = GameTitle.byId(titleId);
-            if (e.gameTitle == null && !"".equals(titleId)) restoreLegacyTitle(e);
-            if (e.title.isEmpty() && e.gameTitle != null) e.title = e.gameTitle.displayName;
-            String profileId = p.getProperty(id + ".profile");
-            GameProfile storedProfile = GameProfileRegistry.getProfileById(profileId);
-            if (storedProfile.getId().equalsIgnoreCase(profileId)) e.profile = storedProfile;
-            if (e.profile != null && GenericCircusProfile.ID.equals(e.profile.getId())) {
-                GameProfile upgraded = upgradeGenericProfile(e);
-                if (upgraded != null) e.profile = upgraded;
-            }
-            if (e.gameTitle != null && e.profile != null && !e.profile.getId().equalsIgnoreCase(e.gameTitle.id)) {
-                GameProfile byTitle = GameProfileRegistry.getProfileById(e.gameTitle.id);
-                if (byTitle.getId().equalsIgnoreCase(e.gameTitle.id)) e.profile = byTitle;
-            }
+            if (!e.refreshDalSegnoIdentity()) restoreStoredIdentity(e, p);
             boolean nativeEnglish = isNativeEnglish(e);
             e.language = p.getProperty(id + ".language", nativeEnglish ? "en" : "jp");
             if (nativeEnglish && ("jp".equals(e.language) || e.language.isEmpty())) e.language = "en";
@@ -108,8 +103,28 @@ final class GameLibrary {
             e.enFingerprint = p.getProperty(id + ".enFingerprint", "");
             e.idFingerprint = p.getProperty(id + ".idFingerprint", "");
             autoDetectOverlays(e);
-            if (!e.language.equals("jp") && e.overlay().isEmpty() && !nativeEnglish) e.language = "jp";
+            if (e.overlay().isEmpty() && (!nativeEnglish || e.language.equals("id"))) {
+                e.language = nativeEnglish ? "en" : "jp";
+            }
             entries.add(e);
+        }
+    }
+
+    private static void restoreStoredIdentity(Entry e, Properties p) {
+        String titleId = p.getProperty(e.id + ".titleId");
+        e.gameTitle = GameTitle.byId(titleId);
+        if (e.gameTitle == null && !"".equals(titleId)) restoreLegacyTitle(e);
+        if (e.title.isEmpty() && e.gameTitle != null) e.title = e.gameTitle.displayName;
+        String profileId = p.getProperty(e.id + ".profile");
+        GameProfile storedProfile = GameProfileRegistry.getProfileById(profileId);
+        if (storedProfile.getId().equalsIgnoreCase(profileId)) e.profile = storedProfile;
+        if (e.profile != null && GenericCircusProfile.ID.equals(e.profile.getId())) {
+            GameProfile upgraded = upgradeGenericProfile(e);
+            if (upgraded != null) e.profile = upgraded;
+        }
+        if (e.gameTitle != null && e.profile != null && !e.profile.getId().equalsIgnoreCase(e.gameTitle.id)) {
+            GameProfile byTitle = GameProfileRegistry.getProfileById(e.gameTitle.id);
+            if (byTitle.getId().equalsIgnoreCase(e.gameTitle.id)) e.profile = byTitle;
         }
     }
     private static GameProfile upgradeGenericProfile(Entry e) {
@@ -197,23 +212,41 @@ final class GameLibrary {
         if (e == null || e.path == null || e.path.isEmpty()) return;
         File dataDir = new File(e.path);
         File root = GameDataFiles.gameRoot(dataDir);
-        File indonesian = findOverlay(root, dataDir, INDONESIAN_PATCH_NAMES);
+        boolean dalSegno = DalSegnoProfile.isBaseEdition(DalSegnoProfile.detectedEditionId(dataDir));
+        File indonesian = dalSegno ? storedOverlay(dataDir, e.indonesian) : null;
+        if (dalSegno && indonesian == null) {
+            e.indonesian = "";
+            e.idFingerprint = "";
+        }
+        if (indonesian == null) indonesian = findOverlay(root, dataDir, INDONESIAN_PATCH_NAMES, dalSegno);
         if (indonesian != null) {
             e.indonesian = indonesian.getAbsolutePath();
             e.idFingerprint = overlayFingerprint(indonesian, e.idFingerprint);
         }
-        File english = findOverlay(root, dataDir, ENGLISH_PATCH_NAMES);
+        File english = dalSegno ? storedOverlay(dataDir, e.english) : null;
+        if (dalSegno && english == null) {
+            e.english = "";
+            e.enFingerprint = "";
+        }
+        if (english == null) english = findOverlay(root, dataDir, ENGLISH_PATCH_NAMES, dalSegno);
         if (english != null) {
             e.english = english.getAbsolutePath();
             e.enFingerprint = overlayFingerprint(english, e.enFingerprint);
         }
     }
 
-    private static File findOverlay(File root, File dataDir, String[] names) {
+    private static File storedOverlay(File dataDir, String path) {
+        if (path.isEmpty()) return null;
+        File overlay = new File(path);
+        return overlay.isDirectory() && DalSegnoProfile.isOverlayCompatible(dataDir, overlay) ? overlay : null;
+    }
+
+    private static File findOverlay(File root, File dataDir, String[] names, boolean dalSegno) {
         for (String name : names) {
             File candidate = new File(root, name);
             if (!candidate.isDirectory() && !root.equals(dataDir)) candidate = new File(dataDir, name);
-            if (candidate.isDirectory() && (hasMesScripts(candidate, true) ||
+            if (candidate.isDirectory() && (!dalSegno || DalSegnoProfile.isOverlayCompatible(dataDir, candidate)) &&
+                    (hasMesScripts(candidate, true) ||
                     new File(candidate, "MOVIE").isDirectory() || new File(candidate, "Movie").isDirectory() ||
                     new File(candidate, "MOVIES").isDirectory())) {
                 return candidate;
@@ -231,7 +264,7 @@ final class GameLibrary {
     }
 
     static boolean isNativeEnglish(Entry e) {
-        return e != null && DalSegnoProfile.ID.equals(e.profile().getId());
+        return e != null && DalSegnoProfile.isBaseEdition(e.profile().getId());
     }
 
     private static boolean hasMesScripts(File dir, boolean overlay) {
@@ -326,7 +359,7 @@ final class GameLibrary {
 
     static File findPreset(File storage, String presetId) {
         if (storage == null || !storage.isDirectory()) return null;
-        GameTitle preset = GameTitle.byId("ds".equals(presetId) ? DalSegnoProfile.ID : presetId);
+        GameTitle preset = GameTitle.byPresetId(presetId);
         List<String> paths = preset != null ? preset.getStandardScanPaths()
                 : Arrays.asList("AdvData", "Advdata", "Games/AdvData");
         for (String path : paths) {

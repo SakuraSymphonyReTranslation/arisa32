@@ -154,7 +154,28 @@ void dalsegno_identity(const fs::path& root) {
     put(data / "mEs/DS_1129B_CM.mES", script);
     put(data.parent_path() / "DSIF.exe", "exe");
     CHECK(!dc4::is_dalsegno_game(data.u8string()));
-    CHECK(dc4::is_dalsegno_in_future_game((root / "Dal Segno In Future/AdvData").u8string()));
+    const auto future_name = root / "Dal Segno In Future/AdvData";
+    CHECK(dc4::is_dalsegno_in_future_game(future_name.u8string()));
+    put(future_name / "MES/main.mes", script);
+    put(future_name / "MES/DS_1129B_CM.mes", script);
+    CHECK(dc4::is_dalsegno_game(future_name.u8string()));
+
+    const auto steam = root / "Steam/AdvData", patch = root / "Steam/id_Data";
+    const std::string steam_script("\0\0\0\0\x9A\xA2\0\0", 8);
+    put(steam / "MES/main.mes", steam_script);
+    CHECK(!dc4::is_dalsegno_game(steam.u8string()));
+    put(steam / "MES/DS_1129B_CM.mes", steam_script);
+    CHECK(dc4::is_dalsegno_game(steam.u8string()));
+    put(patch / "MES/main.mes", steam_script);
+    CHECK(dc4::configure_resources(steam.u8string(), patch.u8string()));
+    CHECK(!dc4::configure_resources(future_name.u8string(), patch.u8string()));
+    put(patch / "MES/extra/other.mes", script);
+    CHECK(!dc4::configure_resources(steam.u8string(), patch.u8string()));
+
+    const auto dsif = root / "Sequel/AdvData";
+    put(dsif / "MES/main.mes", std::string("\0\0\0\0\xA1\xA1\0\0", 8));
+    CHECK(dc4::is_dalsegno_in_future_game(dsif.u8string()));
+    CHECK(dc4::configure_resources(dsif.u8string(), patch.u8string()));
 }
 }
 int main() {

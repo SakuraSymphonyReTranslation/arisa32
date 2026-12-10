@@ -308,6 +308,13 @@ const auto dalsegno = [] {
         p.opcodes[alias.raw].operation = alias.operation;
     return p;
 }();
+const auto dalsegno_all_age = [] {
+    auto profile = dalsegno;
+    profile.id = MesProfileId::DalSegnoAllAge;
+    profile.name = "dal-segno-all-age";
+    return profile;
+}();
+
 const auto dalsegno_if = [] {
     auto p = make_profile(MesProfileId::DalSegnoInFuture, "dal-segno-if", 3, 0x3A, 0x43, 0x61, 0x66);
     for (auto& op : p.opcodes)
@@ -405,8 +412,9 @@ const MesOpcodeProfile& mes_opcode_profile(MesDialect dialect, uint32_t version)
     case MesDialect::ClassicDM:
         return marriage;
     default:
-        if ((version & 0xFFFF) == 0x9F9A) return dalsegno;
-        if ((version & 0xFFFF) == 0xA1A1) return dalsegno_if;
+        if ((version & 0xFFFF) == kDalSegnoMesVersion) return dalsegno;
+        if ((version & 0xFFFF) == kDalSegnoAllAgeMesVersion) return dalsegno_all_age;
+        if (is_dalsegno_if_version(version)) return dalsegno_if;
         return modern;
     }
 }

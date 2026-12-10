@@ -84,6 +84,9 @@ public final class GameSaveDirectory {
 
     public static File resolve(File gameRoot, File gamePath, File advData) {
         GameProfile detected = GameProfileRegistry.resolveProfile(advData != null ? advData : gameRoot, null);
+        if (DalSegnoProfile.ALL_AGE_ID.equals(detected.getId())) {
+            return dalSegnoAllAgeSaveDirectory(advData != null ? advData : gameRoot, null, "en");
+        }
         if (DcPlusCommunicationProfile.ID.equals(detected.getId())) {
             File target = dcpcSaveDirectory(advData != null ? advData : gameRoot);
             return target != null && (target.isDirectory() || target.mkdir() || target.isDirectory()) ? target : null;
@@ -115,6 +118,27 @@ public final class GameSaveDirectory {
         if (bestDir != null) return bestDir;
 
         return profileDirectory(gameRoot, advData, detected);
+    }
+
+    public static File dalSegnoAllAgeSaveDirectory(File gamePath, File overlay, String language) {
+        File data = DalSegnoProfile.originalDataDir(gamePath);
+        if (data == null) return null;
+        if ("id".equals(language)) {
+            if (overlay == null || !DalSegnoProfile.isOverlayCompatible(data, overlay)) return null;
+            File parent = overlay.getAbsoluteFile().getParentFile();
+            if (!GameDataFiles.gameRoot(data.getAbsoluteFile()).equals(parent) &&
+                    !data.getAbsoluteFile().equals(parent)) return null;
+            data = overlay;
+        }
+        File target = GameDataFiles.child(data, "savedata");
+        String[] names = target.list();
+        if (names != null) {
+            for (String name : names) {
+                String edition = DalSegnoProfile.nativeSaveEdition(name);
+                if (edition != null && !DalSegnoProfile.ALL_AGE_ID.equals(edition)) return null;
+            }
+        }
+        return target;
     }
 
     public static File dcpcSaveDirectory(File dataDir) {

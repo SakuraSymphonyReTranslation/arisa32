@@ -4,7 +4,7 @@
 
 Arisa32 is a C++17 reimplementation of the CIRCUS adv32 visual novel runtime for the Da Capo and Dal Segno series. It runs on Windows with SDL2 and on Android with NativeActivity + JNI, reading MES scripts, CRX/CRM artwork, and XPCM audio directly from an installed game.
 
-Arisa32 **v0.8.1** adds a dedicated **Da Capo Plus Communication (D.C.P.C.)** profile with its original interface and Extras, PC save support, and an **End Game?** confirmation. [Latest release](https://github.com/SakuraSymphonyReTranslation/arisa32/releases/tag/v0.8.1) · [Release notes](docs/releases/v0.8.1/en.md) · [Version history](CHANGELOG.md)
+Arisa32 **v0.8.2** distinguishes the 18+ and All Age editions of **D.S. -Dal Segno-**, adds a protagonist name editor for **Da Capo Plus Communication (D.C.P.C.)** on Android, and checks the game and edition when importing ZIP saves. [Latest release](https://github.com/SakuraSymphonyReTranslation/arisa32/releases/tag/v0.8.2) · [Release notes](docs/releases/v0.8.2/en.md) · [Version history](CHANGELOG.md)
 
 > [!IMPORTANT]
 > Large Language Models (LLMs) generated all source code, system architecture, adv32 MES opcode reverse engineering, asset decoders, Android/JNI interfaces, and documentation in this repository.
@@ -148,10 +148,10 @@ The build produces a universal APK containing ARM64 and ARMv7. In PowerShell, us
 
 Prebuilt APKs are available on [GitHub Releases](https://github.com/SakuraSymphonyReTranslation/arisa32/releases):
 
-| v0.8.1 APK | Minimum Android | Use |
+| v0.8.2 APK | Minimum Android | Use |
 | --- | --- | --- |
-| `Arisa32-v0.8.1.apk` | 5.0 / API 21 | Release build for normal use |
-| `Arisa32-v0.8.1-debug.apk` | 5.0 / API 21 | Debug build for testing and diagnosis |
+| `Arisa32-v0.8.2.apk` | 5.0 / API 21 | Release build for normal use |
+| `Arisa32-v0.8.2-debug.apk` | 5.0 / API 21 | Debug build for testing and diagnosis |
 
 Both APKs are universal, each containing ARM64 and ARMv7. `SHA256SUMS.txt` contains checksums for both APKs.
 

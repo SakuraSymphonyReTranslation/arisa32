@@ -22,7 +22,8 @@ bool MesStream::next(MesCommand* out) {
     out->dc2dm = profile_.id == MesProfileId::ClassicDM;
     out->dcpc = profile_.id == MesProfileId::DCPC;
     out->dsif = profile_.id == MesProfileId::DalSegnoInFuture;
-    out->ds = profile_.id == MesProfileId::DalSegno || out->dsif;
+    out->ds = profile_.id == MesProfileId::DalSegno ||
+              profile_.id == MesProfileId::DalSegnoAllAge || out->dsif;
     out->pos = uint32_t(pos_);
     out->op = code_[pos_];
     out->kind = profile_.opcodes[out->op].kind;

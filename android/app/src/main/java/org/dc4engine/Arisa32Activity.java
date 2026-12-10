@@ -83,6 +83,7 @@ import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import org.dc4engine.profile.DalSegnoProfile;
 import org.dc4engine.profile.DcPlusCommunicationProfile;
 import org.dc4engine.profile.GameProfile;
 import org.dc4engine.profile.GameSaveDirectory;
@@ -99,6 +100,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     private static final int W = ScreenViewport.WIDTH;
     private static final int H = ScreenViewport.HEIGHT;
     private static final Charset SJIS = Charset.forName("windows-31j");
+    private static final String DCPC_LATIN_NAME = "Junichi";
 
     static {
         try {
@@ -131,6 +133,8 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     private native boolean dc4NamePending();
     private native String[] dc4NameValues();
     private native boolean dc4SetName(byte[] family, byte[] given, boolean confirm);
+    private native String[] dc4DcpcNameValues();
+    private native boolean dc4SetDcpcName(byte[] name);
     private native void dc4RenderScene(Bitmap bitmap, boolean skipping);
     private native int dc4MovieFrameSize();
     private native boolean dc4MovieFrame(Bitmap bitmap, boolean force);
@@ -472,6 +476,14 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
 
         if (!internalDir.exists()) internalDir.mkdirs();
         if (gamePath == null) return internalDir;
+        if (DalSegnoProfile.ALL_AGE_ID.equals(game.profile().getId())) {
+            File patch = game.indonesian.isEmpty() ? null : new File(game.indonesian);
+            File target = GameSaveDirectory.dalSegnoAllAgeSaveDirectory(gamePath, patch, language);
+            if (target == null) return internalDir;
+            SaveArchive.recover(target);
+            if (!target.isDirectory()) target.mkdir();
+            return isDirectoryWritable(target) ? target : internalDir;
+        }
         File advData = null;
         if (new File(gamePath, "MES").isDirectory() || new File(gamePath, "mes").isDirectory()) {
             advData = gamePath;
@@ -553,6 +565,8 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     private Thread renderThread;
     private boolean namePromptShown;
     private volatile boolean nameDialogOpen;
+    private volatile boolean dcpcNameDialogOpen;
+    private AlertDialog dcpcNameDialog;
     private volatile boolean running;
     // Lifecycle flags are owned by the UI thread, not the render thread.
     private boolean resumed;
@@ -1357,6 +1371,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
 
     /** Routes one queued touch to the open overlay or to the native scene. */
     private void dispatchTouch(Touch touch) {
+        if (dcpcNameDialogOpen) return;
         if (touch.cursorEnabled != null) {
             dc4LogSetCursorEnabled(touch.cursorEnabled);
             return;
@@ -1388,6 +1403,9 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
 
     private void shellAction(String tag) {
         switch (tag) {
+            case ":dcpcname":
+                openDcpcNameEditor();
+                break;
             case ":namegiven":
             case ":namefamily":
             case ":nameedit":
@@ -1467,6 +1485,139 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
             default:
                 break;
         }
+    }
+
+    private void openDcpcNameEditor() {
+        if (dcpcNameDialogOpen) return;
+        String[] names = dc4DcpcNameValues();
+        if (names == null || names.length != 2) return;
+        autoMode = skipMode = false;
+        dcpcNameDialogOpen = true;
+        runOnUiThread(() -> showDcpcNameEditor(names[0], names[1]));
+    }
+
+    private void showDcpcNameEditor(String current, String defaultName) {
+        if (!resumed || inLibrary) {
+            dcpcNameDialogOpen = false;
+            return;
+        }
+        AlertDialog.Builder builder = new AlertDialog.Builder(this, R.style.ArisaDialog);
+        EditText name = new EditText(builder.getContext());
+        name.setId(View.generateViewId());
+        name.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PERSON_NAME);
+        name.setSingleLine();
+        name.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+                | android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN
+                | android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        name.setMinHeight(dp(48));
+        name.setText(current.equals(defaultName) ? DCPC_LATIN_NAME : current);
+        TextView label = text(tr("First name (up to 10 characters)", "Nama depan (maks. 10 karakter)",
+                "名前（10文字まで）"), 14, ArisaUi.TEXT);
+        label.setLabelFor(name.getId());
+        LinearLayout form = ArisaUi.column(this);
+        form.setPadding(dp(24), dp(8), dp(24), dp(8));
+        form.addView(label);
+        form.addView(name, new LinearLayout.LayoutParams(-1, -2));
+        Button reset = dcpcNamePreset(builder.getContext(), name, tr("Default", "Bawaan", "初期値"), defaultName);
+        Button latin = dcpcNamePreset(builder.getContext(), name, DCPC_LATIN_NAME, DCPC_LATIN_NAME);
+        latin.setAllCaps(false);
+        LinearLayout presets = new LinearLayout(builder.getContext());
+        presets.addView(reset, new LinearLayout.LayoutParams(-2, -2));
+        LinearLayout.LayoutParams latinLayout = new LinearLayout.LayoutParams(-2, -2);
+        latinLayout.setMarginStart(dp(4));
+        presets.addView(latin, latinLayout);
+        form.addView(presets, new LinearLayout.LayoutParams(-1, -2));
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.addView(form);
+
+        AlertDialog entry = builder.setTitle(tr("Protagonist name", "Nama protagonis", "主人公の名前"))
+                .setView(scroll)
+                .setPositiveButton(tr("Save", "Simpan", "保存"), null)
+                .setNegativeButton(tr("Cancel", "Batal", "キャンセル"), null)
+                .create();
+        entry.setCanceledOnTouchOutside(false);
+        entry.setOnDismissListener(d -> {
+            dcpcNameDialog = null;
+            if (settingsDialog == entry) settingsDialog = null;
+            dcpcNameDialogOpen = false;
+            applyFullscreen();
+        });
+        entry.setOnShowListener(d -> {
+            Button save = entry.getButton(AlertDialog.BUTTON_POSITIVE);
+            Button cancel = entry.getButton(AlertDialog.BUTTON_NEGATIVE);
+            save.setMinHeight(dp(48));
+            cancel.setMinHeight(dp(48));
+            save.setOnClickListener(v -> submitDcpcName(entry, name, save, cancel, reset, latin));
+            name.setOnEditorActionListener((v, action, event) -> {
+                if (action != android.view.inputmethod.EditorInfo.IME_ACTION_DONE) return false;
+                if (save.isEnabled()) save.performClick();
+                return true;
+            });
+            entry.setOnKeyListener((dialog, keyCode, event) -> {
+                if (keyCode != KeyEvent.KEYCODE_ESCAPE) return false;
+                if (event.getAction() == KeyEvent.ACTION_UP && cancel.isEnabled()) entry.cancel();
+                return true;
+            });
+            name.requestFocus();
+            name.selectAll();
+        });
+        dcpcNameDialog = settingsDialog = entry;
+        entry.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+        entry.show();
+    }
+
+    private Button dcpcNamePreset(Context context, EditText name, String label, String value) {
+        Button button = new Button(context, null, android.R.attr.buttonBarButtonStyle);
+        button.setText(label);
+        button.setMinHeight(dp(48));
+        button.setOnClickListener(v -> {
+            name.setError(null);
+            name.setText(value);
+            name.requestFocus();
+            name.selectAll();
+        });
+        return button;
+    }
+
+    private void submitDcpcName(AlertDialog entry, EditText name, Button... buttons) {
+        String value = name.getText().toString().trim();
+        if (value.replace('\u3000', ' ').trim().isEmpty()) {
+            name.setError(tr("Enter a first name", "Masukkan nama depan", "名前を入力してください"));
+            name.requestFocus();
+            return;
+        }
+        if (value.codePointCount(0, value.length()) > 10) {
+            name.setError(tr("Use 10 characters or fewer", "Gunakan maksimal 10 karakter", "10文字以内で入力してください"));
+            name.requestFocus();
+            return;
+        }
+        if (!SJIS.newEncoder().canEncode(value) || value.indexOf('$') >= 0 || value.indexOf('&') >= 0 || value.indexOf('#') >= 0) {
+            name.setError(tr("Use characters supported by the game", "Gunakan karakter yang didukung game", "ゲームで使える文字を入力してください"));
+            name.requestFocus();
+            return;
+        }
+        byte[] encoded = value.getBytes(SJIS);
+
+        entry.setCancelable(false);
+        name.setEnabled(false);
+        for (Button button : buttons) button.setEnabled(false);
+        menuCommands.add(() -> {
+            boolean saved = dc4SetDcpcName(encoded);
+            runOnUiThread(() -> {
+                if (!entry.isShowing()) return;
+                if (saved) {
+                    entry.dismiss();
+                    return;
+                }
+                entry.setCancelable(true);
+                name.setEnabled(true);
+                for (Button button : buttons) button.setEnabled(true);
+                name.setError(tr("Could not save the name. Try again.", "Nama gagal disimpan. Coba lagi.", "名前を保存できませんでした。再度お試しください。"));
+                name.requestFocus();
+            });
+        });
     }
 
     private void pollPersonalName() {
@@ -1628,7 +1779,8 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
 
     private boolean hasNativeSidebar() {
         String id = currentProfile().getId();
-        return "dcpc".equals(id) || "dc2pc".equals(id) || "dc2sc".equals(id) || "dc2dm".equals(id) || "dc2ty".equals(id) || "dc2fl".equals(id) || "dal_segno".equals(id) || "dsif".equals(id);
+        return "dcpc".equals(id) || "dc2pc".equals(id) || "dc2sc".equals(id) || "dc2dm".equals(id)
+                || "dc2ty".equals(id) || "dc2fl".equals(id) || DalSegnoProfile.isFamily(id);
     }
 
     private File resolveSlotSaveFile(File dir, int slotIndex) {
@@ -1701,8 +1853,10 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         currentTitleGamePath = game.path;
         scriptTitles.clear();
         jpToIdTitles.clear();
+        String profileId = currentProfile().getId();
+        String titleTable = DalSegnoProfile.ALL_AGE_ID.equals(profileId) ? DalSegnoProfile.ID : profileId;
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(
-                getAssets().open("scenario-titles/" + currentProfile().getId() + ".tsv"), StandardCharsets.UTF_8))) {
+                getAssets().open("scenario-titles/" + titleTable + ".tsv"), StandardCharsets.UTF_8))) {
             String line;
             while ((line = reader.readLine()) != null) {
                 int tab = line.indexOf('\t');
@@ -1731,7 +1885,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
 
         // DM patches can put translated titles in a new executable section.
         // Other profiles can use the bundled table without scanning an EXE.
-        if (!scriptTitles.isEmpty() && !"dc2dm".equals(currentProfile().getId())) return;
+        if (!scriptTitles.isEmpty() && !"dc2dm".equals(profileId)) return;
 
         // 2. Scan for game executable (*.exe)
         List<File> exeCandidates = new ArrayList<>();
@@ -2460,7 +2614,8 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         addGamePreset(body, "dcdx", "/storage/emulated/0/DCDX/AdvData");
 
         section(body, "DAL SEGNO SERIES");
-        addGamePreset(body, "ds", "/storage/emulated/0/DS/AdvData");
+        addGamePreset(body, DalSegnoProfile.ALL_AGE_ID, "/storage/emulated/0/Gamehub/Dal Segno All Age Edition/AdvData");
+        addGamePreset(body, DalSegnoProfile.ID, "/storage/emulated/0/Gamehub/D.S. -Dal Segno Uncensored Edition/AdvData");
         addGamePreset(body, "dsif", "/storage/emulated/0/DSIF/AdvData");
 
         sheet(tr("Add Game", "Tambah Game", "ゲームを追加"), body);
@@ -2824,7 +2979,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         backSidemenu = null;
         if (hasNativeSidebar()) {
             String profileId = currentProfile().getId();
-            final boolean upperMenu = "dal_segno".equals(profileId) || "dsif".equals(profileId);
+            final boolean upperMenu = DalSegnoProfile.isFamily(profileId);
             backSidemenu = text(upperMenu ? "Back /\nUpper menu" : "Back /\nSidemenu", 10, ArisaUi.CYAN);
             backSidemenu.setGravity(Gravity.CENTER);
             backSidemenu.setPadding(0, 0, 0, 0);
@@ -3162,16 +3317,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     }
 
     private boolean isDalSegno() {
-        if (selected == null) return false;
-        if (org.dc4engine.profile.DalSegnoProfile.ID.equals(selected.id)
-                || org.dc4engine.profile.DalSegnoInFutureProfile.ID.equals(selected.id)) return true;
-        try {
-            String id = currentProfile().getId();
-            return org.dc4engine.profile.DalSegnoProfile.ID.equals(id)
-                    || org.dc4engine.profile.DalSegnoInFutureProfile.ID.equals(id);
-        } catch (Throwable ignored) {
-            return false;
-        }
+        return DalSegnoProfile.isFamily(currentProfile().getId());
     }
 
     private boolean isDc4DisplaySettings(String id) {
@@ -3180,8 +3326,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     private boolean supportsVisualEffects(String id) {
         return isDc4DisplaySettings(id)
                 || org.dc4engine.profile.DcPlusCommunicationProfile.ID.equals(id)
-                || org.dc4engine.profile.DalSegnoProfile.ID.equals(id)
-                || org.dc4engine.profile.DalSegnoInFutureProfile.ID.equals(id);
+                || DalSegnoProfile.isFamily(id);
     }
     private void chooseDialogueFontSize(GameLibrary.Entry game) {
         settingsDialog = dialog().setTitle(tr("Dialogue font size (next launch)", "Ukuran font dialog (buka ulang game)", "台詞フォントサイズ（次回起動時）"))
@@ -3582,6 +3727,9 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         if (overlayLanguage == null) {
             String dataError = GameLibrary.baseDataError(root);
             if (dataError != null) throw new IOException(incompleteBaseMessage(dataError));
+        } else if (!DalSegnoProfile.isOverlayCompatible(gamePath(target), root)) {
+            throw new IOException(tr("This patch belongs to a different Dal Segno edition.",
+                    "Patch ini berasal dari edisi Dal Segno yang berbeda.", "このパッチは別のダルセーニョのエディション用です。"));
         }
         if (overlayLanguage == null && probeDir(root) == null) throw new IOException("Cannot read MES/start.mes. Use the folder picker or grant storage access.");
         String fingerprint = GameLibrary.fingerprint(root);
@@ -3614,23 +3762,29 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                 SaveArchive.removeTree(path);
             } else {
                 entry.path=root.getAbsolutePath();
-                String detected = GameLibrary.detectTitle(root, entry);
-                if (!detected.contains("CIRCUS") && !detected.equalsIgnoreCase("AdvData")) {
-                    entry.title = detected;
-                } else if (titleHint != null && !titleHint.isEmpty()) {
-                    entry.title = titleHint;
-                }
-                entry.refreshProfile();
+                if (!entry.refreshDalSegnoIdentity()) refreshRegisteredTitle(entry, root, titleHint);
             }
             if (GameLibrary.isNativeEnglish(entry) && "jp".equals(entry.language)) entry.language = "en";
             GameLibrary.autoDetectOverlays(entry);
+            if (GameLibrary.isNativeEnglish(entry) && "id".equals(entry.language) && entry.indonesian.isEmpty()) {
+                entry.language = "en";
+            }
             migrateLegacySaves(entry);
         }
         try { library.save(); }
         catch (IOException error) { library.reload(); throw error; }
     }
+    private void refreshRegisteredTitle(GameLibrary.Entry entry, File root, String titleHint) {
+        String detected = GameLibrary.detectTitle(root, entry);
+        if (!detected.contains("CIRCUS") && !detected.equalsIgnoreCase("AdvData")) {
+            entry.title = detected;
+        } else if (titleHint != null && !titleHint.isEmpty()) {
+            entry.title = titleHint;
+        }
+        entry.refreshProfile();
+    }
     private void migrateLegacySaves(GameLibrary.Entry game) throws IOException {
-        if (usesDcpcSaveData(game)) return;
+        if (usesDcpcSaveData(game) || DalSegnoProfile.ALL_AGE_ID.equals(game.profile().getId())) return;
         File old = new File(getFilesDir(), "saves"), marker = new File(getFilesDir(), "legacy-saves-migrated");
         if (!old.isDirectory() || marker.exists()) return;
         File dest = savesDir(game, "jp"); if (!dest.isDirectory() && !dest.mkdirs()) throw new IOException("Cannot migrate old saves.");
@@ -3803,35 +3957,36 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         String label = exporting
                 ? tr("Exporting saves", "Mengekspor simpanan", "セーブをエクスポート中")
                 : tr("Transferring saves", "Memindahkan simpanan", "セーブを転送中");
-        runFileTask(label, () -> executeSaveTransfer(request, uri, savesDir(game, language), game.id, content, includeCompanions, mode),
+        runFileTask(label, () -> executeSaveTransfer(request, uri, savesDir(game, language), game, content, includeCompanions, mode),
                 () -> finishSaveTransfer(exporting, mode), false, exporting);
         if (exporting && progressMessage != null) {
             progressMessage.setText(mode + "\n" + tr("Preparing archive…", "Menyiapkan arsip…", "アーカイブを準備中…"));
         }
     }
 
-    private void executeSaveTransfer(int request, Uri uri, File saves, String gameId, String content,
+    private void executeSaveTransfer(int request, Uri uri, File saves, GameLibrary.Entry game, String content,
                                      boolean includeCompanions, String mode) throws IOException {
+        GameProfile profile = game.profile();
         if (request == EXPORT_SAVES) {
             try (java.io.OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
                 if (out == null) throw new IOException("Cannot create archive.");
-                SaveArchive.write(out, saves, gameId, content, includeCompanions, (name, completed, total) -> runOnUiThread(() -> {
+                SaveArchive.write(out, saves, game.id, content, includeCompanions, (name, completed, total) -> runOnUiThread(() -> {
                     if (destroyed || progressMessage == null || progressBar == null) return;
                     int percent = (int) (completed * 100L / total);
                     progressBar.setProgress(percent);
                     progressMessage.setText(mode + "\n" + percent + "% · " + completed + "/" + total
                             + tr(" files", " berkas", " ファイル") + (name != null ? "\n" + name : ""));
-                }));
+                }), profile);
             }
             return;
         }
         if (request == IMPORT_SAVES_TREE) {
-            SaveArchive.importTree(getContentResolver(), uri, resolveUriToDirectPath(uri), saves);
+            SaveArchive.importTree(getContentResolver(), uri, resolveUriToDirectPath(uri), saves, profile);
             return;
         }
         try (InputStream in = getContentResolver().openInputStream(uri)) {
             if (in == null) throw new IOException("Cannot read archive.");
-            SaveArchive.read(in, saves, gameId, content);
+            SaveArchive.readForProfile(in, saves, game.id, content, profile);
         }
     }
 
@@ -3945,6 +4100,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
 
     @Override protected void onPause() {
         resumed = false;
+        if (dcpcNameDialog != null) dcpcNameDialog.dismiss();
         if (updateUi != null) updateUi.pause();
         if (navigation != null) navigation.setActive(false);
         autoMode = false;

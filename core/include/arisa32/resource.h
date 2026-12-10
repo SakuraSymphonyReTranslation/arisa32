@@ -12,7 +12,7 @@ enum class Language {
 
 // Configure only while no engine is executing. Overlays replace GRP/MES/MOVIE
 // resources individually; everything else, including saves, keeps its path.
-void configure_resources(const std::string& base, const std::string& overlay = {},
+bool configure_resources(const std::string& base, const std::string& overlay = {},
                          const std::string& text_encoding = "windows-31j");
 std::string resolve_asset(const std::string& path);
 std::string resolve_original_asset(const std::string& directory, const std::string& relative);
@@ -36,6 +36,7 @@ bool is_dc2fl_game(const std::string& data_dir);
 bool is_dc2sc_game(const std::string& data_dir);
 bool is_dalsegno_game(const std::string& data_dir);
 bool is_dalsegno_in_future_game(const std::string& data_dir);
+uint32_t dalsegno_game_version(const std::string& data_dir);
 bool is_kotori_song_movie(const std::string& asset);
 }  // namespace dc4
 

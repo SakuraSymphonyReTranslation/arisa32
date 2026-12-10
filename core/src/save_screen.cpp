@@ -266,12 +266,10 @@ bool SaveScreen::load(const std::string& data_dir, std::string* error) {
     dc4::MesFile main;
     dc2dm_ = main.load_file(data_dir + "/MES/main.mes") &&
         main.dialect == dc4::MesDialect::ClassicDM && main.version == 0x009D72;
-    const bool is_ds = dc4::is_dalsegno_game(data_dir);
-    const bool is_dsif = dc4::is_dalsegno_in_future_game(data_dir);
-    dalsegno_ = is_ds || is_dsif;
-    dalsegno_if_ = is_dsif;
-    if (((main.version & 0xFFFF) == 0x9F9A && !is_ds) ||
-        ((main.version & 0xFFFF) == 0xA1A1 && !is_dsif)) {
+    const auto ds_version = dc4::dalsegno_game_version(data_dir);
+    dalsegno_ = ds_version != 0;
+    dalsegno_if_ = dc4::is_dalsegno_if_version(ds_version);
+    if (!dc4::dalsegno_script_matches(ds_version, main.version)) {
         if (error) *error = "Dal Segno game data could not be verified";
         return false;
     }

@@ -15,11 +15,13 @@
 #include <algorithm>
 #include <charconv>
 #include <cctype>
+#include <codecvt>
 #include <cstdio>
 #include <cstring>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <locale>
 #include <chrono>
 #include <string_view>
 #include <utility>
@@ -42,7 +44,7 @@ using namespace dc4;
 
 SjisDecoder g_sjis_decoder = nullptr;
 
-static std::u16string decode_mes_text(const std::string& s, bool preserve_middle_dot) {
+static std::u16string decode_mes_text(const std::string& s, bool preserve_middle_dot, bool try_utf8 = true) {
     const bool latin = is_latin();
     auto normalize_spaces = [latin, preserve_middle_dot](std::u16string& text) {
         for (char16_t& ch : text) {
@@ -58,7 +60,7 @@ static std::u16string decode_mes_text(const std::string& s, bool preserve_middle
                                (ch >= u'\uff41' && ch <= u'\uff5a'))) ch -= 0xFEE0;
         }
     };
-    if (prefers_utf8_text()) {
+    if (try_utf8 && prefers_utf8_text()) {
         std::u16string decoded;
         if (decode_utf8(s, &decoded)) {
             normalize_spaces(decoded);
@@ -535,8 +537,9 @@ SceneRunner::SceneRunner(const std::string& data_dir)
     : data_(data_dir),
       scene_audio_(data_dir),
       is_dc4_or_dc4ph_(dc4::is_dc4_or_dc4ph_game(data_dir)),
-      is_dalsegno_profile_(dc4::is_dalsegno_game(data_dir) || dc4::is_dalsegno_in_future_game(data_dir)),
-      is_dalsegno_if_profile_(dc4::is_dalsegno_in_future_game(data_dir)),
+      dalsegno_game_version_(dc4::dalsegno_game_version(data_dir)),
+      is_dalsegno_profile_(dalsegno_game_version_ != 0),
+      is_dalsegno_if_profile_(dc4::is_dalsegno_if_version(dalsegno_game_version_)),
       is_dc2pc_profile_(dc4::is_dc2pc_game(data_dir)),
       dc4_replay_profile_(has_dc4_replay_profile(data_dir)) {
     vm_.set_dcpc_voice_playing_query([this] {
@@ -928,25 +931,20 @@ bool SceneRunner::load_script(const std::string& mes_path, const std::string& en
     const bool internal_dc2dm_transfer = preserving_dialogue_history_ &&
         mes_.dialect == dc4::MesDialect::ClassicDM && mes_.version == 0x9D72;
     std::string err;
-    std::string resolved = resolve_asset(mes_path);
-    if (!mes_.load_file(resolved, &err)) {
+    const auto resolved = resolve_asset(mes_path);
+    dc4::MesFile next;
+    if (!next.load_file(resolved, &err)) {
         last_error_ = err;
         printf("scene: %s\n", err.c_str());
         return false;
     }
-    const uint16_t ver16 = uint16_t(mes_.version & 0xFFFF);
-    if (is_dalsegno_if_profile_ && ver16 != 0xA1A1) {
-        last_error_ = "Dal Segno in Future requires a separate game profile";
+    if (!dc4::dalsegno_script_matches(dalsegno_game_version_, next.version)) {
+        last_error_ = is_dalsegno_if_profile_ ? "Dal Segno in Future requires a separate game profile"
+            : is_dalsegno_profile_ ? "The script belongs to a different Dal Segno edition"
+                                   : "Dal Segno game data could not be verified";
         return false;
     }
-    if (ver16 == 0xA1A1 && !is_dalsegno_if_profile_) {
-        last_error_ = "Dal Segno in Future game data could not be verified";
-        return false;
-    }
-    if (ver16 == 0x9F9A && (!is_dalsegno_profile_ || is_dalsegno_if_profile_)) {
-        last_error_ = "Dal Segno game data could not be verified";
-        return false;
-    }
+    mes_ = std::move(next);
     mes_.dc2pc_story_controls = is_dc2pc_profile_ && mes_.dialect == dc4::MesDialect::ClassicDC2 &&
                                 mes_.version == 0x9969;
     if (!vm_.bind(mes_)) { last_error_ = vm_.error(); return false; }
@@ -2585,45 +2583,20 @@ bool SceneRunner::dispatch_camera_command(const dc4::MesCommand& c) {
     return false;
 }
 
-namespace {
-
-std::string read_dcpc_given_name(const std::string& data) {
-    constexpr std::streamoff kSystemFileSize = 0x6D4;
-    constexpr std::streamoff kGivenNameOffset = 0x5C;
-    auto folder = std::filesystem::path(data).lexically_normal();
-    if (folder.filename().empty()) folder = folder.parent_path();
-    for (const auto& directory : {folder, folder.parent_path()}) {
-        if (directory.empty()) continue;
-        const auto filename = dc4::find_file_ci(directory.string(), "system.dat");
-        if (filename.empty()) continue;
-        std::ifstream file(directory / filename, std::ios::binary | std::ios::ate);
-        if (!file || file.tellg() != kSystemFileSize) continue;
-        std::array<char, 20> field{};
-        file.seekg(kGivenNameOffset);
-        if (!file.read(field.data(), field.size())) continue;
-        const auto end = std::find(field.begin(), field.end(), '\0');
-        if (end == field.begin() || end == field.end() ||
-            std::any_of(field.begin(), end, [](unsigned char ch) { return ch < 0x20 || ch == 0x7F; }))
-            continue;
-        return std::string(field.begin(), end);
-    }
-    return {};
-}
-
-} // namespace
-
 std::string SceneRunner::expand_dcpc_given_name(std::string text) {
-    constexpr std::string_view kGivenNameMarker = "$n";
-    size_t at = text.find(kGivenNameMarker);
+    constexpr std::string_view marker = kDcpcGivenNameMarker;
+    size_t at = text.find(marker);
     if (at == std::string::npos) return text;
-    if (dcpc_given_name_.empty()) {
-        dcpc_given_name_ = read_dcpc_given_name(data_);
-        // The original executable's fallback is U+7D14 U+4E00 in CP932.
-        if (dcpc_given_name_.empty()) dcpc_given_name_ = latin_mode_ ? "Junichi" : "\x8F\x83\x88\xEA";
+
+    auto name = dcpc_given_name();
+    std::u16string decoded;
+    if (prefers_utf8_text() && decode_utf8(text, &decoded)) {
+        const auto wide_name = decode_mes_text(name, true, false);
+        name = std::wstring_convert<std::codecvt_utf8_utf16<char16_t>, char16_t>{}.to_bytes(wide_name);
     }
     do {
-        text.replace(at, kGivenNameMarker.size(), dcpc_given_name_);
-        at = text.find(kGivenNameMarker, at + dcpc_given_name_.size());
+        text.replace(at, marker.size(), name);
+        at = text.find(marker, at + name.size());
     } while (at != std::string::npos);
     return text;
 }
@@ -2755,10 +2728,7 @@ bool SceneRunner::load_sheets(const std::string& mes_path) {
         printf("ui: %s\n", err.c_str());
         return false;
     }
-    const uint16_t ver16 = uint16_t(ui.version & 0xFFFF);
-    if ((ver16 == 0x9F9A && (!is_dalsegno_profile_ || is_dalsegno_if_profile_)) ||
-        (ver16 == 0xA1A1 && !is_dalsegno_if_profile_) ||
-        (is_dalsegno_if_profile_ && ver16 != 0xA1A1)) return false;
+    if (!dc4::dalsegno_script_matches(dalsegno_game_version_, ui.version)) return false;
     dc4::MesStream stream(ui);
     dc4::MesCommand c;
     int n = 0;
@@ -2962,10 +2932,7 @@ bool SceneRunner::load_ui_script(const std::string& mes_path) {
         printf("ui: %s\n", err.c_str());
         return false;
     }
-    const uint16_t ver16 = uint16_t(ui.version & 0xFFFF);
-    if ((ver16 == 0x9F9A && (!is_dalsegno_profile_ || is_dalsegno_if_profile_)) ||
-        (ver16 == 0xA1A1 && !is_dalsegno_if_profile_) ||
-        (is_dalsegno_if_profile_ && ver16 != 0xA1A1)) return false;
+    if (!dc4::dalsegno_script_matches(dalsegno_game_version_, ui.version)) return false;
     dc4::MesStream stream(ui);
     dc4::MesCommand c;
     UiChip pending;
@@ -5757,14 +5724,14 @@ void SceneRunner::draw_message_window(int reveal_chars) {
             const bool dm_latin = dc2dm_ui_ && dc2dm_latin_text(text);
             if (dm_latin)
                 for (auto& ch : text) ch = dc2dm_translation_character(ch);
-            if (latin_mode_) for (auto& ch : text)
+            if (latin_mode_ || dcpc_ui_) for (auto& ch : text)
                 if (ch >= 0xFF01 && ch <= 0xFF5E) ch -= 0xFEE0;
             int size = layout_.name_font;
             const int name_height = layout_.name_font;
             const int name_baseline = layout_.name_baseline;
             const bool dm_proportional = dc2dm_ui_ && textbox_font_->is_pretendard_jp_bold();
             const bool dm_fixed_grid = dc2dm_ui_ && !dm_proportional;
-            const bool fixed_grid = dcpc_ui_ || dm_fixed_grid;
+            const bool fixed_grid = dm_fixed_grid;
             const int tracking = dm_fixed_grid ? -1 : 0;
             if (dc2pc_ui_) while (size > 6 && textbox_font_->text_width(text, float(size)) > 184) --size;
             int width = textbox_font_->text_width(text, float(size), false, fixed_grid, tracking);
@@ -5772,8 +5739,8 @@ void SceneRunner::draw_message_window(int reveal_chars) {
             Image name;
             if (dcpc_ui_) {
                 constexpr int kNameWidth = 256;
-                if (width > kNameWidth) {
-                    size = std::max(14, size * kNameWidth / width);
+                while (size > 14 && width > kNameWidth - 4) {
+                    --size;
                     width = textbox_font_->text_width(text, float(size), false, fixed_grid, tracking);
                 }
                 name_x = std::max(layout_.bg_x + 16, name_x - width / 2);

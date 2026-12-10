@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 
@@ -35,6 +36,9 @@ constexpr char kMagic[8] = {'D','C','4','S','A','V','E','\0'};
 constexpr char kCompanionMagic[8] = {'A','R','I','S','A','P','C','\0'};
 constexpr char kDalSegnoProfileMagic[8] = {'A','R','I','S','A','D','S','\0'};
 constexpr size_t kDcpcSystemDataSize = 1748;
+constexpr size_t kDcpcSystemGivenNameOffset = 0x5C;
+constexpr size_t kDcpcSystemGivenNameFieldSize = 20;
+constexpr std::string_view kDcpcJapaneseGivenName = "\x8F\x83\x88\xEA";
 constexpr size_t kDcpcSystemRoutesOffset = 0x70;
 constexpr size_t kDcpcSystemVoiceOffset = 0xC5;
 constexpr size_t kDcpcSystemCgOffset = 0xD4;
@@ -214,6 +218,40 @@ DcpcResume dcpc_resume(const dc4::MesFile& mes, int label, DcpcStop stop) {
     throw std::runtime_error("D.C.P.C. save label does not match its checkpoint");
 }
 
+std::optional<DcpcResume> dcpc_dialogue_before_choice(const dc4::MesFile& mes,
+                                                      const std::vector<uint16_t>& history) {
+    for (auto label = history.rbegin(); label != history.rend(); ++label) {
+        try {
+            return dcpc_resume(mes, *label & 0x7FFF, DcpcStop::Dialogue);
+        } catch (const std::runtime_error&) {
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<DcpcResume> dcpc_dialogue_at_position(const dc4::MesFile& mes, uint32_t position, int label) {
+    if (label >= 0) {
+        try {
+            auto resume = dcpc_resume(mes, label, DcpcStop::Dialogue);
+            if (resume.vm_pc == position) return resume;
+        } catch (const std::runtime_error&) {
+        }
+    }
+    dc4::MesStream scan(mes);
+    dc4::MesCommand command;
+    DcpcResume resume;
+    while (scan.pos() < position && scan.next(&command)) {
+        if (command.op == 0x4B) resume.speaker = std::move(command.str);
+        if (command.op != 0x4C) continue;
+        if (scan.pos() == position) {
+            resume.line = std::move(command.str);
+            return resume;
+        }
+        resume.speaker.clear();
+    }
+    return std::nullopt;
+}
+
 void dcpc_put_integer(std::vector<uint8_t>& bytes, size_t at, int32_t value) {
     for (int i = 0; i < 4; ++i) bytes[at + i] = uint8_t(uint32_t(value) >> (8 * i));
 }
@@ -374,11 +412,11 @@ bool read_bytes(const std::string& path, std::vector<uint8_t>* bytes) {
     bytes->assign(size_t(size), 0); file.seekg(0);
     return bool(file.read(reinterpret_cast<char*>(bytes->data()), size));
 }
-bool load_ds_script(const std::string& root, const std::string& script, dc4::MesFile* mes) {
+bool load_ds_script(const std::string& root, const std::string& script, uint32_t version, dc4::MesFile* mes) {
     const auto path = dc4::resolve_original_asset(root, "MES/" + script);
     std::vector<uint8_t> source;
     return !path.empty() && read_bytes(path, &source) && mes->load(source.data(), source.size()) &&
-           (mes->version & 0xFFFF) == 0x9F9A;
+           mes->version == version;
 }
 
 bool resolve_ds_checkpoint(const std::string& data, const std::string& script, const dc4::MesFile& active,
@@ -396,13 +434,13 @@ bool resolve_ds_checkpoint(const std::string& data, const std::string& script, c
     dc4::MesFile source;
     const auto original = dc4::resolve_original_asset(data, "MES/" + script);
     if (original != dc4::resolve_asset(data + "/MES/" + script) &&
-        load_ds_script(data, script, &source) && translate(source)) return true;
+        load_ds_script(data, script, active.version, &source) && translate(source)) return true;
     if (dalsegno_save_position(active, *checkpoint, empty, automatic)) return true;
     // Imported PC slots can instead use the installed Indonesian script's offsets.
     for (const auto& root : {std::filesystem::path(data).parent_path(), std::filesystem::path(data)})
         for (const auto* patch : {"id_Data", "id"}) {
             auto folder = dc4::resolve_original_asset(root.u8string(), patch);
-            if (!folder.empty() && load_ds_script(folder, script, &source) && translate(source)) return true;
+            if (!folder.empty() && load_ds_script(folder, script, active.version, &source) && translate(source)) return true;
         }
     return false;
 }
@@ -779,7 +817,7 @@ void SceneRunner::write_dcpc_autosave() {
 
 bool SceneRunner::capture_pc_save(std::vector<uint8_t>* destination, std::string* capture_error) {
     if (mes_.dialect == dc4::MesDialect::DCPC) return capture_dcpc_pc_save(destination, capture_error);
-    if ((mes_.version & 0xFFFF) == 0x9F9A) return capture_dalsegno_pc_save(destination, capture_error);
+    if (dc4::is_dalsegno_base_version(mes_.version)) return capture_dalsegno_pc_save(destination, capture_error);
     try {
         if (!destination) throw std::runtime_error("missing native save destination");
         const bool ty = mes_.version == 0x5F69 || mes_.version == 0x9C69 || mes_.version == 0x3B69;
@@ -1105,7 +1143,7 @@ void SceneRunner::clear_dcpc_legacy_gallery_flags(dc4::MesVmSnapshot& vm) const 
 
 bool SceneRunner::load_dalsegno_system(const std::string& path, std::string* error) {
     try {
-        if ((mes_.version & 0xFFFF)!=0x9F9A) throw std::runtime_error("not a Dal Segno profile");
+        if (!dc4::is_dalsegno_base_version(mes_.version)) throw std::runtime_error("not a Dal Segno PC profile");
         std::vector<uint8_t> bytes;
         if (!read_bytes(path,&bytes) || bytes.size()!=0x4D18) throw std::runtime_error("unsupported Dal Segno system data");
         std::map<std::pair<int,int>,int> values;
@@ -1140,7 +1178,13 @@ bool SceneRunner::load_dalsegno_profile(const std::string& path, std::string* er
         std::vector<uint8_t> bytes;
         if (!read_bytes(path,&bytes) || bytes.size()<12 || !std::equal(bytes.begin(),bytes.begin()+8,kDalSegnoProfileMagic))
             throw std::runtime_error("unsupported Dal Segno emulator profile");
-        Reader in{bytes,8}; if (in.u32()!=1) throw std::runtime_error("unsupported Dal Segno profile version");
+        Reader in{bytes,8};
+        const auto format = in.u32();
+        if (format == 2) {
+            if (in.u32() != mes_.version) throw std::runtime_error("The profile belongs to a different Dal Segno edition");
+        } else if (format != 1 || mes_.version == dc4::kDalSegnoAllAgeMesVersion) {
+            throw std::runtime_error("unsupported Dal Segno profile version");
+        }
         const auto family=in.str(19), given=in.str(19);
         dc4::MesVm validator; if (!validator.set_personal_names(family,given)) throw std::runtime_error("invalid Dal Segno profile name");
         std::map<std::pair<int,int>,int> values;
@@ -1172,7 +1216,10 @@ bool SceneRunner::load_dalsegno_profile(const std::string& path, std::string* er
 bool SceneRunner::save_dalsegno_profile(const std::string& directory, std::string* error) {
     try {
         if (!dc4::is_dalsegno_version(mes_.version) || directory.empty()) throw std::runtime_error("missing Dal Segno profile directory");
-        Writer out; out.bytes.insert(out.bytes.end(),kDalSegnoProfileMagic,kDalSegnoProfileMagic+8); out.u32(1);
+        Writer out; out.bytes.insert(out.bytes.end(),kDalSegnoProfileMagic,kDalSegnoProfileMagic+8);
+        const bool all_age = mes_.version == dc4::kDalSegnoAllAgeMesVersion;
+        out.u32(all_age ? 2 : 1);
+        if (all_age) out.u32(mes_.version);
         if (vm_.family_name().size()>19 || vm_.given_name().size()>19) throw std::runtime_error("Dal Segno names exceed the native save limit");
         out.str(vm_.family_name()); out.str(vm_.given_name());
         std::map<std::pair<int,int>,int> values;
@@ -1218,7 +1265,7 @@ void SceneRunner::recover_dalsegno_progress(const std::set<std::string>& read_li
     }
     const auto load_scenario = [&](const std::string& script, dc4::MesFile* mes) {
         return mes->load_file(dc4::resolve_asset(data_ + "/MES/" + script + ".mes")) &&
-            dc4::is_dalsegno_version(mes->version);
+            mes->version == dalsegno_game_version_;
     };
     for (const auto& [script, seen] : positions) {
         dc4::MesFile mes;
@@ -1243,12 +1290,14 @@ void SceneRunner::recover_dalsegno_progress(const std::set<std::string>& read_li
             backgrounds.clear();
         }
     }
-    if (save_dir.empty()) return;
+    if (save_dir.empty() || !dc4::is_dalsegno_base_version(dalsegno_game_version_)) return;
+    const auto prefix = dc4::save_lower(dc4::native_save_prefix(dalsegno_game_version_));
     std::error_code ec;
     for (std::filesystem::directory_iterator file(save_dir, ec), end; !ec && file != end; file.increment(ec)) {
         const auto filename = dc4::save_lower(file->path().filename().string());
-        if (filename != "dsao00.dat" && filename != "dsao01.dat" &&
-            (filename.rfind("dsao", 0) != 0 || dc4::save_slot_number(filename, mes_.version) < 0)) continue;
+        if (filename.rfind(prefix, 0) != 0) continue;
+        if (filename != prefix + "00.dat" && filename != prefix + "01.dat" &&
+            dc4::save_slot_number(filename, dalsegno_game_version_) < 0) continue;
         std::vector<uint8_t> bytes;
         if (!read_bytes(file->path().string(), &bytes) || bytes.size() != 0x11AF8 || bytes[0x4318 + 9 * 100 + 7])
             continue;
@@ -1284,7 +1333,7 @@ bool SceneRunner::capture_dalsegno_pc_save(std::vector<uint8_t>* destination, st
             throw std::runtime_error("save at a dialogue or choice");
         const unsigned index = unsigned(marker.p1) | unsigned(marker.p2) << 8;
         dc4::MesFile original;
-        if (!load_ds_script(data_, script_name_, &original) || original.version != mes_.version)
+        if (!load_ds_script(data_, script_name_, mes_.version, &original))
             throw std::runtime_error("original Dal Segno scenario is unavailable");
         if (!automatic && (index >= original.labels.size() || index >= mes_.labels.size() ||
             mes_.labels[index].id != original.labels[index].id || mes_.labels[index].offset != marker.pos + marker.size))
@@ -1445,7 +1494,8 @@ bool SceneRunner::restore_dalsegno_pc_save(const std::vector<uint8_t>& bytes, st
         auto script=name(8,160); if (!resource_name(script,false)) throw std::runtime_error("invalid Dal Segno scenario");
         if (script.find('.')==std::string::npos) script+=".mes";
         SceneRunner candidate(data_);
-        if (!candidate.load_script(data_+"/MES/"+script) || (candidate.mes_.version & 0xFFFF)!=0x9F9A) throw std::runtime_error("saved Dal Segno scenario is unavailable");
+        if (!candidate.load_script(data_+"/MES/"+script) || candidate.mes_.version != dalsegno_game_version_)
+            throw std::runtime_error("saved Dal Segno scenario is unavailable");
         DsCheckpoint checkpoint(bytes);
         bool automatic = false;
         if (!resolve_ds_checkpoint(data_, script, candidate.mes_, &checkpoint, text(0x117F8,260).empty(), &automatic))
@@ -1598,10 +1648,12 @@ void SceneRunner::finish_replay() {
 bool SceneRunner::save_state(const std::string& filename, int dcpc_save_icon) {
     try {
         if (!save_load_allowed()) throw std::runtime_error("Save/Load unavailable during scene replay");
+        const std::filesystem::path target(filename);
+        if (!dc4::dalsegno_save_name_matches(target.filename().string(), dalsegno_game_version_))
+            throw std::runtime_error("The save belongs to a different Dal Segno edition");
         std::vector<uint8_t> snapshot;
         std::string error;
         if (!capture_state(&snapshot, &error, dcpc_save_icon)) throw std::runtime_error(error);
-        const std::filesystem::path target(filename);
         std::string extension=target.extension().string();
         std::transform(extension.begin(),extension.end(),extension.begin(),[](unsigned char c){return char(std::tolower(c));});
         if (extension == ".dat" && mes_.dialect == dc4::MesDialect::DCPC) {
@@ -1635,7 +1687,8 @@ bool SceneRunner::save_state(const std::string& filename, int dcpc_save_icon) {
             const bool ds = dc4::is_dalsegno_version(mes_.version);
             write_pc_pair(target, native, snapshot, ds);
             if ((mes_.version==0x5F69 || mes_.version==0x9C69 || mes_.version==0x3B69 || ds) && dc4::save_slot_number(target.filename().string(),mes_.version)>0) {
-                const std::string latest_name = ds ? "DSAO00.dat" : mes_.version == 0x3B69 ? "DC2SC01.dat" : mes_.version == 0x9C69 ? "DC2FL01.dat" : "dc2ty01.dat";
+                const std::string latest_name = ds ? dc4::native_save_prefix(mes_.version) + "00.dat" :
+                    mes_.version == 0x3B69 ? "DC2SC01.dat" : mes_.version == 0x9C69 ? "DC2FL01.dat" : "dc2ty01.dat";
                 auto latest=target.parent_path()/latest_name;
                 std::error_code ec;
                 for (std::filesystem::directory_iterator i(target.parent_path().empty()?".":target.parent_path(),ec),end;
@@ -1658,6 +1711,9 @@ bool SceneRunner::save_state(const std::string& filename, int dcpc_save_icon) {
 bool SceneRunner::load_state(const std::string& filename) {
     try {
         if (!save_load_allowed()) throw std::runtime_error("Save/Load unavailable during scene replay");
+        const std::filesystem::path target(filename);
+        if (!dc4::dalsegno_save_name_matches(target.filename().string(), dalsegno_game_version_))
+            throw std::runtime_error("The save belongs to a different Dal Segno edition");
         std::ifstream file(filename, std::ios::binary | std::ios::ate);
         if (!file) throw std::runtime_error("save not found: " + filename);
         const auto size = file.tellg();
@@ -1671,9 +1727,9 @@ bool SceneRunner::load_state(const std::string& filename) {
             ok = restore_state(bytes, &error);
         } else {
             std::vector<uint8_t> companion;
-            const std::filesystem::path target(filename);
             const auto ds_companion=target.parent_path()/(target.stem().string()+".arisa.dat");
-            const bool found_companion = ((mes_.version & 0xFFFF) == 0x9F9A && read_bytes(ds_companion.string(),&companion)) || read_bytes(filename+".arisa",&companion);
+            const bool found_companion = (dc4::is_dalsegno_base_version(dalsegno_game_version_) &&
+                read_bytes(ds_companion.string(),&companion)) || read_bytes(filename+".arisa",&companion);
             std::vector<uint8_t> snapshot;
             if (found_companion && unpack_pc_companion(bytes, companion, &snapshot))
                 ok = restore_state(snapshot, &error);
@@ -1686,6 +1742,8 @@ bool SceneRunner::load_state(const std::string& filename) {
 }
 
 bool SceneRunner::restore_pc_save(const std::vector<uint8_t>& bytes, std::string* restore_error) {
+    if (dc4::is_dalsegno_base_version(dalsegno_game_version_))
+        return restore_dalsegno_pc_save(bytes, restore_error);
     dc4::MesFile identity;
     if (mes_.dialect == dc4::MesDialect::DCPC ||
         (identity.load_file(dc4::resolve_asset(data_ + "/MES/main.mes")) && identity.dialect == dc4::MesDialect::DCPC))
@@ -1703,8 +1761,6 @@ bool SceneRunner::restore_pc_save(const std::vector<uint8_t>& bytes, std::string
     if (mes_.version == 0x3B69 ||
         (identity.load_file(dc4::resolve_asset(data_ + "/MES/title_01.mes")) && identity.version == 0x3B69))
         return restore_dc2pc_pc_save(bytes, restore_error, false, false, true);
-    if ((mes_.version & 0xFFFF) == 0x9F9A || (identity.version & 0xFFFF) == 0x9F9A)
-        return restore_dalsegno_pc_save(bytes, restore_error);
     try {
         if(bytes.size()!=0x56FE4) throw std::runtime_error("truncated or unsupported DC4 PC save");
         auto integer=[&](size_t at){Reader reader{bytes,at};return reader.u32();};
@@ -2292,8 +2348,8 @@ struct StateRestore {
     }
 
     static int sprite_slot_for(const SceneRunner& candidate, size_t i, int z) {
-        if ((candidate.mes_.version & 0xFFFF) == 0x9F9A) return i < 8 ? int(i) + 2 : i == 12 ? 19 : 23;
-        if ((candidate.mes_.version & 0xFFFF) == 0xA1A1) return i < 8 ? int(i) + 3 : i == 12 ? 20 : 26;
+        if (dc4::is_dalsegno_base_version(candidate.mes_.version)) return i < 8 ? int(i) + 2 : i == 12 ? 19 : 23;
+        if (dc4::is_dalsegno_if_version(candidate.mes_.version)) return i < 8 ? int(i) + 3 : i == 12 ? 20 : 26;
         if (candidate.dc4_message_faces() && (i == 8 || i == 9)) return 31 + int(i) - 8;
         return z == 2 ? 25 : z == 1 ? 19 : 4;
     }
@@ -2834,6 +2890,22 @@ struct StateRestore {
         history.push_back({owner.current_line_, owner.speaker_});
     }
 
+    static void restore_dcpc_dialogue_name(SceneRunner& owner, const SceneRunner& candidate, Header& h) {
+        if (h.version < kDcpcSpriteSnapshotVersion) {
+            h.line = owner.expand_dcpc_given_name(std::move(h.line));
+            h.speaker = owner.expand_dcpc_given_name(std::move(h.speaker));
+        }
+        if (h.line.empty()) return;
+        const auto dialogue = h.vm.waiting_for_choice
+            ? dcpc_dialogue_before_choice(candidate.mes_, candidate.dcpc_history_)
+            : dcpc_dialogue_at_position(candidate.mes_, h.vm.pc, candidate.dcpc_checkpoint_);
+        if (!dialogue) return;
+        if (dialogue->line.find(SceneRunner::kDcpcGivenNameMarker) != std::string::npos)
+            h.line = owner.expand_dcpc_given_name(dialogue->line);
+        if (dialogue->speaker.find(SceneRunner::kDcpcGivenNameMarker) != std::string::npos)
+            h.speaker = owner.expand_dcpc_given_name(dialogue->speaker);
+    }
+
     static void commit(SceneRunner& owner, SceneRunner& candidate, Header& h,
                        bool restored_comu_visible, std::vector<ComuItem>& restored_comu,
                        uint16_t camera_duration, std::vector<SceneRunner::CameraMotion>& camera_motion,
@@ -2848,16 +2920,14 @@ struct StateRestore {
             const auto index = SceneRunner::kDcpcSystemVoiceIndex;
             h.vm.variables[{100, index}] = owner.variable(100, index);
         }
+        if (candidate.mes_.dialect == dc4::MesDialect::DCPC)
+            restore_dcpc_dialogue_name(owner, candidate, h);
         owner.mes_ = std::move(candidate.mes_);
         owner.vm_.reset(); owner.vm_.bind(owner.mes_); owner.vm_.restore_snapshot(h.vm);
         owner.sync_dalsegno_audio();
         owner.layers_.swap(candidate.layers_); owner.sprites_.swap(candidate.sprites_);
         owner.scene_dirty_ = true;
         owner.script_name_ = h.script;
-        if (owner.mes_.dialect == dc4::MesDialect::DCPC && h.version < kDcpcSpriteSnapshotVersion) {
-            h.line = owner.expand_dcpc_given_name(std::move(h.line));
-            h.speaker = owner.expand_dcpc_given_name(std::move(h.speaker));
-        }
         owner.dcpc_sprite_positions_ = candidate.dcpc_sprite_positions_;
         owner.current_line_ = std::move(h.line);
         owner.speaker_ = std::move(h.speaker);
@@ -2926,7 +2996,6 @@ bool SceneRunner::restore_dcpc_pc_save(const std::vector<uint8_t>& bytes, std::s
         if (!candidate.load_script(data_ + "/MES/" + h.script)) throw std::runtime_error(candidate.last_error_);
         if (candidate.mes_.dialect != dc4::MesDialect::DCPC)
             throw std::runtime_error("invalid D.C.P.C. scenario format");
-        candidate.latin_mode_ = latin_mode_;
         candidate.dcpc_checkpoint_ = integer(kDcpcNativeLabel);
         const auto stop = DcpcStop(integer(kDcpcNativeStop));
         auto resume = dcpc_resume(candidate.mes_, candidate.dcpc_checkpoint_, stop);
@@ -2936,14 +3005,9 @@ bool SceneRunner::restore_dcpc_pc_save(const std::vector<uint8_t>& bytes, std::s
             candidate.dcpc_history_.push_back(uint16_t(bytes[at] | (bytes[at + 1] << 8)));
         }
         if (stop == DcpcStop::Choice) {
-            for (auto label = candidate.dcpc_history_.rbegin(); label != candidate.dcpc_history_.rend(); ++label) {
-                try {
-                    auto previous = dcpc_resume(candidate.mes_, *label & 0x7FFF, DcpcStop::Dialogue);
-                    resume.line = std::move(previous.line);
-                    resume.speaker = std::move(previous.speaker);
-                    break;
-                } catch (const std::runtime_error&) {
-                }
+            if (auto previous = dcpc_dialogue_before_choice(candidate.mes_, candidate.dcpc_history_)) {
+                resume.line = std::move(previous->line);
+                resume.speaker = std::move(previous->speaker);
             }
         }
         std::string error;
@@ -2963,8 +3027,8 @@ bool SceneRunner::restore_dcpc_pc_save(const std::vector<uint8_t>& bytes, std::s
         h.vm.pc = resume.vm_pc;
         h.vm.waiting_for_choice = stop == DcpcStop::Choice;
         h.vm.choices = std::move(resume.choices);
-        h.line = candidate.expand_dcpc_given_name(std::move(resume.line));
-        h.speaker = candidate.expand_dcpc_given_name(std::move(resume.speaker));
+        h.line = expand_dcpc_given_name(std::move(resume.line));
+        h.speaker = expand_dcpc_given_name(std::move(resume.speaker));
         StateRestore::validate_camera_and_vm(h, candidate);
 
         const auto background = dcpc_read_name(bytes, 0x84);
@@ -3050,7 +3114,9 @@ bool SceneRunner::update_dcpc_clear_save(const std::filesystem::path& path) {
         if (!read_bytes(companion_path.u8string(), &companion) || !unpack_pc_companion(record, companion, &snapshot)) {
             SceneRunner checkpoint(data_);
             checkpoint.latin_mode_ = latin_mode_;
-            checkpoint.dcpc_given_name_ = dcpc_given_name_;
+            checkpoint.dcpc_native_given_name_ = dcpc_inherited_given_name();
+            checkpoint.dcpc_native_given_name_loaded_ = true;
+            checkpoint.dcpc_given_name_override_ = dcpc_given_name_override_;
             if (!checkpoint.restore_dcpc_pc_save(record, nullptr) || !checkpoint.capture_state(&snapshot, nullptr))
                 return false;
         }
@@ -3110,6 +3176,97 @@ static std::filesystem::path dcpc_game_root(const std::string& data) {
     if (root.filename().empty()) root = root.parent_path();
     const auto name = dc4::save_lower(root.filename().u8string());
     return name == "advdata" || name == "id_data" || name == "eng_data" ? root.parent_path() : root;
+}
+
+static bool valid_dcpc_given_name(std::string_view name, size_t character_limit) {
+    if (name.empty() || name.size() > character_limit * 2) return false;
+    bool has_text = false;
+    size_t characters = 0;
+    for (size_t i = 0; i < name.size(); ++i) {
+        if (++characters > character_limit) return false;
+        const unsigned char lead = name[i];
+        if (lead < ' ' || lead == 0x7F || lead == '$' || lead == '&' || lead == '#') return false;
+        if (lead <= 0x7E || (lead >= 0xA1 && lead <= 0xDF)) {
+            has_text |= lead != ' ';
+            continue;
+        }
+        if (!((lead >= 0x81 && lead <= 0x9F) || (lead >= 0xE0 && lead <= 0xFC)) ||
+                ++i == name.size()) return false;
+        const unsigned char trail = name[i];
+        if (trail < 0x40 || trail > 0xFC || trail == 0x7F) return false;
+        has_text |= lead != 0x81 || trail != 0x40;
+    }
+    return has_text;
+}
+
+static std::string read_dcpc_native_given_name(const std::filesystem::path& directory) {
+    if (directory.empty()) return {};
+    const auto path = std::filesystem::u8path(dc4::resolve_original_asset(directory.u8string(), "system.dat"));
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    if (file.tellg() != std::streamoff(kDcpcSystemDataSize)) return {};
+    std::array<char, kDcpcSystemGivenNameFieldSize> field{};
+    file.seekg(kDcpcSystemGivenNameOffset);
+    if (!file.read(field.data(), field.size())) return {};
+    const auto end = std::find(field.begin(), field.end(), '\0');
+    if (end == field.end()) return {};
+    std::string name(field.begin(), end);
+    return valid_dcpc_given_name(name, field.size() - 1) ? name : std::string{};
+}
+
+void SceneRunner::load_dcpc_given_name(const std::string& directory) {
+    if (mes_.dialect != dc4::MesDialect::DCPC) return;
+    dcpc_given_name_path_.clear();
+    dcpc_given_name_override_.clear();
+    dcpc_native_given_name_.clear();
+    dcpc_native_given_name_loaded_ = false;
+    if (directory.empty()) return;
+
+    const auto folder = std::filesystem::u8path(directory);
+    dcpc_native_given_name_ = read_dcpc_native_given_name(folder);
+    dcpc_native_given_name_loaded_ = !dcpc_native_given_name_.empty();
+    dcpc_given_name_path_ = dc4::save_named_target(folder, "dcpc-name.dat");
+    std::ifstream preference(dcpc_given_name_path_, std::ios::binary);
+    std::array<char, kDcpcMaxGivenNameBytes + 1> bytes{};
+    preference.read(bytes.data(), bytes.size());
+    if (!preference.eof() || preference.bad()) return;
+    std::string name(bytes.data(), size_t(preference.gcount()));
+    if (valid_dcpc_given_name(name, kDcpcMaxGivenNameCharacters)) dcpc_given_name_override_ = std::move(name);
+}
+
+std::string SceneRunner::dcpc_default_given_name() const {
+    return std::string(kDcpcJapaneseGivenName);
+}
+
+std::string SceneRunner::dcpc_inherited_given_name() {
+    if (!dcpc_native_given_name_loaded_) {
+        auto folder = std::filesystem::u8path(data_).lexically_normal();
+        if (folder.filename().empty()) folder = folder.parent_path();
+        dcpc_native_given_name_ = read_dcpc_native_given_name(folder);
+        if (dcpc_native_given_name_.empty())
+            dcpc_native_given_name_ = read_dcpc_native_given_name(folder.parent_path());
+        dcpc_native_given_name_loaded_ = true;
+    }
+    return dcpc_native_given_name_.empty() ? dcpc_default_given_name() : dcpc_native_given_name_;
+}
+
+std::string SceneRunner::dcpc_given_name() {
+    return dcpc_given_name_override_.empty() ? dcpc_inherited_given_name() : dcpc_given_name_override_;
+}
+
+bool SceneRunner::set_dcpc_given_name(const std::string& name) {
+    if (mes_.dialect != dc4::MesDialect::DCPC || dcpc_given_name_path_.empty() ||
+            !valid_dcpc_given_name(name, kDcpcMaxGivenNameCharacters)) return false;
+    const std::string preference = name == dcpc_inherited_given_name() ? std::string{} : name;
+    if (preference == dcpc_given_name_override_) return true;
+    try {
+        if (preference.empty()) std::filesystem::remove(dcpc_given_name_path_);
+        else atomic_write(dcpc_given_name_path_, {preference.begin(), preference.end()});
+        dcpc_given_name_override_ = preference;
+        return true;
+    } catch (const std::exception& error) {
+        fprintf(stderr, "D.C.P.C. name: %s\n", error.what());
+        return false;
+    }
 }
 
 void SceneRunner::load_dcpc_system_voice(const std::string& directory) {

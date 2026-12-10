@@ -12,18 +12,50 @@ import java.util.*;
  */
 public final class DalSegnoProfile implements GameProfile {
     public static final String ID = "dal_segno";
-    public static final String DISPLAY_NAME = "D.S. -Dal Segno-";
+    public static final String ALL_AGE_ID = "dalsegno_all_age";
+    static final String ORIGINAL_TITLE = "D.S. -Dal Segno-";
+    public static final String DISPLAY_NAME = ORIGINAL_TITLE + " (Uncensored)";
+    public static final String ALL_AGE_DISPLAY_NAME = ORIGINAL_TITLE + " (All Age)";
     public static final String DEFAULT_MC_FAMILY_NAME = "Takamura";
     public static final String DEFAULT_MC_GIVEN_NAME = "Atsuya";
+    private static final int UNCENSORED_VERSION = 0x9F9A;
+    private static final int ALL_AGE_VERSION = 0xA29A;
+    private final boolean allAge;
+
+    public DalSegnoProfile() {
+        this(false);
+    }
+
+    DalSegnoProfile(boolean allAge) {
+        this.allAge = allAge;
+    }
 
     @Override
     public String getId() {
-        return ID;
+        return allAge ? ALL_AGE_ID : ID;
     }
 
     @Override
     public String getDisplayName() {
-        return DISPLAY_NAME;
+        return allAge ? ALL_AGE_DISPLAY_NAME : DISPLAY_NAME;
+    }
+
+    public static boolean isBaseEdition(String id) {
+        return ID.equals(id) || ALL_AGE_ID.equals(id);
+    }
+
+    public static boolean isFamily(String id) {
+        return isBaseEdition(id) || DalSegnoInFutureProfile.ID.equals(id);
+    }
+
+    public static String nativeSaveEdition(String filename) {
+        String name = filename.toLowerCase(Locale.ROOT);
+        if (!name.matches("(?:dst|dsao|dsif)[0-9]{2,3}\\.(?:arisa\\.dat|png|dat(?:\\.(?:arisa|icon|png|txt|preview\\.bmp))?)")) {
+            return null;
+        }
+        if (name.startsWith("dst")) return ALL_AGE_ID;
+        if (name.startsWith("dsao")) return ID;
+        return DalSegnoInFutureProfile.ID;
     }
 
     @Override
@@ -45,13 +77,15 @@ public final class DalSegnoProfile implements GameProfile {
     @Override
     public boolean matches(File dataRoot, String pathLower) {
         if (dataRoot == null && pathLower == null) return false;
+        String edition = detectedEditionId(dataRoot);
+        if (edition != null) return getId().equals(edition) && !isFutureTitle(pathLower);
         if (isInFuture(dataRoot, pathLower)) return false;
-        if (hasNativeScenario(dataRoot)) return true;
-        if (dataRoot != null && GameDataFiles.child(GameDataFiles.mesDir(dataRoot), "main.mes").isFile()) {
-            return false;
-        }
+        File main = GameDataFiles.child(originalMesDir(dataRoot), "main.mes");
+        if (main != null && main.isFile()) return false;
         String p = GameDataFiles.pathHint(dataRoot, pathLower);
         if (isExcludedDaCapoPath(p)) return false;
+        boolean allAgeHint = isAllAgeHint(dataRoot, p);
+        if (allAge || allAgeHint) return allAge && allAgeHint;
         if (dataRoot != null) {
             Boolean dataMatch = matchDataDir(dataRoot, p);
             if (dataMatch != null) return dataMatch;
@@ -68,6 +102,13 @@ public final class DalSegnoProfile implements GameProfile {
 
     private static boolean isDalSegnoPath(String p) {
         return p.contains("dal segno") || p.contains("dsao") || p.contains("[mangagamer] d.s.");
+    }
+
+    private static boolean isAllAgeHint(File dataRoot, String path) {
+        if (path.contains("all age") && isDalSegnoPath(path)) return true;
+        if (dataRoot == null) return false;
+        File exe = GameDataFiles.child(GameDataFiles.gameRoot(dataRoot), "DST.exe");
+        return exe.isFile();
     }
 
     private static Boolean matchDataDir(File dataRoot, String pathHint) {
@@ -108,58 +149,68 @@ public final class DalSegnoProfile implements GameProfile {
 
     @Override
     public String getSaveFilePrefix() {
-        return "DSAO";
+        return allAge ? "DST" : "DSAO";
     }
 
     @Override
     public int extractSlotNumber(String name) {
-        int slot = NativeSaveFiles.slot(name, "DSAO", 3);
+        int slot = NativeSaveFiles.slot(name, getSaveFilePrefix(), 3);
         return slot <= 97 ? slot : -1;
     }
 
     @Override
     public File resolveSlotSaveFile(File dir, int index) {
-        return index >= 0 && index < 97 ? NativeSaveFiles.resolve(dir, "DSAO", 3, index + 1) : null;
+        return index >= 0 && index < 97 ? NativeSaveFiles.resolve(dir, getSaveFilePrefix(), 3, index + 1) : null;
     }
 
     @Override
     public File resolveQuickSaveFile(File dir) {
-        return NativeSaveFiles.resolve(dir, "DSAO", 3, 0);
+        return NativeSaveFiles.resolve(dir, getSaveFilePrefix(), 3, 0);
     }
 
     @Override
     public File resolveLatestSaveCopy(File dir) {
-        return NativeSaveFiles.latestCopy(dir, "DSAO");
+        return NativeSaveFiles.latestCopy(dir, getSaveFilePrefix());
     }
 
     @Override
     public File resolveAutoSaveFile(File dir) {
-        return dir == null ? null : GameDataFiles.child(dir, "DSAO01.dat");
+        return GameDataFiles.child(dir, getSaveFilePrefix() + "01.dat");
     }
 
     @Override
     public File[] resolveSaveFiles(File dir, int count) {
-        return Arrays.copyOf(NativeSaveFiles.resolveAll(dir, "DSAO", 3, Math.min(count, 97)), count + 1);
+        return Arrays.copyOf(NativeSaveFiles.resolveAll(dir, getSaveFilePrefix(), 3, Math.min(count, 97)), count + 1);
     }
 
     @Override
     public File saveTarget(File dir, int slot) {
-        return slot >= 0 && slot < 97 ? NativeSaveFiles.target(dir, "DSAO", 3, slot + 1) : null;
+        return slot >= 0 && slot < 97 ? NativeSaveFiles.target(dir, getSaveFilePrefix(), 3, slot + 1) : null;
     }
 
     @Override
     public boolean isNativeSaveFile(String name) {
-        return NativeSaveFiles.accepts(name, "DSAO");
+        return NativeSaveFiles.accepts(name, getSaveFilePrefix());
     }
 
     public static boolean isInFuture(File root, String titleOrPath) {
-        String query = titleOrPath == null ? "" : titleOrPath.toLowerCase(Locale.ROOT);
-        if (root != null) query += " " + root.getAbsolutePath().toLowerCase(Locale.ROOT);
-        if (query.contains("dsif") || query.contains("in future") || query.contains("d.s. i.f.") || query.contains("d.s.i.f.")) return true;
+        String edition = detectedEditionId(root);
+        if (edition != null) return DalSegnoInFutureProfile.ID.equals(edition);
         if (root == null) return false;
-        if (DalSegnoInFutureProfile.hasNativeScenario(root)) return true;
-        File data = GameDataFiles.child(root, "MES").isDirectory() ? root : GameDataFiles.child(root, "AdvData");
-        for (File directory : new File[]{data, data.getParentFile(), GameDataFiles.child(data, "MES")}) {
+        return isFutureTitle(titleOrPath) || isFutureTitle(root.getAbsolutePath()) ||
+                hasFutureFiles(root, originalMesDir(root));
+    }
+
+    private static boolean isFutureTitle(String title) {
+        if (title == null) return false;
+        String query = title.toLowerCase(Locale.ROOT);
+        return query.contains("dsif") || query.contains("in future") ||
+                query.contains("d.s. i.f.") || query.contains("d.s.i.f.");
+    }
+
+    private static boolean hasFutureFiles(File root, File mes) {
+        File gameRoot = GameDataFiles.gameRoot(root);
+        for (File directory : new File[]{root, gameRoot, mes}) {
             File[] entries = directory == null ? null : directory.listFiles();
             if (entries == null) continue;
             for (File entry : entries) {
@@ -171,32 +222,78 @@ public final class DalSegnoProfile implements GameProfile {
         return false;
     }
 
-    private static boolean hasNativeScenario(File root) {
-        if (root == null) return false;
-        File mes = GameDataFiles.child(root, "MES");
-        if (!mes.isDirectory()) mes = GameDataFiles.child(GameDataFiles.child(root, "AdvData"), "MES");
-        return hasNativeVersion(GameDataFiles.child(mes, "main.mes")) &&
-            hasNativeVersion(GameDataFiles.child(mes, "DS_1129B_CM.mes"));
+    private static File originalMesDir(File root) {
+        File advData = originalDataDir(root);
+        return GameDataFiles.child(advData, "MES");
     }
 
-    private static boolean hasNativeVersion(File script) {
-        return hasMesVersion(script, 0x9A, 0x9F);
+    static File originalDataDir(File root) {
+        if (root == null) return null;
+        File advData = GameDataFiles.child(GameDataFiles.gameRoot(root), "AdvData");
+        File originalMes = GameDataFiles.child(advData, "MES");
+        return originalMes.isDirectory() ? advData : root;
     }
 
-    static boolean hasMesVersion(File script, int b0, int b1) {
-        if (script == null || !script.isFile()) return false;
+    static int originalVersion(File root) {
+        return readMesVersion(GameDataFiles.child(originalMesDir(root), "main.mes"));
+    }
+
+    public static String detectedEditionId(File root) {
+        if (root == null) return null;
+        File mes = originalMesDir(root);
+        int version = readMesVersion(GameDataFiles.child(mes, "main.mes"));
+        if (version == 0xA1A1) return DalSegnoInFutureProfile.ID;
+        if (version != ALL_AGE_VERSION && version != UNCENSORED_VERSION) return null;
+        if (hasFutureFiles(root, mes)) return DalSegnoInFutureProfile.ID;
+        if (readMesVersion(GameDataFiles.child(mes, "DS_1129B_CM.mes")) != version) return null;
+        return version == ALL_AGE_VERSION ? ALL_AGE_ID : ID;
+    }
+
+    public static boolean isOverlayCompatible(File base, File overlay) {
+        if (overlay == null || !isBaseEdition(detectedEditionId(base))) return true;
+        int version = originalVersion(base);
+        File mes = GameDataFiles.child(overlay, "MES");
+        return !mes.exists() || overlayScriptsMatch(mes, version, 0);
+    }
+
+    private static boolean overlayScriptsMatch(File directory, int version, int depth) {
+        if (depth > 12) return false;
+        File[] scripts = directory.listFiles();
+        if (scripts == null) return false;
+        for (File script : scripts) {
+            if (script.isDirectory()) {
+                if (!overlayScriptsMatch(script, version, depth + 1)) return false;
+            } else if (script.getName().toLowerCase(Locale.ROOT).endsWith(".mes") &&
+                    readMesVersion(script) != version) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static int readMesVersion(File script) {
+        if (script == null || !script.isFile()) return 0;
         try (RandomAccessFile in = new RandomAccessFile(script, "r")) {
-            long count = Integer.toUnsignedLong(Integer.reverseBytes(in.readInt()));
+            long count = Integer.reverseBytes(in.readInt()) & 0xffff_ffffL;
             long versionOffset = 4 + count * 6;
-            if (count > 0x100000 || versionOffset + 3 > in.length()) return false;
+            if (count > 0x100000 || versionOffset + 3 > in.length()) return 0;
             in.seek(versionOffset);
-            return in.readUnsignedByte() == b0 && in.readUnsignedByte() == b1 && in.readUnsignedByte() == 0;
-        } catch (IOException ignored) { return false; }
+            return in.readUnsignedByte() | (in.readUnsignedByte() << 8) | (in.readUnsignedByte() << 16);
+        } catch (IOException ignored) { return 0; }
     }
 
     @Override
     public List<String> getStandardScanPaths() {
+        if (allAge) return Arrays.asList(
+            "Gamehub/Dal Segno All Age Edition/AdvData",
+            "Gamehub/Dal Segno All Age Edition",
+            "Gamehub/Dal Segno All Age/AdvData",
+            "Games/Dal Segno All Age/AdvData",
+            "Dal Segno All Age/AdvData"
+        );
         return Arrays.asList(
+            "Gamehub/D.S. -Dal Segno Uncensored Edition/AdvData",
+            "Gamehub/D.S. -Dal Segno Uncensored Edition",
             "Gamehub/[MangaGamer] D.S. -Dal Segno-/AdvData",
             "Gamehub/[MangaGamer] D.S. -Dal Segno-",
             "Gamehub/D.S. -Dal Segno-/AdvData",

@@ -7,6 +7,10 @@ import android.provider.DocumentsContract;
 import java.io.*;
 import java.util.*;
 import java.util.zip.*;
+import org.dc4engine.profile.DalSegnoProfile;
+import org.dc4engine.profile.GameProfile;
+import org.dc4engine.profile.GameProfileRegistry;
+import org.dc4engine.profile.GenericCircusProfile;
 
 /**
  * Universal save archiving and directory import/export for Arisa32.
@@ -17,18 +21,18 @@ final class SaveArchive {
     interface Validator { void check(File save) throws IOException; }
     interface Progress { void update(String name, int completed, int total); }
     private static final long MAX_FILE = 64L * 1024 * 1024; // 64 MiB per save file
+    private static final String FORMAT = "arisa32-saves-1";
 
     static boolean isSaveFile(String name) {
         if (name == null || name.isEmpty() || name.contains("..") || name.indexOf('/') >= 0 || name.indexOf('\\') >= 0 || name.indexOf('\0') >= 0) return false;
         String lower = name.toLowerCase(Locale.ROOT);
-        if (lower.matches("(?:dcpc|dc2pc|dc2sc|dc2ty|dc2fl|dc2dm|dc4|dc4phdl|dsao)[0-9]{2,3}\\.dat\\.(?:arisa|icon)")) return true;
         if (lower.endsWith(".dc4sav") || lower.endsWith(".dc4sav.png") || lower.endsWith(".dc4sav.txt")) return true;
         if (lower.equals("system-profile.dat") || lower.equals("read-lines.txt") || lower.equals("system.dat")) return true;
         if (lower.endsWith(".dat") || lower.endsWith(".png") || lower.endsWith(".txt")) {
             if (lower.startsWith("license") || lower.equals("readme.txt") || lower.startsWith("uinst")) return false;
             return true;
         }
-        return false;
+        return GameProfileRegistry.nativeSaveProfileId(name) != null;
     }
 
     static void write(OutputStream output, File saves, String game, String content) throws IOException {
@@ -37,12 +41,19 @@ final class SaveArchive {
 
     static void write(OutputStream output, File saves, String game, String content,
                       boolean includeCompanions, Progress progress) throws IOException {
+        write(output, saves, game, content, includeCompanions, progress, null);
+    }
+
+    static void write(OutputStream output, File saves, String game, String content,
+                      boolean includeCompanions, Progress progress, GameProfile profile) throws IOException {
+        boolean dalSegno = profile != null && DalSegnoProfile.isFamily(profile.getId());
         recover(saves);
         File[] available = saves != null ? saves.listFiles() : null;
         List<File> files = new ArrayList<>();
         if (available != null) {
             for (File file : available) {
                 if (!file.isFile() || !isSaveFile(file.getName())) continue;
+                if (dalSegno && !isDalSegnoSave(file.getName(), profile)) continue;
                 String lower = file.getName().toLowerCase(Locale.ROOT);
                 if (!includeCompanions && (lower.endsWith(".dat.arisa") || lower.endsWith(".arisa.dat"))) continue;
                 files.add(file);
@@ -53,9 +64,13 @@ final class SaveArchive {
 
         try (ZipOutputStream zip = new ZipOutputStream(new BufferedOutputStream(output))) {
             Properties manifest = new Properties();
-            manifest.setProperty("format", "arisa32-saves-1");
+            manifest.setProperty("format", FORMAT);
             if (game != null) manifest.setProperty("game", game);
             if (content != null) manifest.setProperty("content", content);
+            if (profile != null && !GenericCircusProfile.ID.equals(profile.getId())) {
+                manifest.setProperty("profile", profile.getId());
+            }
+            if (dalSegno) manifest.setProperty("edition", profile.getId());
             manifest.setProperty("arisa_companions", String.valueOf(includeCompanions));
             manifest.setProperty("export_time", String.valueOf(System.currentTimeMillis()));
             zip.putNextEntry(new ZipEntry("manifest.properties"));
@@ -104,20 +119,91 @@ final class SaveArchive {
         return count;
     }
 
+    static int readForProfile(InputStream input, File saves, String game, String content,
+                              GameProfile profile) throws IOException {
+        try (SaveImport imported = new SaveImport(saves, profile);
+             ZipInputStream zip = new ZipInputStream(new BufferedInputStream(input))) {
+            Properties manifest = null;
+            Set<String> seen = new HashSet<>();
+            ZipEntry entry;
+            while ((entry = zip.getNextEntry()) != null) {
+                if (entry.isDirectory()) continue;
+                String name = new File(entry.getName().replace('\\', '/')).getName();
+                if (name.equalsIgnoreCase("manifest.properties")) {
+                    if (manifest != null) throw new IOException("Duplicate save archive manifest.");
+                    manifest = readManifest(zip);
+                } else if (imported.accepts(name)) {
+                    if (!seen.add(name.toLowerCase(Locale.ROOT))) throw new IOException("Duplicate save: " + name);
+                    imported.storeFile(name, zip);
+                }
+                zip.closeEntry();
+            }
+            boolean identified = matchesProfile(manifest, game, profile.getId());
+            return imported.result("The archive contains no valid save files.", identified);
+        }
+    }
+
+    private static Properties readManifest(InputStream input) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        copy(input, bytes, 64 * 1024);
+        Properties manifest = new Properties();
+        try {
+            manifest.load(new ByteArrayInputStream(bytes.toByteArray()));
+        } catch (IllegalArgumentException error) {
+            throw new IOException("Invalid save archive manifest.", error);
+        }
+        return manifest;
+    }
+
+    private static boolean matchesProfile(Properties manifest, String game, String profileId) throws IOException {
+        if (manifest == null || !FORMAT.equals(manifest.getProperty("format"))) return false;
+        String edition = manifest.getProperty("edition");
+        if (edition != null && DalSegnoProfile.isFamily(profileId) && !profileId.equals(edition)) {
+            throw new IOException("The saves belong to a different Dal Segno edition.");
+        }
+        String declared = manifest.getProperty("profile");
+        if ((edition != null && !DalSegnoProfile.isFamily(profileId)) || (declared != null && !profileId.equals(declared))) {
+            throw new IOException("The archive belongs to a different game.");
+        }
+        return edition != null || (declared != null && !GenericCircusProfile.ID.equals(profileId))
+                || (game != null && game.equals(manifest.getProperty("game")));
+    }
+
+    private static boolean isDalSegnoSave(String name, GameProfile profile) {
+        String edition = DalSegnoProfile.nativeSaveEdition(name);
+        if (edition != null) return edition.equals(profile.getId());
+        return !DalSegnoProfile.isBaseEdition(profile.getId()) || profile.isNativeSaveFile(name);
+    }
+
     static int importDirectory(File sourceDir, File saves) throws IOException {
-        SaveImport imported = new SaveImport(saves);
-        File selected = sourceDir;
+        return importDirectory(sourceDir, saves, null);
+    }
+
+    static int importDirectory(File sourceDir, File saves, GameProfile profile) throws IOException {
+        try (SaveImport imported = new SaveImport(saves, profile)) {
+            boolean baseEdition = profile != null && DalSegnoProfile.isBaseEdition(profile.getId());
+            File selected = saveSubfolder(sourceDir);
+            if (baseEdition && selected.equals(sourceDir)) {
+                File[] dataDirs = sourceDir.listFiles(file -> file.isDirectory() && file.getName().equalsIgnoreCase("AdvData"));
+                if (dataDirs != null && dataDirs.length > 0) {
+                    File nested = saveSubfolder(dataDirs[0]);
+                    if (!nested.equals(dataDirs[0])) selected = nested;
+                }
+            }
+            importFiles(selected, imported, true);
+            if (!selected.equals(sourceDir) && !baseEdition) importFiles(sourceDir, imported, false);
+            return imported.result("No save files found in " + sourceDir.getName(), !baseEdition);
+        }
+    }
+
+    private static File saveSubfolder(File base) {
         for (String sub : new String[]{"savedata", "Savedata", "SAVEDATA", "SaveData",
                 "savegame", "Savegame", "SAVEGAME", "SaveGame"}) {
-            File candidate = new File(sourceDir, sub);
-            File[] files = candidate.listFiles();
-            if (files == null || files.length == 0) continue;
-            selected = candidate;
-            break;
+            File candidate = new File(base, sub);
+            String[] files = candidate.list();
+            if (files != null && files.length != 0) return candidate;
         }
-        importFiles(selected, imported, true);
-        if (selected != sourceDir) importFiles(sourceDir, imported, false);
-        return imported.result("No save files found in " + sourceDir.getName());
+        return base;
     }
 
     private static void importFiles(File source, SaveImport imported, boolean replaceExisting) {
@@ -126,33 +212,71 @@ final class SaveArchive {
         for (File file : files) {
             if (!file.isFile() || file.length() == 0) continue;
             String name = file.getName();
-            if (replaceExisting || !new File(imported.saves, name).exists()) {
+            if (replaceExisting || !imported.hasExisting(name)) {
                 imported.copyFile(name, () -> new FileInputStream(file));
             }
         }
     }
 
     static int importTree(ContentResolver resolver, Uri treeUri, File directPath, File saves) throws IOException {
+        return importTree(resolver, treeUri, directPath, saves, null);
+    }
+
+    static int importTree(ContentResolver resolver, Uri treeUri, File directPath, File saves,
+                          GameProfile profile) throws IOException {
+        if (profile != null && !DalSegnoProfile.isFamily(profile.getId())) profile = null;
         if (directPath != null && directPath.isDirectory()) {
             try {
-                return importDirectory(directPath, saves);
+                return importDirectory(directPath, saves, profile);
+            } catch (SaveGameMismatch error) {
+                throw error;
             } catch (IOException | SecurityException ignored) {
             }
         }
-
-        SaveImport imported = new SaveImport(saves);
-        List<SaveDocument> root = listDocuments(resolver, treeUri, DocumentsContract.getTreeDocumentId(treeUri));
-        for (SaveDocument document : root) {
-            if (!document.directory) importDocument(resolver, treeUri, document, imported);
-        }
-        for (SaveDocument directory : root) {
-            if (!directory.directory) continue;
-            String name = directory.name.toLowerCase(Locale.ROOT);
-            if (isSaveFolder(name) || name.equals("advdata") || name.contains("dc4")) {
-                importSubfolder(resolver, treeUri, directory.id, imported, true);
+        boolean baseEdition = profile != null && DalSegnoProfile.isBaseEdition(profile.getId());
+        try (SaveImport imported = new SaveImport(saves, profile)) {
+            List<SaveDocument> root = listDocuments(resolver, treeUri, DocumentsContract.getTreeDocumentId(treeUri));
+            if (baseEdition) {
+                List<SaveDocument> documents = dalSegnoSaveDocuments(resolver, treeUri, root);
+                for (SaveDocument document : documents) {
+                    if (!document.directory) importDocument(resolver, treeUri, document, imported);
+                }
+            } else {
+                for (SaveDocument document : root) {
+                    if (!document.directory) importDocument(resolver, treeUri, document, imported);
+                }
+                for (SaveDocument directory : root) {
+                    if (!directory.directory) continue;
+                    String name = directory.name.toLowerCase(Locale.ROOT);
+                    if (isSaveFolder(name) || name.equals("advdata") || name.contains("dc4")) {
+                        importSubfolder(resolver, treeUri, directory.id, imported, true);
+                    }
+                }
             }
+            return imported.result("No save files found in the selected folder.", !baseEdition);
         }
-        return imported.result("No save files found in the selected folder.");
+    }
+
+    private static List<SaveDocument> dalSegnoSaveDocuments(ContentResolver resolver, Uri tree,
+                                                           List<SaveDocument> documents) {
+        List<SaveDocument> savedata = savedataDocuments(resolver, tree, documents);
+        if (!savedata.isEmpty()) return savedata;
+        for (SaveDocument document : documents) {
+            if (!document.directory || !document.name.equalsIgnoreCase("AdvData")) continue;
+            savedata = savedataDocuments(resolver, tree, listDocuments(resolver, tree, document.id));
+            if (!savedata.isEmpty()) return savedata;
+        }
+        return documents;
+    }
+
+    private static List<SaveDocument> savedataDocuments(ContentResolver resolver, Uri tree,
+                                                        List<SaveDocument> documents) {
+        for (SaveDocument document : documents) {
+            if (!document.directory || !isSaveFolder(document.name.toLowerCase(Locale.ROOT))) continue;
+            List<SaveDocument> found = listDocuments(resolver, tree, document.id);
+            if (!found.isEmpty()) return found;
+        }
+        return Collections.emptyList();
     }
 
     private static void importSubfolder(ContentResolver resolver, Uri treeUri, String id,
@@ -210,35 +334,132 @@ final class SaveArchive {
         }
     }
 
+    private static final class SaveGameMismatch extends IOException {
+        SaveGameMismatch(String filename, boolean differentDalSegnoEdition) {
+            super("The save belongs to " + (differentDalSegnoEdition ? "a different Dal Segno edition" : "a different game")
+                    + " (" + filename + ").");
+        }
+    }
+
     private interface SaveSource {
         InputStream open() throws IOException;
     }
 
-    private static final class SaveImport {
+    private static final class SaveImport implements AutoCloseable {
         final File saves;
+        private final File destination;
+        private final GameProfile profile;
         private int count;
         private IOException failure;
+        private boolean matchedFilename;
+        private boolean retainStaging;
 
-        SaveImport(File saves) throws IOException {
-            this.saves = saves;
-            if (!saves.isDirectory() && !saves.mkdirs() && !saves.isDirectory()) {
-                throw new IOException("Cannot access save folder: " + saves.getAbsolutePath());
+        SaveImport(File destination, GameProfile profile) throws IOException {
+            this.destination = destination;
+            this.profile = profile;
+            if (profile != null) recover(destination);
+            if (!destination.isDirectory() && !destination.mkdirs() && !destination.isDirectory()) {
+                throw new IOException("Cannot access save folder: " + destination.getAbsolutePath());
             }
+            saves = profile == null ? destination : new File(destination, ".save-import-" + UUID.randomUUID());
+            if (profile != null && !saves.mkdir()) throw new IOException("Cannot stage the save import.");
+        }
+
+        boolean accepts(String name) throws IOException {
+            if (!isSaveFile(name)) return false;
+            if (profile == null) return true;
+            String detected = GameProfileRegistry.nativeSaveProfileId(name);
+            boolean dalSegno = DalSegnoProfile.isFamily(profile.getId());
+            if (detected != null && !profile.getId().equals(detected)) {
+                throw new SaveGameMismatch(name, dalSegno && DalSegnoProfile.isFamily(detected));
+            }
+            return !dalSegno || isDalSegnoSave(name, profile);
+        }
+
+        boolean hasExisting(String name) {
+            return new File(saves, name).exists() || new File(destination, name).exists();
+        }
+
+        void storeFile(String name, InputStream in) throws IOException {
+            if (!replaceSave(in, new File(saves, name), MAX_FILE)) return;
+            count++;
+            if (profile != null && name.toLowerCase(Locale.ROOT).endsWith(".dat") &&
+                    profile.getId().equals(GameProfileRegistry.nativeSaveProfileId(name))) matchedFilename = true;
         }
 
         void copyFile(String name, SaveSource source) {
-            if (!isSaveFile(name)) return;
-            try (InputStream in = source.open()) {
-                if (in != null && replaceSave(in, new File(saves, name), MAX_FILE)) count++;
+            try {
+                if (!accepts(name)) return;
+                try (InputStream in = source.open()) {
+                    if (in != null) storeFile(name, in);
+                }
             } catch (IOException | SecurityException error) {
-                if (failure == null) failure = new IOException("Cannot import save: " + name, error);
+                if (failure == null || error instanceof SaveGameMismatch) {
+                    failure = error instanceof IOException
+                            ? (IOException) error : new IOException("Cannot import save: " + name, error);
+                }
             }
         }
 
-        int result(String emptyMessage) throws IOException {
-            if (count > 0) return count;
-            if (failure != null) throw failure;
-            throw new IOException(emptyMessage);
+        int result(String emptyMessage, boolean allowUnidentified) throws IOException {
+            if (failure != null && (profile != null || count == 0)) throw failure;
+            if (count == 0) throw new IOException(emptyMessage);
+            if (profile == null) return count;
+            if (!allowUnidentified && !matchedFilename) {
+                if (DalSegnoProfile.isBaseEdition(profile.getId())) {
+                    throw new IOException("Cannot identify the Dal Segno edition. Include a native save from this edition.");
+                }
+                throw new IOException("Cannot identify the game for this archive. Include a native save from the selected game.");
+            }
+            File[] staged = saves.listFiles();
+            if (staged == null) throw new IOException("Cannot read the staged saves.");
+            File[] existing = destination.listFiles();
+            if (existing == null) throw new IOException("Cannot read the save folder.");
+            Map<String, File> targets = new HashMap<>();
+            for (File file : existing) targets.put(file.getName().toLowerCase(Locale.ROOT), file);
+            Map<File, File> pending = new LinkedHashMap<>();
+            for (File file : staged) {
+                File target = targets.get(file.getName().toLowerCase(Locale.ROOT));
+                if (target == null) target = new File(destination, file.getName());
+                if (target.isDirectory()) throw new IOException("Cannot replace save: " + file.getName());
+                pending.put(file, target);
+            }
+            install(pending);
+            return count;
+        }
+
+        private void install(Map<File, File> pending) throws IOException {
+            File backups = new File(saves, ".previous");
+            if (!backups.mkdir()) throw new IOException("Cannot stage the existing saves.");
+            List<File> changed = new ArrayList<>();
+            try {
+                for (Map.Entry<File, File> replacement : pending.entrySet()) {
+                    File target = replacement.getValue();
+                    File backup = new File(backups, target.getName());
+                    if (target.exists() && !target.renameTo(backup)) {
+                        throw new IOException("Cannot back up save: " + target.getName());
+                    }
+                    changed.add(target);
+                    if (!replacement.getKey().renameTo(target)) {
+                        throw new IOException("Cannot replace save: " + target.getName());
+                    }
+                }
+            } catch (IOException error) {
+                Collections.reverse(changed);
+                for (File target : changed) {
+                    File backup = new File(backups, target.getName());
+                    if ((target.exists() && !target.delete()) || (backup.exists() && !backup.renameTo(target))) {
+                        retainStaging = true;
+                        error.addSuppressed(new IOException("Cannot restore save: " + target.getName()));
+                    }
+                }
+                if (retainStaging) throw new IOException("Could not restore all saves. Backups are in " + backups, error);
+                throw error;
+            }
+        }
+
+        @Override public void close() {
+            if (profile != null && !retainStaging) removeTree(saves);
         }
     }
 

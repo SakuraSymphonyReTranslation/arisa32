@@ -188,16 +188,14 @@ bool LogScreen::load(const std::string& data_dir) {
     back_={};chip_={};inline_bar_={};inline_note_={};
     dc4::MesFile main;
     dc2dm_=main.load_file(data_dir+"/MES/main.mes") && main.dialect==dc4::MesDialect::ClassicDM;
-    const bool is_ds = dc4::is_dalsegno_game(data_dir);
-    const bool is_dsif = dc4::is_dalsegno_in_future_game(data_dir);
-    dalsegno_if_ = is_dsif;
-    dalsegno_ = is_ds || is_dsif;
+    const auto ds_version = dc4::dalsegno_game_version(data_dir);
+    if (!dc4::dalsegno_script_matches(ds_version, main.version)) return false;
+    dalsegno_if_ = dc4::is_dalsegno_if_version(ds_version);
+    dalsegno_ = ds_version != 0;
     if (dalsegno_) {
         read_crx(data_dir, "bar.CRX", &inline_bar_, "");
         read_crx(data_dir, "onp.CRX", &inline_note_, "");
     }
-    if (((main.version & 0xFFFF) == 0x9F9A && !is_ds) ||
-        ((main.version & 0xFFFF) == 0xA1A1 && !is_dsif)) return false;
     dc2dm_text_rgb_ = 0xC8A0DC;
     dc2dm_selected_rgb_ = 0xFFFFFF;
     dc2dm_selected_reverse_ = 0;

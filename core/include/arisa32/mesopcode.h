@@ -5,7 +5,7 @@
 namespace dc4 {
 
 enum class CmdKind { Nop, Param2, ParamStr, Str, Text, Words4 };
-enum class MesProfileId { Modern, ClassicDC2, ClassicDM, DC2PC, DC2TY, DC2FL, DC2SC, DalSegno, DalSegnoInFuture, DCPC };
+enum class MesProfileId { Modern, ClassicDC2, ClassicDM, DC2PC, DC2TY, DC2FL, DC2SC, DalSegno, DalSegnoInFuture, DCPC, DalSegnoAllAge };
 enum class OperandTransform { None, ButtonSource, StaticState, ByteAudio };
 
 // Values are shared engine service IDs. Operand kind still matters for legacy
@@ -130,17 +130,27 @@ struct MesOpcodeProfile {
 
 const MesOpcodeProfile& mes_opcode_profile(MesDialect dialect, uint32_t version = 0);
 constexpr uint32_t kDcpcMesVersion = 0x2163;
+constexpr uint32_t kDalSegnoMesVersion = 0x9F9A;
+constexpr uint32_t kDalSegnoAllAgeMesVersion = 0xA29A;
+constexpr uint32_t kDalSegnoInFutureMesVersion = 0xA1A1;
 inline bool mes_uses_classic_dc2(MesDialect dialect, uint32_t version) {
     const auto id = mes_opcode_profile(dialect, version).id;
     return id == MesProfileId::DC2PC || id == MesProfileId::DC2TY ||
            id == MesProfileId::DC2FL || id == MesProfileId::DC2SC;
 }
 inline bool is_dalsegno_if_version(uint32_t version) {
-    return (version & 0xFFFF) == 0xA1A1;
+    return (version & 0xFFFF) == kDalSegnoInFutureMesVersion;
+}
+inline bool is_dalsegno_base_version(uint32_t version) {
+    const auto marker = version & 0xFFFF;
+    return marker == kDalSegnoMesVersion || marker == kDalSegnoAllAgeMesVersion;
 }
 inline bool is_dalsegno_version(uint32_t version) {
-    const uint16_t lo = uint16_t(version & 0xFFFF);
-    return lo == 0x9F9A || lo == 0xA1A1;
+    return is_dalsegno_base_version(version) || is_dalsegno_if_version(version);
+}
+inline bool dalsegno_script_matches(uint32_t game_version, uint32_t script_version) {
+    if (game_version) return game_version == script_version;
+    return !is_dalsegno_version(script_version);
 }
 // Returns zero for an incomplete command; used by loading and decoding.
 size_t mes_command_size(const uint8_t* code, size_t size, size_t pos, CmdKind kind);

@@ -6,6 +6,7 @@ import java.util.*;
 public final class GameProfileRegistry {
     private static final DalSegnoInFutureProfile DAL_SEGNO_IF_PROFILE = new DalSegnoInFutureProfile();
     private static final DalSegnoProfile DAL_SEGNO_PROFILE = new DalSegnoProfile();
+    private static final DalSegnoProfile DAL_SEGNO_ALL_AGE_PROFILE = new DalSegnoProfile(true);
     private static final Dc4Profile DC4_PROFILE = new Dc4Profile();
     private static final DcPlusCommunicationProfile DCPC_PROFILE = new DcPlusCommunicationProfile();
     private static final Dc2PlusCommunicationProfile DC2PC_PROFILE = new Dc2PlusCommunicationProfile();
@@ -17,6 +18,7 @@ public final class GameProfileRegistry {
     private static final GenericCircusProfile GENERIC_PROFILE = new GenericCircusProfile();
 
     private static final List<GameProfile> PROFILES = Collections.unmodifiableList(Arrays.asList(
+        DAL_SEGNO_ALL_AGE_PROFILE,
         DAL_SEGNO_IF_PROFILE,
         DAL_SEGNO_PROFILE,
         DCPC_PROFILE,
@@ -49,7 +51,21 @@ public final class GameProfileRegistry {
         return profile != null ? profile : GENERIC_PROFILE;
     }
 
+    public static String nativeSaveProfileId(String filename) {
+        if (filename == null) return null;
+        String edition = DalSegnoProfile.nativeSaveEdition(filename);
+        if (edition != null) return edition;
+        for (GameProfile profile : PROFILES) {
+            String prefix = profile.getSaveFilePrefix();
+            if (!prefix.isEmpty() && filename.regionMatches(true, 0, prefix, 0, prefix.length())
+                    && profile.isNativeSaveFile(filename)) return profile.getId();
+        }
+        return null;
+    }
+
     public static GameProfile resolveProfile(File dataRoot, String titleOrPath) {
+        String edition = DalSegnoProfile.detectedEditionId(dataRoot);
+        if (edition != null) return getProfileById(edition);
         String query = "";
         if (titleOrPath != null) query += titleOrPath.toLowerCase(Locale.ROOT) + " ";
         if (dataRoot != null) {
@@ -67,6 +83,7 @@ public final class GameProfileRegistry {
         LinkedHashSet<String> set = new LinkedHashSet<>();
         set.addAll(DAL_SEGNO_IF_PROFILE.getStandardScanPaths());
         set.addAll(DAL_SEGNO_PROFILE.getStandardScanPaths());
+        set.addAll(DAL_SEGNO_ALL_AGE_PROFILE.getStandardScanPaths());
         set.addAll(DC4PH_PROFILE.getStandardScanPaths());
         set.addAll(DC4_PROFILE.getStandardScanPaths());
         set.addAll(DCPC_PROFILE.getStandardScanPaths());

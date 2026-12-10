@@ -4,6 +4,10 @@ import java.io.*;
 import java.nio.file.Files;
 import java.util.*;
 import java.util.zip.*;
+import org.dc4engine.profile.DalSegnoInFutureProfile;
+import org.dc4engine.profile.DalSegnoProfile;
+import org.dc4engine.profile.GameProfile;
+import org.dc4engine.profile.GameProfileRegistry;
 
 /** Standalone export checks; no Android runtime or game assets required. */
 public final class ExportChecks {
@@ -23,6 +27,93 @@ public final class ExportChecks {
             while ((entry = zip.getNextEntry()) != null) entries.put(entry.getName(), zip.readAllBytes());
         }
         return entries;
+    }
+
+    private static byte[] pack(Map<String, byte[]> entries) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (ZipOutputStream zip = new ZipOutputStream(bytes)) {
+            for (Map.Entry<String, byte[]> entry : entries.entrySet()) {
+                zip.putNextEntry(new ZipEntry(entry.getKey()));
+                zip.write(entry.getValue());
+                zip.closeEntry();
+            }
+        }
+        return bytes.toByteArray();
+    }
+
+    private static void checkRejectedArchive(File target, GameProfile profile, byte[] archive,
+                                             Map<String, byte[]> existing, String label) throws IOException {
+        boolean rejected = false;
+        try {
+            SaveArchive.readForProfile(new ByteArrayInputStream(archive), target, "harmony-en", "en", profile);
+        } catch (IOException expected) { rejected = true; }
+        check(rejected, label + " is rejected");
+        check(target.list().length == existing.size(), label + " leaves the save folder intact");
+        for (Map.Entry<String, byte[]> entry : existing.entrySet()) {
+            check(Arrays.equals(entry.getValue(), Files.readAllBytes(new File(target, entry.getKey()).toPath())),
+                    label + " preserves " + entry.getKey());
+        }
+    }
+
+    private static void checkProfileArchiveImports(File root) throws IOException {
+        GameProfile harmony = GameProfileRegistry.getProfileById("dc4ph");
+        GameProfile allAge = GameProfileRegistry.getProfileById(DalSegnoProfile.ALL_AGE_ID);
+        File target = Files.createDirectory(new File(root, "harmony-target").toPath()).toFile();
+        byte[] original = {1, 2};
+        byte[] replacement = {3, 4};
+        Map<String, byte[]> existing = Map.of("system.dat", original, "system-profile.dat", original,
+                "read-lines.txt", original, "DC4PHDL03.dat", original);
+        for (Map.Entry<String, byte[]> entry : existing.entrySet()) {
+            Files.write(new File(target, entry.getKey()).toPath(), entry.getValue());
+        }
+
+        File foreign = Files.createDirectory(new File(root, "foreign-harmony-archive").toPath()).toFile();
+        Files.write(new File(foreign, "system.dat").toPath(), replacement);
+        ByteArrayOutputStream tagged = new ByteArrayOutputStream();
+        SaveArchive.write(tagged, foreign, "dal-segno-en", "en", true, null, allAge);
+        File fresh = Files.createDirectory(new File(root, "harmony-empty-target").toPath()).toFile();
+        checkRejectedArchive(fresh, harmony, tagged.toByteArray(), Collections.emptyMap(), "Dal Segno backup in empty Plus Harmony folder");
+        checkRejectedArchive(target, harmony, tagged.toByteArray(), existing, "Dal Segno settings-only backup");
+
+        Map<String, byte[]> legacy = new LinkedHashMap<>();
+        legacy.put("system.dat", replacement);
+        legacy.put("system-profile.dat", replacement);
+        legacy.put("read-lines.txt", replacement);
+        checkRejectedArchive(target, harmony, pack(legacy), existing, "unidentified settings-only ZIP");
+        for (String filename : new String[]{"AdvData/SAVEDATA/DSAO03.dat", "AdvData\\SAVEDATA\\dsT03.arisa.dat",
+                "DSIF03.dat", "DC403.dat"}) {
+            legacy.put(filename, replacement);
+            checkRejectedArchive(target, harmony, pack(legacy), existing, "legacy ZIP containing " + filename);
+            legacy.remove(filename);
+        }
+
+        legacy.put("AdvData/SAVEDATA/dc4phdl03.dat", replacement);
+        legacy.put("DSAO03.dat", replacement);
+        checkRejectedArchive(target, harmony, pack(legacy), existing, "mixed Plus Harmony and Dal Segno ZIP");
+        legacy.remove("DSAO03.dat");
+        String foreignManifest = "format=arisa32-saves-1\nedition=" + allAge.getId() + "\n";
+        legacy.put("manifest.properties", foreignManifest.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+        checkRejectedArchive(target, harmony, pack(legacy), existing, "legacy Dal Segno manifest after matching slot");
+        legacy.put("manifest.properties", "format=arisa32-saves-1\ngame=harmony-jp\ncontent=jp\n"
+                .getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+        check(SaveArchive.readForProfile(new ByteArrayInputStream(pack(legacy)), target, "harmony-en", "en", harmony) == 4,
+                "legacy Plus Harmony ZIP imports with a different script fingerprint");
+        check(Arrays.equals(Files.readAllBytes(new File(target, "DC4PHDL03.dat").toPath()), replacement),
+                "native save with different case replaces the same slot");
+        check(Arrays.equals(Files.readAllBytes(new File(target, "system.dat").toPath()), replacement),
+                "matching Plus Harmony slot authorizes the accompanying system data");
+
+        Map<String, byte[]> legacySettings = Map.of("system.dat", original, "manifest.properties",
+                "format=arisa32-saves-1\ngame=harmony-en\n".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+        check(SaveArchive.readForProfile(new ByteArrayInputStream(pack(legacySettings)),
+                target, "harmony-en", "en", harmony) == 1, "legacy settings-only ZIP with the same game identity imports");
+        check(Arrays.equals(Files.readAllBytes(new File(target, "system.dat").toPath()), original),
+                "legacy settings restored before testing a new backup");
+
+        ByteArrayOutputStream sameTitle = new ByteArrayOutputStream();
+        SaveArchive.write(sameTitle, foreign, "harmony-jp", "jp", true, null, harmony);
+        check(SaveArchive.readForProfile(new ByteArrayInputStream(sameTitle.toByteArray()),
+                target, "harmony-en", "en", harmony) == 1, "same-title settings backup works across translations");
     }
     private static void checkImportFailures(File root) throws IOException {
         File source = Files.createDirectory(new File(root, "folder-import").toPath()).toFile();
@@ -63,6 +154,60 @@ public final class ExportChecks {
                 "failed archive replacement retains destination data");
         check(dest.list((dir, name) -> name.endsWith(".tmp")).length == 0,
                 "failed imports clean up their temporary files");
+    }
+
+    private static void checkDalSegnoTransfers(File root) throws IOException {
+        GameProfile allAge = GameProfileRegistry.getProfileById(DalSegnoProfile.ALL_AGE_ID);
+        GameProfile uncensored = GameProfileRegistry.getProfileById(DalSegnoProfile.ID);
+        GameProfile dsif = GameProfileRegistry.getProfileById(DalSegnoInFutureProfile.ID);
+        File source = new File(root, "all-age-saves");
+        File target = new File(root, "other-edition-saves");
+        check(source.mkdir() && target.mkdir(), "create separate Dal Segno save folders");
+        Files.write(new File(source, "system.dat").toPath(), new byte[]{1});
+        Files.write(new File(source, "DST05.dat").toPath(), new byte[]{2});
+        Files.write(new File(source, "DST05.arisa.dat").toPath(), new byte[]{3});
+        File system = new File(target, "system.dat");
+        Files.write(system.toPath(), new byte[]{9});
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        SaveArchive.write(bytes, source, "all-age", "english", true, null, allAge);
+        SaveArchive.write(new ByteArrayOutputStream(), source, "all-age", "english", false, null, allAge);
+
+        boolean rejected = false;
+        try {
+            SaveArchive.readForProfile(new ByteArrayInputStream(bytes.toByteArray()), target, "uncensored", "english", uncensored);
+        } catch (IOException expected) { rejected = true; }
+        check(rejected && Files.readAllBytes(system.toPath())[0] == 9 && target.list().length == 1,
+                "foreign archive cannot replace shared system data");
+
+        rejected = false;
+        try {
+            SaveArchive.importDirectory(source, target, uncensored);
+        } catch (IOException expected) { rejected = true; }
+        check(rejected && Files.readAllBytes(system.toPath())[0] == 9 && target.list().length == 1,
+                "foreign PC folder cannot replace shared system data");
+        File sequel = new File(root, "sequel-saves");
+        File legacy = new File(root, "sequel-legacy-saves");
+        check(sequel.mkdir() && legacy.mkdir(), "create DSIF save folders");
+        File sequelSystem = new File(sequel, "system.dat");
+        Files.write(sequelSystem.toPath(), new byte[]{7});
+        Files.write(new File(legacy, "system.dat").toPath(), new byte[]{8});
+        rejected = false;
+        try {
+            SaveArchive.readForProfile(new ByteArrayInputStream(bytes.toByteArray()), sequel, "sequel", "japanese", dsif);
+        } catch (IOException expected) { rejected = true; }
+        check(rejected && Files.readAllBytes(sequelSystem.toPath())[0] == 7,
+                "All Age cannot replace DSIF progress");
+        check(SaveArchive.importDirectory(legacy, sequel, dsif) == 1 && Files.readAllBytes(sequelSystem.toPath())[0] == 8,
+                "DSIF still imports legacy system-only folders");
+        check(SaveArchive.readForProfile(new ByteArrayInputStream(bytes.toByteArray()), target,
+                "all-age", "indonesian", allAge) == 3 && Files.readAllBytes(system.toPath())[0] == 1 &&
+                new File(target, "DST05.arisa.dat").isFile(), "same edition can transfer between languages");
+        File install = new File(root, "steam-install");
+        File nested = Files.createDirectories(new File(install, "AdvData/savedata").toPath()).toFile();
+        Files.write(new File(nested, "DST05.dat").toPath(), new byte[]{4});
+        check(SaveArchive.importDirectory(install, target, allAge) == 1 &&
+                Files.readAllBytes(new File(target, "DST05.dat").toPath())[0] == 4,
+                "import finds the Steam save folder inside AdvData");
     }
 
     public static void main(String[] args) throws Exception {
@@ -132,6 +277,8 @@ public final class ExportChecks {
             } catch (IOException expected) { rejected = true; }
             check(rejected && !completed[0], "failed destination never reports completion");
             checkImportFailures(root);
+            checkDalSegnoTransfers(root);
+            checkProfileArchiveImports(root);
             System.out.println("PASS: " + assertions + " export and import checks");
         } finally { SaveArchive.removeTree(root); }
     }

@@ -358,7 +358,7 @@ bool advance_scene(Engine* e) {
         sync_progress(e);
         // Start authored waits/transitions after synchronous scene, sprite, and mask loading.
         const uint16_t ver = uint16_t(e->scene->save_format_version() & 0xFFFF);
-        if (e->scene->waiting_for_time() && (ver == 0x9F9A || ver == 0xA1A1 || ver == 0x9C69 || ver == 0x3B69))
+        if (e->scene->waiting_for_time() && (dc4::is_dalsegno_version(ver) || ver == 0x9C69 || ver == 0x3B69))
             e->tick = Clock::now();
         if (!e->scene->pending_movie().empty() || e->scene->waiting_for_time()) return true;
         if (line || e->scene->waiting_for_choice()) begin_line(e);
@@ -1155,16 +1155,11 @@ Java_org_dc4engine_Dc4Activity_dc4Init(JNIEnv* env, jobject thiz, jstring data_d
     if (g_engine) return JNI_TRUE;
     const auto requested_data = jstr_to_std(env, data_dir);
     dc4::MesFile requested_main;
-    const bool req_is_ds = dc4::is_dalsegno_game(requested_data);
-    const bool req_is_dsif = dc4::is_dalsegno_in_future_game(requested_data);
-    if (requested_main.load_file(requested_data + "/MES/main.mes")) {
-        const uint16_t req_ver = uint16_t(requested_main.version & 0xFFFF);
-        if ((req_ver == 0x9F9A && !req_is_ds) ||
-            (req_ver == 0xA1A1 && !req_is_dsif) ||
-            (req_is_dsif && req_ver != 0xA1A1)) {
-            LOGE("game requires a separate profile; cannot initialize: %s", requested_data.c_str());
-            return JNI_FALSE;
-        }
+    const auto ds_version = dc4::dalsegno_game_version(requested_data);
+    if (requested_main.load_file(requested_data + "/MES/main.mes") &&
+        !dc4::dalsegno_script_matches(ds_version, requested_main.version)) {
+        LOGE("game requires a separate profile; cannot initialize: %s", requested_data.c_str());
+        return JNI_FALSE;
     }
     // Emulate Japanese system environment (Locale Emulator)
     std::setlocale(LC_ALL, "ja_JP.UTF-8");
@@ -1175,7 +1170,11 @@ Java_org_dc4engine_Dc4Activity_dc4Init(JNIEnv* env, jobject thiz, jstring data_d
     e->data_dir = jstr_to_std(env, data_dir);
     e->save_dir = g_config.saves;
     if (g_config.encoding.empty()) g_config.encoding = "windows-31j";
-    dc4::configure_resources(e->data_dir,g_config.overlay,g_config.encoding);
+    if (!dc4::configure_resources(e->data_dir,g_config.overlay,g_config.encoding)) {
+        LOGE("The patch belongs to a different Dal Segno edition");
+        destroy_engine(env);
+        return JNI_FALSE;
+    }
     if (g_config.language == "id") dc4::set_language(dc4::Language::Indonesian);
     else if (g_config.language == "en") dc4::set_language(dc4::Language::English);
     else if (g_config.language == "jp") dc4::set_language(dc4::Language::Japanese);
@@ -1280,7 +1279,7 @@ Java_org_dc4engine_Dc4Activity_dc4Init(JNIEnv* env, jobject thiz, jstring data_d
             }
         }
     }
-    const bool is_ds_family = dc4::is_dalsegno_game(e->data_dir) || dc4::is_dalsegno_in_future_game(e->data_dir);
+    const bool is_ds_family = ds_version != 0;
     if (menu_ok || is_ds_family || scripted_dcpc) e->confirm.load(e->data_dir);
     e->menu.bind_confirmations(e->confirm);
     e->menu.bind_confirmations(e->save_screen.confirm_dialog());
@@ -1351,11 +1350,18 @@ Java_org_dc4engine_Dc4Activity_dc4Init(JNIEnv* env, jobject thiz, jstring data_d
     }
     e->scene->set_auto_save_path(dc4::auto_save_target(e->save_dir,e->scene->save_format_version()).string());
     if (scripted_dcpc) {
+        e->scene->load_dcpc_given_name(e->save_dir);
         e->scene->load_dcpc_system_voice(e->save_dir);
         if (!e->scene->load_dcpc_gallery_progress(e->save_dir, &err)) LOGE("D.C.P.C. gallery: %s", err.c_str());
     }
     if (dc4::is_dalsegno_version(e->scene->save_format_version())) {
-        if ((e->scene->save_format_version() & 0xFFFF) == 0x9F9A) {
+        if (ds_version == dc4::kDalSegnoAllAgeMesVersion) {
+            if (!e->save_dir.empty()) {
+                const auto path = dc4::resolve_original_asset(e->save_dir, "system.dat");
+                if (!path.empty() && !e->scene->load_dalsegno_system(path, &err))
+                    LOGE("Dal Segno All Age system: %s", err.c_str());
+            }
+        } else if (ds_version == dc4::kDalSegnoMesVersion) {
             const auto parent=std::filesystem::path(e->data_dir).parent_path().string();
             for (const auto& directory:{parent,e->data_dir,e->save_dir}) {
                 for (const auto& suffix:{"/savedata/system.dat","/system.dat"}) {
@@ -1365,6 +1371,7 @@ Java_org_dc4engine_Dc4Activity_dc4Init(JNIEnv* env, jobject thiz, jstring data_d
             }
         }
         for (const auto& directory:{e->data_dir,e->save_dir}) {
+            if (directory == e->data_dir && ds_version == dc4::kDalSegnoAllAgeMesVersion) continue;
             const auto path=directory+"/system-profile.dat";
             if (std::filesystem::is_regular_file(path) && !e->scene->load_dalsegno_profile(path,&err)) LOGE("Dal Segno profile: %s",err.c_str());
         }
@@ -1719,12 +1726,20 @@ static bool is_java_shell_action(const std::string& tag) {
     return false;
 }
 
+static bool dcpc_title_active(const Engine* e) {
+    return e && e->scene && !e->paused && e->scene->save_format_version() == dc4::kDcpcMesVersion &&
+        dc4::save_lower(e->scene->script_name()) == "main.mes";
+}
+
 static std::string dispatch_touch_tag(Engine* e, const std::string& tag, bool* return_immediate) {
     if (tag == ":disabled") return {};
     if (is_scripted_title_load(e, tag)) return ":dl";
-    if (e->scene->save_format_version() == dc4::kDcpcMesVersion &&
-            dc4::save_lower(e->scene->script_name()) == "main.mes") {
+    if (dcpc_title_active(e)) {
         if (tag == "config") return ":aaconfig";
+        if (tag == "name") {
+            e->scene->set_pointer(-1, -1, false);
+            return ":dcpcname";
+        }
         if (tag == "exit") {
             return request_confirm(e, dc4ui::ConfirmKind::Quit, [] { return std::string("quit"); });
         }
@@ -2593,18 +2608,47 @@ Java_org_dc4engine_Arisa32Activity_dc4NameValues(JNIEnv* env, jobject) {
     }
     return result;
 }
+JNIEXPORT jobjectArray JNICALL
+Java_org_dc4engine_Arisa32Activity_dc4DcpcNameValues(JNIEnv* env, jobject) {
+    Engine* e = g_engine;
+    if (!dcpc_title_active(e)) return nullptr;
+    jclass string_class = env->FindClass("java/lang/String");
+    if (!string_class) return nullptr;
+    jobjectArray result = env->NewObjectArray(2, string_class, nullptr);
+    env->DeleteLocalRef(string_class);
+    if (!result) return nullptr;
+
+    jsize index = 0;
+    for (const auto& value : {e->scene->dcpc_given_name(), e->scene->dcpc_default_given_name()}) {
+        const auto text = decode_sjis(value);
+        jstring field = env->NewString(reinterpret_cast<const jchar*>(text.data()), jsize(text.size()));
+        env->SetObjectArrayElement(result, index++, field);
+        env->DeleteLocalRef(field);
+    }
+    return result;
+}
+
+static std::string personal_name_bytes(JNIEnv* env, jbyteArray array, jsize limit = 19) {
+    if (!array) return {};
+    const jsize size = env->GetArrayLength(array);
+    if (size < 1 || size > limit) return {};
+    std::string result(size, '\0');
+    env->GetByteArrayRegion(array, 0, size, reinterpret_cast<jbyte*>(result.data()));
+    return result;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_org_dc4engine_Arisa32Activity_dc4SetDcpcName(JNIEnv* env, jobject, jbyteArray name) {
+    Engine* e = g_engine;
+    return dcpc_title_active(e) &&
+        e->scene->set_dcpc_given_name(personal_name_bytes(env, name, dc4scene::kDcpcMaxGivenNameBytes));
+}
+
 JNIEXPORT jboolean JNICALL
 Java_org_dc4engine_Arisa32Activity_dc4SetName(JNIEnv* env, jobject, jbyteArray family, jbyteArray given, jboolean confirm) {
     Engine* e = g_engine;
     if (!e || !e->scene || !family || !given) return false;
-    const auto bytes = [env](jbyteArray array) {
-        const jsize size = env->GetArrayLength(array);
-        if (size < 1 || size > 19) return std::string{};
-        std::string result(size, '\0');
-        env->GetByteArrayRegion(array, 0, size, reinterpret_cast<jbyte*>(result.data()));
-        return result;
-    };
-    if (!e->scene->set_dalsegno_name(bytes(family), bytes(given))) return false;
+    if (!e->scene->set_dalsegno_name(personal_name_bytes(env, family), personal_name_bytes(env, given))) return false;
     const bool accepted=!confirm || e->scene->handle_dalsegno_action(":nameconfirm");
     if (accepted) save_profile(e);
     return accepted;

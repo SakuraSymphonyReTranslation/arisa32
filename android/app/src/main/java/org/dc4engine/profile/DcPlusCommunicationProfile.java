@@ -55,7 +55,8 @@ public final class DcPlusCommunicationProfile implements GameProfile {
     }
 
     @Override public boolean isNativeSaveFile(String filename) {
-        return "dcpc-system-voice.dat".equalsIgnoreCase(filename) || NativeSaveFiles.accepts(filename, ID);
+        return "dcpc-name.dat".equalsIgnoreCase(filename) || "dcpc-system-voice.dat".equalsIgnoreCase(filename)
+                || NativeSaveFiles.accepts(filename, ID);
     }
 
     @Override public List<String> getStandardScanPaths() {

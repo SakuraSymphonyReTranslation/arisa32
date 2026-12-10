@@ -419,6 +419,7 @@ public final class ProfileChecks {
                 "D.C.P.C. language pack reuses AdvData saves");
         check(Files.readAllBytes(originalSaves.resolve("system.dat"))[0] == 1,
                 "D.C.P.C. directory discovery preserves PC system data");
+        check(dcpcProfile.isNativeSaveFile("DCPC-NAME.DAT"), "D.C.P.C. backs up the custom name");
         check(!Files.exists(game.resolve("arisa32-saves")), "D.C.P.C. does not create an alternate folder");
 
         String[][] fixtures = {
@@ -763,6 +764,7 @@ public final class ProfileChecks {
             check(GameLibrary.detectTitle(futureData).equals("D.S. i.F. -Dal Segno- in Future"), "renamed DSIF keeps separate title");
             checkDalSegnoInFutureProfile(root, ds);
             checkCatalogueProfiles(root, renamedData, futureData, ds);
+            checkDalSegnoEditions(root, dsData);
             for (String title:new String[]{"D.S. i.F. -Dal Segno- in Future","Dal Segno In Future","DSIF","D.S.i.F."})
                 check(!ds.matches(dsData.toFile(),title), "explicit DSIF identity cannot select main game: " + title);
             Map<String,String> dsTitles=Map.of("ds_1129b_cm","Welcome to Paradise");
@@ -798,7 +800,7 @@ public final class ProfileChecks {
             check(ds.resolveDefaultFont(outerData.toFile()).equals(outerFont.toFile()),
                     "Dal Segno fallback finds native font in the outer game directory");
             check(GameFonts.resolve(ds,fontData,"",fallbackFont.toFile()).equals(fallbackFont.toString()), "missing native font keeps MS Gothic fallback");
-            check(GameProfileRegistry.getAllProfiles().size() == 11, "all eleven profiles registered");
+            check(GameProfileRegistry.getAllProfiles().size() == 12, "all twelve profiles registered");
             check(GameProfileRegistry.getAllStandardScanPaths().contains("Gamehub/DSIF/AdvData"), "DSIF scan path");
             check(GameProfileRegistry.getAllStandardScanPaths().contains("DC2PC/AdvData"), "DC2PC scan path");
             check(GameProfileRegistry.getAllStandardScanPaths().contains("Games/DC2DM/AdvData"), "DC2DM scan path");
@@ -981,7 +983,7 @@ public final class ProfileChecks {
                 {"dc2dm", "DC2DM.exe"}, {"dc2", "DC2.exe"}, {"dcws", "DCWS.exe"},
                 {"dcsv", "DCSV.exe"}, {"dcas", "DCAS.exe"}, {"dcdx", "DCDX.exe"},
                 {"dcpc", "DCPC.exe"}, {"dc", "DC.exe"}, {"dsif", "DSIF.exe"},
-                {"dal_segno", "DSAO.exe"}
+                {"dal_segno", "DSAO.exe"}, {"dalsegno_all_age", "DST.exe"}
         };
         Path exeBase = Files.createDirectories(root.resolve("exe-titles"));
         for (int i = 0; i < exes.length; ++i) {
@@ -1003,7 +1005,7 @@ public final class ProfileChecks {
 
     private static void checkLocalizedUiTitles() {
         GameTitle[] all = GameTitle.all();
-        check(all.length == 21, "GameTitle.all exposes all 21 official titles");
+        check(all.length == 22, "GameTitle.all exposes both editions alongside the other titles");
         for (GameTitle item : all) {
             check(item.japaneseTitle.equals(GameTitle.localizedDisplayName(item.displayName, item.id, "jp")),
                     "JP UI localizes " + item.id);
@@ -1016,6 +1018,59 @@ public final class ProfileChecks {
                 "Custom user-renamed title stays intact in JP UI");
         check(GameTitle.byPresetId("ds") == GameTitle.byId("dal_segno"),
                 "byPresetId maps legacy ds preset to dal_segno");
+    }
+
+    private static void checkDalSegnoEditions(Path root, Path uncensored) throws Exception {
+        Path storage = root.resolve("edition-storage");
+        Path allAge = storage.resolve("Gamehub/Dal Segno All Age Edition");
+        Path adv = Files.createDirectories(allAge.resolve("AdvData/MES")).getParent();
+        Path patch = Files.createDirectories(allAge.resolve("id_Data/MES")).getParent();
+        byte[] script = Files.readAllBytes(uncensored.resolve("MES/main.mes"));
+        script[11] = (byte) 0xA2;
+        Files.write(adv.resolve("MES/main.mes"), script);
+        Files.write(adv.resolve("MES/DS_1129B_CM.mes"), script);
+        Files.write(patch.resolve("MES/config.mes"), script);
+        Files.write(allAge.resolve("DSAO.exe"), new byte[] {0});
+        File game = adv.toFile();
+        GameProfile allAgeProfile = GameProfileRegistry.resolveProfile(game, "D.S. i.F. -Dal Segno- in Future");
+        check(DalSegnoProfile.ALL_AGE_ID.equals(allAgeProfile.getId()), "original MES wins over stale title and EXE");
+        check(GameLibrary.detectTitle(game).equals(allAgeProfile.getDisplayName()), "library displays All Age");
+        check(game.equals(GameLibrary.findPreset(storage.toFile(), DalSegnoProfile.ALL_AGE_ID)) &&
+                GameLibrary.findPreset(storage.toFile(), DalSegnoProfile.ID) == null, "the two presets stay distinct");
+        check(allAgeProfile.saveTarget(allAge.toFile(), 0).getName().equals("DST03.dat") &&
+                allAgeProfile.resolveQuickSaveFile(allAge.toFile()).getName().equals("DST02.dat") &&
+                allAgeProfile.isNativeSaveFile("DST03.arisa.dat") && !allAgeProfile.isNativeSaveFile("DSAO03.dat"),
+                "All Age uses its native DST save family");
+        check(GameSaveDirectory.dalSegnoAllAgeSaveDirectory(game, patch.toFile(), "id")
+                .equals(patch.resolve("savedata").toFile()), "Indonesian uses the local All Age patch's save folder");
+        check(GameSaveDirectory.dalSegnoAllAgeSaveDirectory(game, patch.toFile(), "en")
+                .equals(adv.resolve("savedata").toFile()), "English uses the original All Age save folder");
+        check(DalSegnoProfile.isOverlayCompatible(game, patch.toFile()) &&
+                !DalSegnoProfile.isOverlayCompatible(uncensored.toFile(), patch.toFile()),
+                "a shared UI script cannot cross editions");
+
+        Path catalogue = Files.createDirectories(root.resolve("editions-catalogue"));
+        String stock = "1".repeat(64), custom = "2".repeat(64);
+        Properties stale = new Properties();
+        stale.setProperty("ids", stock + "," + custom);
+        for (String id : new String[]{stock, custom}) {
+            stale.setProperty(id + ".path", adv.toString());
+            stale.setProperty(id + ".titleId", DalSegnoProfile.ID);
+            stale.setProperty(id + ".profile", DalSegnoProfile.ID);
+            stale.setProperty(id + ".language", "jp");
+            stale.setProperty(id + ".id", uncensored.toString());
+        }
+        stale.setProperty(stock + ".title", "D.S. -Dal Segno-");
+        stale.setProperty(custom + ".title", "My Dal Segno");
+        try (java.io.OutputStream out = Files.newOutputStream(catalogue.resolve("library.properties"))) {
+            stale.store(out, null);
+        }
+        GameLibrary library = new GameLibrary(catalogue.toFile());
+        GameLibrary.Entry migrated = library.find(stock);
+        check(migrated.profile() == allAgeProfile && migrated.title.equals(allAgeProfile.getDisplayName()) &&
+                migrated.language.equals("en"), "stale preset migrates to All Age and defaults to English");
+        check(migrated.indonesian.equals(patch.toString()), "stale patch is replaced by the compatible local sibling");
+        check(library.find(custom).title.equals("My Dal Segno"), "migration keeps custom title");
     }
 
     private static void checkDalSegnoInFutureProfile(Path root, GameProfile dalSegno) throws Exception {

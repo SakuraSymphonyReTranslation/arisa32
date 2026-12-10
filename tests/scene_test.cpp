@@ -2835,6 +2835,109 @@ void dcpc_startup_regressions(const fs::path& root) {
     CHECK(!dc4::is_dcpc_game((root / "sequel").string()));
 }
 
+void dcpc_given_name_regression(const fs::path& root) {
+    const auto scenario = root / "MES/first.mes";
+    const auto saves = root / "SaveData";
+    const auto name_path = saves / "dcpc-name.dat";
+    Script chapter;
+    chapter.bytes = {1, 0, 0, 0, 0, 0, 0, 0, 0x63, 0x21, 0x03, 0, 0};
+    chapter.bytes[4] = uint8_t(chapter.bytes.size() - 8);
+    const auto line = [](Script& script, uint8_t opcode, const std::string& text) {
+        script.bytes.push_back(opcode);
+        for (unsigned char ch : text) script.bytes.push_back(uint8_t(ch ^ 0xFF));
+        script.bytes.push_back(0);
+    };
+    const auto header = chapter;
+    line(chapter, 0x4B, "$n");
+    line(chapter, 0x4C, "Hi $n, from $n.");
+    chapter.bytes.insert(chapter.bytes.end(), {0x07, 0, 0});
+    line(chapter, 0x4B, "Nemu");
+    line(chapter, 0x4C, "Hi $n!");
+    chapter.bytes.push_back(0);
+    write_file(scenario, chapter.bytes);
+
+    const std::string default_name = "\x8F\x83\x88\xEA";
+    dc4scene::SceneRunner story(root.string());
+    CHECK(!story.set_dcpc_given_name("Raka"));
+    CHECK(story.load_script(scenario.string()));
+    story.load_dcpc_given_name(saves.string());
+    CHECK(story.dcpc_given_name() == default_name);
+    story.set_latin_mode(true);
+    CHECK(story.dcpc_default_given_name() == default_name);
+    CHECK(story.dcpc_given_name() == default_name);
+    CHECK(story.advance_to_next_text() && story.speaker() == default_name);
+
+    std::vector<uint8_t> system(0x6D4);
+    const std::string native_name = "Seiji";
+    std::copy(native_name.begin(), native_name.end(), system.begin() + 0x5C);
+    write_file(saves / "system.dat", system);
+
+    CHECK(story.load_script(scenario.string()));
+    story.load_dcpc_given_name(saves.string());
+    CHECK(story.advance_to_next_text() && story.speaker() == native_name);
+    CHECK(story.current_line() == "Hi Seiji, from Seiji.");
+    std::vector<uint8_t> snapshot, native, later_snapshot;
+    CHECK(story.capture_state(&snapshot));
+    CHECK(story.capture_pc_save(&native));
+    CHECK(story.advance_to_next_text() && story.current_line() == "Hi Seiji!");
+    CHECK(story.capture_state(&later_snapshot));
+
+    CHECK(!story.set_dcpc_given_name(""));
+    CHECK(!story.set_dcpc_given_name("A$n"));
+    CHECK(!story.set_dcpc_given_name("ABCDEFGHIJK"));
+    CHECK(!story.set_dcpc_given_name(std::string(1, '\x83')));
+    std::string japanese;
+    for (int i = 0; i < 10; ++i) japanese += "\x97\xA4";
+    CHECK(!story.set_dcpc_given_name(japanese + "\x97\xA4"));
+    CHECK(story.set_dcpc_given_name(japanese));
+    const std::string custom = "Andi-Johan";
+    CHECK(story.set_dcpc_given_name(custom));
+    CHECK(fs::is_regular_file(name_path));
+
+    dc4scene::SceneRunner reopened(root.string());
+    CHECK(reopened.load_script(scenario.string()));
+    reopened.load_dcpc_given_name(saves.string());
+    CHECK(reopened.dcpc_given_name() == custom);
+    CHECK(reopened.restore_state(snapshot));
+    CHECK(reopened.speaker() == custom && reopened.current_line() == "Hi " + custom + ", from " + custom + ".");
+    CHECK(reopened.restore_state(later_snapshot));
+    CHECK(reopened.speaker() == "Nemu" && reopened.current_line() == "Hi " + custom + "!");
+    CHECK(reopened.restore_pc_save(native));
+    CHECK(reopened.speaker() == custom && reopened.current_line() == "Hi " + custom + ", from " + custom + ".");
+    CHECK(reopened.capture_state(&snapshot));
+
+    reopened.set_latin_mode(true);
+    CHECK(reopened.set_dcpc_given_name(reopened.dcpc_default_given_name()));
+    CHECK(reopened.dcpc_given_name() == default_name && fs::exists(name_path));
+    CHECK(reopened.restore_state(snapshot));
+    CHECK(reopened.speaker() == default_name && reopened.current_line() == "Hi " + default_name + ", from " + default_name + ".");
+    CHECK(reopened.set_dcpc_given_name(native_name) && !fs::exists(name_path));
+    CHECK(reopened.restore_state(snapshot));
+    CHECK(reopened.speaker() == native_name && reopened.current_line() == "Hi Seiji, from Seiji.");
+    std::ifstream original(saves / "system.dat", std::ios::binary);
+    CHECK(std::vector<uint8_t>(std::istreambuf_iterator<char>(original), {}) == system);
+
+    auto translated = header;
+    line(translated, 0x4B, "$n");
+    line(translated, 0x4C, u8"Olá $n.");
+    translated.bytes.push_back(0);
+    const auto translated_scenario = root / "MES/translated.mes";
+    write_file(translated_scenario, translated.bytes);
+    const auto translated_name = dc4scene::sjis_to_utf16(japanese);
+    CHECK(reopened.set_dcpc_given_name(japanese));
+    dc4::configure_resources(root.string(), "", "utf-8");
+    CHECK(reopened.load_script(translated_scenario.string()));
+    reopened.load_dcpc_given_name(saves.string());
+    CHECK(reopened.advance_to_next_text());
+    CHECK(dc4scene::sjis_to_utf16(reopened.speaker()) == translated_name);
+    CHECK(reopened.visible_text() == u"Olá " + translated_name + u".");
+    fs::remove(name_path);
+    write_file(name_path, {'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K'});
+    reopened.load_dcpc_given_name(saves.string());
+    CHECK(reopened.dcpc_given_name() == native_name);
+    dc4::configure_resources("", "");
+}
+
 void dcpc_replay_progress_regression(const fs::path& root) {
     const auto game = root / "AdvData";
     const auto saves = game / "SaveData";
@@ -3798,6 +3901,7 @@ int main(int argc, char** argv) {
         dc4_cutin_visibility_regressions(root);
         dc2dm_scene_regressions(root);
         dcpc_startup_regressions(root / "dcpc");
+        dcpc_given_name_regression(root / "dcpc-name");
         dcpc_replay_progress_regression(root / "dcpc-replay-progress");
         dcpc_route_clear_regression(root / "dcpc-route-clear");
         dcpc_replay_page_regression(root / "dcpc-replay-page");

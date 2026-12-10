@@ -46,6 +46,36 @@ fs::path case_path(fs::path root, const fs::path& relative) {
     }
     return root;
 }
+uint32_t modern_mes_version(const fs::path& file) {
+    std::ifstream in(file, std::ios::binary | std::ios::ate);
+    if (!in || in.tellg() < 7) return 0;
+    const auto size = in.tellg();
+    in.seekg(0);
+    unsigned char count_bytes[4];
+    if (!in.read(reinterpret_cast<char*>(count_bytes), 4)) return 0;
+    const uint32_t count = uint32_t(count_bytes[0]) | (uint32_t(count_bytes[1]) << 8) |
+        (uint32_t(count_bytes[2]) << 16) | (uint32_t(count_bytes[3]) << 24);
+    const uint64_t offset = 4 + uint64_t(count) * 6;
+    if (count > 0x100000 || offset + 3 > uint64_t(size)) return 0;
+    in.seekg(std::streamoff(offset));
+    unsigned char version[3];
+    if (!in.read(reinterpret_cast<char*>(version), 3)) return 0;
+    return version[0] | (uint32_t(version[1]) << 8) | (uint32_t(version[2]) << 16);
+}
+bool dalsegno_overlay_matches(const fs::path& overlay, uint32_t version) {
+    if (!version || overlay.empty()) return true;
+    const auto mes = case_path(overlay, "MES");
+    if (mes.empty()) return true;
+    std::error_code error;
+    for (fs::recursive_directory_iterator it(mes, error), end; !error && it != end; it.increment(error)) {
+        const auto& path = it->path();
+        if (folded(path.extension().u8string()) == ".mes" && it->is_regular_file(error) &&
+            modern_mes_version(path) != version) return false;
+        if (error) return false;
+    }
+    return !error;
+}
+uint32_t overlay_dalsegno_version = 0;
 Language current_language = Language::Japanese;
 std::map<std::string, std::string> ui_translations_id;
 std::map<std::string, std::string> ui_translations_en;
@@ -173,15 +203,19 @@ void init_builtin_ui_translations() {
 }
 }  // namespace
 
-void configure_resources(const std::string& base, const std::string& overlay,
+bool configure_resources(const std::string& base, const std::string& overlay,
                          const std::string& encoding) {
     std::lock_guard<std::mutex> lock(resource_mutex);
     base_root = base.empty() ? fs::path() : absolute_path(base);
     overlay_root = overlay.empty() ? fs::path() : absolute_path(overlay);
-    utf8_text = folded(encoding) == "utf-8" || folded(encoding) == "utf8";
+    const auto version = overlay.empty() ? 0 : dalsegno_game_version(base);
+    overlay_dalsegno_version = is_dalsegno_base_version(version) ? version : 0;
+    const bool compatible = dalsegno_overlay_matches(overlay_root, overlay_dalsegno_version);
+    if (!compatible) overlay_root.clear();
+    utf8_text = compatible && (folded(encoding) == "utf-8" || folded(encoding) == "utf8");
     resolutions.clear();
     init_builtin_ui_translations();
-    if (!overlay.empty()) {
+    if (!overlay_root.empty()) {
         std::string ov = folded(overlay);
         if (ov.find("indonesian") != std::string::npos || ov.find("id_data") != std::string::npos ||
             ov.find("/id") != std::string::npos || ov.find("\\id") != std::string::npos) {
@@ -193,6 +227,7 @@ void configure_resources(const std::string& base, const std::string& overlay,
     } else {
         current_language = Language::Japanese;
     }
+    return compatible;
 }
 
 std::string resolve_original_asset(const std::string& directory, const std::string& relative) {
@@ -228,7 +263,9 @@ std::string resolve_asset(const std::string& requested) {
             if (!skip_overlay) {
                 const auto translated = case_path(overlay_root, relative);
                 std::error_code error;
-                if (!translated.empty() && fs::is_regular_file(translated, error)) {
+                if (!translated.empty() && fs::is_regular_file(translated, error) &&
+                    (category != "mes" || !overlay_dalsegno_version ||
+                     modern_mes_version(translated) == overlay_dalsegno_version)) {
                     const auto text = translated.u8string();
                     resolutions[requested] = text;
                     return text;
@@ -486,30 +523,7 @@ bool is_dc2sc_game(const std::string& data_dir) {
            version[0] == 0x69 && version[1] == 0x3B;
 }
 
-static bool has_modern_mes_version(const fs::path& file, unsigned char b0, unsigned char b1) {
-    std::ifstream in(file, std::ios::binary | std::ios::ate);
-    if (!in || in.tellg() < 8) return false;
-    const auto size = in.tellg();
-    in.seekg(0);
-    unsigned char count_bytes[4];
-    if (!in.read(reinterpret_cast<char*>(count_bytes), 4)) return false;
-    const uint32_t count = uint32_t(count_bytes[0]) | (uint32_t(count_bytes[1]) << 8) |
-        (uint32_t(count_bytes[2]) << 16) | (uint32_t(count_bytes[3]) << 24);
-    const uint64_t offset = 4 + uint64_t(count) * 6;
-    if (count > 0x100000 || offset + 3 > uint64_t(size)) return false;
-    in.seekg(std::streamoff(offset));
-    unsigned char version[3];
-    return in.read(reinterpret_cast<char*>(version), 3) &&
-           version[0] == b0 && version[1] == b1 && version[2] == 0;
-}
-
-bool is_dalsegno_in_future_game(const std::string& data_dir) {
-    const auto path = folded(data_dir);
-    if (path.find("dsif") != std::string::npos || path.find("in future") != std::string::npos ||
-        path.find("d.s. i.f.") != std::string::npos || path.find("d.s.i.f.") != std::string::npos) return true;
-    const auto root = absolute_path(data_dir);
-    const auto mes = case_path(root, "MES");
-    if (has_modern_mes_version(case_path(mes, "main.mes"), 0xA1, 0xA1)) return true;
+static bool has_dalsegno_in_future_files(const fs::path& root, const fs::path& mes) {
     const auto has_dsif_file = [](const fs::path& dir, const char* expected_ext) {
         std::error_code ec;
         for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
@@ -526,14 +540,27 @@ bool is_dalsegno_in_future_game(const std::string& data_dir) {
     return false;
 }
 
+uint32_t dalsegno_game_version(const std::string& data_dir) {
+    if (data_dir.empty()) return 0;
+    const auto root = absolute_path(data_dir);
+    const auto mes = case_path(root, "MES");
+    const auto main = mes.empty() ? 0 : modern_mes_version(case_path(mes, "main.mes"));
+    if (main == kDalSegnoInFutureMesVersion) return main;
+    if (has_dalsegno_in_future_files(root, mes)) return kDalSegnoInFutureMesVersion;
+    if (is_dalsegno_base_version(main) && modern_mes_version(case_path(mes, "DS_1129B_CM.mes")) == main) return main;
+    const auto path = folded(root.u8string());
+    if (path.find("dsif") != std::string::npos || path.find("in future") != std::string::npos ||
+        path.find("d.s. i.f.") != std::string::npos || path.find("d.s.i.f.") != std::string::npos)
+        return kDalSegnoInFutureMesVersion;
+    return 0;
+}
+
+bool is_dalsegno_in_future_game(const std::string& data_dir) {
+    return dalsegno_game_version(data_dir) == kDalSegnoInFutureMesVersion;
+}
+
 bool is_dalsegno_game(const std::string& data_dir) {
-    if (data_dir.empty()) return false;
-    const auto mes = case_path(absolute_path(data_dir), "MES");
-    // The engine version is shared evidence; the opening scenario identifies the game.
-    for (const char* filename : {"main.mes", "DS_1129B_CM.mes"}) {
-        if (!has_modern_mes_version(case_path(mes, filename), 0x9A, 0x9F)) return false;
-    }
-    return !is_dalsegno_in_future_game(data_dir);
+    return is_dalsegno_base_version(dalsegno_game_version(data_dir));
 }
 
 bool is_kotori_song_movie(const std::string& asset) {

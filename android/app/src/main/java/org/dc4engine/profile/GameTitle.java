@@ -17,10 +17,13 @@ public final class GameTitle {
             "D.C.4 \uff5e\u30c0\u30fb\u30ab\u30fc\u30dd4\uff5e",
             "DC4.exe|DC4Launcher.exe",
             "", "dc4|d.c.4|d.c. 4|da capo 4|\u30c0\u30fb\u30ab\u30fc\u30dd4");
-    private static final GameTitle DAL_SEGNO = new GameTitle("dal_segno", DalSegnoProfile.DISPLAY_NAME,
-            "D.S. -Dal Segno-",
+    private static final GameTitle DAL_SEGNO = new GameTitle(DalSegnoProfile.ID, DalSegnoProfile.DISPLAY_NAME,
+            "D.S. -Dal Segno- (\u7121\u4fee\u6b63\u7248)",
             "DSAO.exe",
             "ds_|ds0", "dal segno|ds_|\u30c0\u30eb\u30bb\u30fc\u30cb\u30e7");
+    private static final GameTitle DAL_SEGNO_ALL_AGE = new GameTitle(DalSegnoProfile.ALL_AGE_ID,
+            DalSegnoProfile.ALL_AGE_DISPLAY_NAME, "D.S. -Dal Segno- (\u5168\u5e74\u9f62\u7248)",
+            "DST.exe", "", "dal segno all age|dal segno- (all age)");
     private static final GameTitle DSIF = new GameTitle("dsif", "D.S. i.F. -Dal Segno- in Future",
             "D.S. i.F. -Dal Segno- in Future",
             "DSIF.exe",
@@ -113,6 +116,7 @@ public final class GameTitle {
                     "da capo|d.c.|\u30c0\u30fb\u30ab\u30fc\u30dd",
                     "D.C./AdvData", "Games/DC/AdvData"),
             DSIF,
+            DAL_SEGNO_ALL_AGE,
             DAL_SEGNO
     };
     private static final String[][] LEGACY_ALIASES = {
@@ -182,6 +186,7 @@ public final class GameTitle {
 
     public static GameTitle byTitle(String title) {
         if (title == null || title.isEmpty()) return null;
+        if (DalSegnoProfile.ORIGINAL_TITLE.equals(title)) return DAL_SEGNO;
         for (GameTitle item : TITLES) {
             if (item.displayName.equals(title) || item.japaneseTitle.equals(title)) return item;
         }
@@ -209,6 +214,7 @@ public final class GameTitle {
 
     public static String legacyDisplayName(String name) {
         String normalized = normalizeQuery(name);
+        if (matchesAny(normalized, DAL_SEGNO_ALL_AGE.folderAliases, false)) return DAL_SEGNO_ALL_AGE.displayName;
         if (normalized.contains("plus harmony") || normalized.contains("\u30d7\u30e9\u30b9\u30cf\u30fc\u30e2\u30cb\u30fc")) {
             return DC4PH.displayName;
         }
@@ -226,7 +232,7 @@ public final class GameTitle {
     }
 
     public List<String> getStandardScanPaths() {
-        if (this == DAL_SEGNO || this == DC4 || this == DC4PH) {
+        if (DalSegnoProfile.isBaseEdition(id) || this == DC4 || this == DC4PH) {
             return GameProfileRegistry.getProfileById(id).getStandardScanPaths();
         }
         String folder = id.toUpperCase(Locale.ROOT);
@@ -238,7 +244,7 @@ public final class GameTitle {
     public boolean matchesPreset(File dataRoot, boolean standardPath) {
         GameTitle known = detect(dataRoot, true);
         if (known != null) return this == known;
-        return standardPath && this != DAL_SEGNO;
+        return standardPath && !DalSegnoProfile.isBaseEdition(id);
     }
 
     public static GameTitle detect(File dataRoot) {
@@ -246,6 +252,8 @@ public final class GameTitle {
     }
 
     private static GameTitle detect(File dataRoot, boolean presetSearch) {
+        String edition = DalSegnoProfile.detectedEditionId(dataRoot);
+        if (edition != null) return byId(edition);
         File source = dataRoot;
         if (!new File(source, "MES").isDirectory()) {
             File advData = GameDataFiles.child(source, "AdvData");
@@ -260,6 +268,7 @@ public final class GameTitle {
         if (!presetSearch && parent != null) path += " " + normalizeQuery(parent.getName());
 
         if (DalSegnoProfile.isInFuture(dataRoot, null)) return DSIF;
+        if (GameProfileRegistry.getProfileById(DAL_SEGNO_ALL_AGE.id).matches(dataRoot, path)) return DAL_SEGNO_ALL_AGE;
         if (!presetSearch && isDalSegno(dataRoot)) return DAL_SEGNO;
 
         if (GameDataFiles.hasAnyFile(parent, DC4PH.exeNames) ||
