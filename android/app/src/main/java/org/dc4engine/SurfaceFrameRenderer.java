@@ -9,7 +9,7 @@ import android.util.Log;
 import android.view.SurfaceHolder;
 
 final class SurfaceFrameRenderer implements AutoCloseable {
-    interface Overlays { void draw(Canvas canvas, RectF viewport, RectF destination, boolean movie); }
+    interface Overlays { void draw(Canvas canvas, RectF viewport, RectF destination, boolean fitted); }
 
     private final SurfaceHolder holder;
     private final FrameFilter canvasFilter = new FrameFilter();
@@ -26,16 +26,17 @@ final class SurfaceFrameRenderer implements AutoCloseable {
 
     boolean usesGles() { return useGles; }
 
-    int draw(Bitmap frame, boolean movie, boolean stretch, int mode, boolean showOverlays, boolean stillGallery) {
-        if (stillGallery && mode == FrameFilter.OFF) mode = FrameFilter.BILINEAR;
+    int draw(Bitmap frame, boolean movie, boolean stretch, int mode, boolean showOverlays,
+             boolean fitGallery, boolean stillGallery) {
+        if (fitGallery && mode == FrameFilter.OFF) mode = FrameFilter.BILINEAR;
         if (useGles) {
-            try { return drawGles(frame, movie, stretch, mode, showOverlays, stillGallery); }
+            try { return drawGles(frame, movie, stretch, mode, showOverlays, fitGallery, stillGallery); }
             catch (RuntimeException failure) {
                 releaseGles();
                 if (!holder.getSurface().isValid()) throw failure;
                 if (!recovered) {
                     recovered = true;
-                    try { return drawGles(frame, movie, stretch, mode, showOverlays, stillGallery); }
+                    try { return drawGles(frame, movie, stretch, mode, showOverlays, fitGallery, stillGallery); }
                     catch (RuntimeException retryFailure) { releaseGles(); }
                 }
                 Log.w("arisa32", "GLES presentation unavailable; using Canvas", failure);
@@ -52,11 +53,11 @@ final class SurfaceFrameRenderer implements AutoCloseable {
             if (canvas == null) canvas = holder.lockCanvas();
             if (canvas == null) return -1;
             canvas.drawColor(Color.BLACK);
-            RectF vp = ScreenViewport.frame(canvas.getWidth(), canvas.getHeight(), stretch || stillGallery);
-            RectF dest = (movie || stillGallery)
-                    ? ScreenViewport.movie(vp, frame.getWidth(), frame.getHeight(), stretch && !stillGallery) : vp;
+            RectF vp = ScreenViewport.frame(canvas.getWidth(), canvas.getHeight(), stretch || fitGallery);
+            RectF dest = (movie || fitGallery)
+                    ? ScreenViewport.movie(vp, frame.getWidth(), frame.getHeight(), stretch && !fitGallery) : vp;
             int applied = canvasFilter.draw(canvas, frame, dest, mode);
-            if (showOverlays) overlays.draw(canvas, vp, dest, movie);
+            if (showOverlays) overlays.draw(canvas, vp, dest, movie || fitGallery);
             return applied;
         } finally {
             if (canvas != null) holder.unlockCanvasAndPost(canvas);
@@ -64,12 +65,12 @@ final class SurfaceFrameRenderer implements AutoCloseable {
     }
 
     private int drawGles(Bitmap frame, boolean movie, boolean stretch, int mode, boolean showOverlays,
-                         boolean stillGallery) {
+                         boolean fitGallery, boolean stillGallery) {
         if (gl == null) gl = new GlesFrameRenderer(holder.getSurface());
         gl.begin();
-        RectF vp = ScreenViewport.frame(gl.width(), gl.height(), stretch || stillGallery);
-        RectF dest = (movie || stillGallery)
-                ? ScreenViewport.movie(vp, frame.getWidth(), frame.getHeight(), stretch && !stillGallery) : vp;
+        RectF vp = ScreenViewport.frame(gl.width(), gl.height(), stretch || fitGallery);
+        RectF dest = (movie || fitGallery)
+                ? ScreenViewport.movie(vp, frame.getWidth(), frame.getHeight(), stretch && !fitGallery) : vp;
         int applied = gl.draw(frame, dest, mode, stillGallery);
         if (showOverlays) {
             if (overlayBitmap == null) {
@@ -78,7 +79,7 @@ final class SurfaceFrameRenderer implements AutoCloseable {
             }
             overlayBitmap.eraseColor(Color.TRANSPARENT);
             overlays.draw(overlayCanvas, new RectF(0, 0, ScreenViewport.WIDTH, ScreenViewport.HEIGHT),
-                    ScreenViewport.toGame(vp, dest), movie);
+                    ScreenViewport.toGame(vp, dest), movie || fitGallery);
             gl.overlay(overlayBitmap, vp);
         }
         gl.present();

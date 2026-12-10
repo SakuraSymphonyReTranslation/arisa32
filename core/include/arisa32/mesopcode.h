@@ -5,7 +5,7 @@
 namespace dc4 {
 
 enum class CmdKind { Nop, Param2, ParamStr, Str, Text, Words4 };
-enum class MesProfileId { Modern, ClassicDC2, ClassicDM, DC2PC, DC2TY, DC2FL, DC2SC, DalSegno, DalSegnoInFuture };
+enum class MesProfileId { Modern, ClassicDC2, ClassicDM, DC2PC, DC2TY, DC2FL, DC2SC, DalSegno, DalSegnoInFuture, DCPC };
 enum class OperandTransform { None, ButtonSource, StaticState, ByteAudio };
 
 // Values are shared engine service IDs. Operand kind still matters for legacy
@@ -108,6 +108,7 @@ enum class Opcode : uint8_t {
     AUDIO_PAN = 0xAF,
     SPRITE_BATCH = 0xB0,
     COMMIT_LAYERS = 0xB4,
+    DCPC_IMAGE = 0xB5,
     UNKNOWN = 0xFF
 };
 
@@ -128,6 +129,7 @@ struct MesOpcodeProfile {
 };
 
 const MesOpcodeProfile& mes_opcode_profile(MesDialect dialect, uint32_t version = 0);
+constexpr uint32_t kDcpcMesVersion = 0x2163;
 inline bool mes_uses_classic_dc2(MesDialect dialect, uint32_t version) {
     const auto id = mes_opcode_profile(dialect, version).id;
     return id == MesProfileId::DC2PC || id == MesProfileId::DC2TY ||

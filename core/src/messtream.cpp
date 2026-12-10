@@ -1,5 +1,8 @@
 #include "arisa32/messtream.h"
 
+#include <algorithm>
+#include <cctype>
+
 namespace dc4 {
 std::string mes_decode_text(const uint8_t* data, size_t len) {
     std::string out;
@@ -17,6 +20,7 @@ bool MesStream::next(MesCommand* out) {
     out->dc2fl = profile_.id == MesProfileId::DC2FL;
     out->dc2sc = profile_.id == MesProfileId::DC2SC;
     out->dc2dm = profile_.id == MesProfileId::ClassicDM;
+    out->dcpc = profile_.id == MesProfileId::DCPC;
     out->dsif = profile_.id == MesProfileId::DalSegnoInFuture;
     out->ds = profile_.id == MesProfileId::DalSegno || out->dsif;
     out->pos = uint32_t(pos_);
@@ -36,7 +40,13 @@ bool MesStream::next(MesCommand* out) {
         out->str.assign(reinterpret_cast<const char*>(operands), out->size - 2);
         break;
     case CmdKind::Text:
-        out->str = mes_decode_text(operands, out->size - 2); break;
+        if (out->dcpc) {
+            out->str.resize(out->size - 2);
+            for (size_t i = 0; i < out->str.size(); ++i) out->str[i] = char(operands[i] ^ 0xFF);
+        } else {
+            out->str = mes_decode_text(operands, out->size - 2);
+        }
+        break;
     case CmdKind::Words4:
         for (int i = 0; i < 4; ++i)
             out->words[i] = uint16_t(operands[2*i] | (operands[2*i+1] << 8));
@@ -83,13 +93,14 @@ static uint8_t canonical_ds_raw_op(uint8_t op) {
 }
 
 MesCommand mes_engine_command(const MesCommand& raw) {
-    if (!raw.classic_dc2() && !raw.dc2dm && !raw.ds) return raw;
+    if (!raw.classic_dc2() && !raw.dc2dm && !raw.dcpc && !raw.ds) return raw;
     MesCommand c = raw;
     c.raw_op = raw.dsif ? canonical_ds_raw_op(raw.op) : raw.op;
     const uint32_t classic_ver = raw.dc2sc ? 0x3B69 : raw.dc2fl ? 0x9C69 : raw.dc2ty ? 0x5F69 : 0x9969;
     const auto& profile = raw.dsif ? mes_opcode_profile(MesDialect::Modern, 0x00A1A1)
                                    : raw.ds ? mes_opcode_profile(MesDialect::Modern, 0x009F9A)
                                    : raw.dc2dm ? mes_opcode_profile(MesDialect::ClassicDM, 0x9D72)
+                                   : raw.dcpc ? mes_opcode_profile(MesDialect::DCPC, kDcpcMesVersion)
                                    : mes_opcode_profile(MesDialect::ClassicDC2, classic_ver);
     const auto& opcode = profile.opcodes[raw.op];
     c.op = opcode_byte(Opcode::UNKNOWN);
@@ -100,6 +111,10 @@ MesCommand mes_engine_command(const MesCommand& raw) {
     case OperandTransform::ByteAudio:
         c.words[0] = raw.p1;
         c.words[1] = raw.p2;
+        if (raw.dcpc && raw.op == 0x05) {
+            if (raw.p1 == 255) c.words[0] = 0xFFFF;
+            c.words[1] = uint16_t(raw.p2 != 0);
+        }
         break;
     case OperandTransform::ButtonSource:
         c.words[2] = uint16_t(raw.words[0] - raw.words[2]);
@@ -109,6 +124,14 @@ MesCommand mes_engine_command(const MesCommand& raw) {
         if (c.words[3] == 9) c.words[3] = 99;
         break;
     default: break;
+    }
+    if (c.dcpc && c.opcode() == Opcode::MOVIE && c.str.compare(0, 8, "advdata\\") == 0)
+        c.str.erase(0, 8);
+    if (c.dcpc && (c.opcode() == Opcode::VOICE || raw.op == 0x3E)) {
+        if (c.str == "--") c.str = "-";
+        if (c.str.size() >= 4 && std::equal(c.str.end() - 4, c.str.end(), ".wav",
+                [](unsigned char left, char right) { return std::tolower(left) == right; }))
+            c.str.replace(c.str.size() - 4, 4, ".pcm");
     }
     return c;
 }

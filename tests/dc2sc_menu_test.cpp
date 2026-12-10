@@ -444,16 +444,16 @@ void verify_real_dc2sc(const std::string& data_dir, const std::string& font_path
     for (int param : {4, 5, 9}) {
         CHECK(story.start_dc2ty_title_exit(outgoing, param),
               "DC2SC transition 0x0D(14," + std::to_string(param) + ") starts");
-        story.update_dc2ty_title_exit(400);
+        story.update_classic_menu_exit(400);
         std::vector<uint8_t> mid;
-        story.draw_dc2ty_title_exit(&mid);
+        story.draw_classic_menu_exit(&mid);
         if (!dump_dir.empty()) {
             const std::string tag = "12_trans_14_" + std::to_string(param);
             dump_rgba_ppm(dump_dir, tag.c_str(), mid);
         }
         CHECK(diff_region(outgoing, mid, 160, 0, 1120, 720) > 1000,
               "DC2SC transition 0x0D(14," + std::to_string(param) + ") visibly animates frame");
-        story.update_dc2ty_title_exit(5000);
+        story.update_classic_menu_exit(5000);
     }
 
     // Scene Replay sidebar (kaiso_menu) omits SAVE and LOAD

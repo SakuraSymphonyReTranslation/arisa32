@@ -17,7 +17,8 @@ struct SaveSlot {
     std::u16string timestamp;
     std::u16string excerpt;
     dc4scene::Image thumbnail;  // Any valid RGBA size; scaled into native crop.
-    int character_icon = -1;    // DC2PC's authored character badge (0..15).
+    int character_icon = -1;
+    std::u16string story_date;
 };
 
 enum class SaveActionType {
@@ -45,9 +46,8 @@ public:
 
     SaveMode mode() const { return mode_; }
     int page() const { return page_; }
-    int page_count() const {
-        return dc2dm_ && (occupied_[97] || occupied_[98] || occupied_[99]) ? 11 : kPageCount;
-    }
+    int page_count() const;
+    bool dcpc() const { return dcpc_; }
     bool dc2pc() const { return dc2pc_; }
     bool dc2ty() const { return dc2ty_; }
     bool dc2fl() const { return dc2fl_; }
@@ -103,6 +103,8 @@ public:
               std::vector<uint8_t>* frame) const;
 
 private:
+    void draw_dcpc(const std::vector<SaveSlot>& slots, int x, int y, bool down,
+                   const dc4scene::FontRenderer& font, std::vector<uint8_t>* frame) const;
     void draw_dc2pc(const std::vector<SaveSlot>& slots, int x, int y, bool down,
                    const dc4scene::FontRenderer& font, std::vector<uint8_t>* frame) const;
     void draw_dc2dm(const std::vector<SaveSlot>& slots, int x, int y, bool down,
@@ -111,12 +113,15 @@ private:
                       const dc4scene::FontRenderer& font, std::vector<uint8_t>* frame) const;
     int dc2pc_slot_index(int visible) const;
     int dc2dm_slot_index(int visible) const;
+    int dcpc_slot_index(int visible) const;
+    SaveAction dcpc_hit_test(int x, int y) const;
     int icon_hit(int x, int y) const;
     SaveAction finish_confirmation(bool yes);
     int control_id(int x, int y) const;
     SaveMode mode_ = SaveMode::Save;
     int page_ = 0;
     bool loaded_ = false;
+    bool dcpc_ = false;
     bool dc2pc_ = false, dc2ty_ = false, dc2fl_ = false, dc2sc_ = false, dc2dm_ = false, dalsegno_ = false, dalsegno_if_ = false, choosing_icon_ = false;
     int selected_icon_ = -1, pressed_icon_ = -1;
     SaveSlot quick_slot_, latest_slot_, auto_slot_;

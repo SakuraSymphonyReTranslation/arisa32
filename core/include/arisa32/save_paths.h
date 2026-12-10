@@ -1,4 +1,5 @@
 #pragma once
+#include "arisa32/mesopcode.h"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -12,6 +13,11 @@
 #include <string>
 
 namespace dc4 {
+inline constexpr int kDcpcManualSaveCount = 48;
+
+void migrate_dcpc_saves(const std::filesystem::path& data, const std::filesystem::path& target,
+                        const std::filesystem::path& internal = {});
+
 inline std::string save_lower(std::string value) {
     std::transform(value.begin(), value.end(), value.begin(), [](unsigned char c){return char(std::tolower(c));});
     return value;
@@ -20,6 +26,7 @@ inline bool is_classic_dc2_version(uint32_t version) {
     return version == 0x9969 || version == 0x5F69 || version == 0x9C69 || version == 0x3B69;
 }
 inline std::string native_save_prefix(uint32_t version) {
+    if (version == kDcpcMesVersion) return "dcpc";
     if (version == 0x5F69) return "dc2ty";
     if (version == 0x9969) return "DC2PC";
     if (version == 0x9C69) return "DC2FL";
@@ -34,6 +41,7 @@ inline std::string native_save_prefix(uint32_t version) {
 // DC2PC/TY/FL have quick 00, latest-copy 01, then three regular rows on page 1
 // and five rows per later page, with an eight-record page stride.
 inline int native_save_number(uint32_t version,int logical) {
+    if(version==kDcpcMesVersion)return logical+1;
     if(version==0x9D72)return logical==0 ? 1 : logical+3;
     if(!is_classic_dc2_version(version))return logical+2;
     if(logical==0)return 0;
@@ -50,7 +58,9 @@ inline int save_slot_number(const std::string& filename, uint32_t version) {
     const auto digits=name.substr(legacy?4:prefix.size(),name.size()-(legacy?11:prefix.size()+4));
     if(digits.empty() || digits.size()>3 || !std::all_of(digits.begin(),digits.end(),[](unsigned char c){return std::isdigit(c)!=0;})) return -1;
     int logical=std::stoi(digits);
-    if(native && is_classic_dc2_version(version)) {
+    if(native && version==kDcpcMesVersion) {
+        return digits.size()==2 && logical>=1 && logical<=kDcpcManualSaveCount+1 ? logical-1 : -1;
+    } else if(native && is_classic_dc2_version(version)) {
         const int physical=logical;
         if(physical==0)return 0;
         if(physical>=2 && physical<=4)logical=physical-1;
@@ -64,15 +74,19 @@ inline int save_slot_number(const std::string& filename, uint32_t version) {
     const bool ds_family = (version & 0xFFFF) == 0x9F9A || (version & 0xFFFF) == 0xA1A1;
     return logical>=0 && logical<=(ds_family ? 97 : 100) ? logical : -1;
 }
-inline std::filesystem::path save_target(const std::filesystem::path& directory, uint32_t version, int logical) {
-    const auto prefix=native_save_prefix(version);
-    std::string filename;
-    if(prefix.empty()) filename=logical==0?"quicksave.dc4sav":"slot"+std::to_string(logical)+".dc4sav";
-    else {std::ostringstream out;out<<prefix<<std::setw(2)<<std::setfill('0')<<native_save_number(version,logical)<<".dat";filename=out.str();}
+inline std::filesystem::path save_named_target(const std::filesystem::path& directory, const std::string& filename) {
     std::error_code ec;
     for(std::filesystem::directory_iterator i(directory,ec),end;!ec&&i!=end;i.increment(ec))
         if(i->is_regular_file(ec)&&save_lower(i->path().filename().string())==save_lower(filename))return i->path();
     return directory/filename;
+}
+inline std::filesystem::path save_target(const std::filesystem::path& directory, uint32_t version, int logical) {
+    const auto prefix=native_save_prefix(version);
+    if(prefix.empty() || (version==kDcpcMesVersion && logical>kDcpcManualSaveCount))
+        return save_named_target(directory, logical==0?"quicksave.dc4sav":"slot"+std::to_string(logical)+".dc4sav");
+    std::ostringstream out;
+    out<<prefix<<std::setw(2)<<std::setfill('0')<<native_save_number(version,logical)<<".dat";
+    return save_named_target(directory, out.str());
 }
 inline std::filesystem::path resolve_save(const std::filesystem::path& directory, uint32_t version, int logical) {
     const auto target=save_target(directory,version,logical);std::error_code ec;
@@ -103,6 +117,11 @@ inline int64_t dc2ty_save_minute(const std::filesystem::path& path, std::filesys
 inline std::filesystem::path latest_save(const std::filesystem::path& directory, uint32_t version) {
     std::array<std::filesystem::path,101> native{},legacy{};
     std::error_code ec;
+    if(version==kDcpcMesVersion) {
+        const auto copy = save_target(directory, version, 0);
+        if(std::filesystem::is_regular_file(copy, ec)) return copy;
+        ec.clear();
+    }
     for(std::filesystem::directory_iterator i(directory,ec),end;!ec&&i!=end;i.increment(ec)) {
         if(!i->is_regular_file(ec))continue;
         const auto filename=i->path().filename().string();
@@ -129,13 +148,11 @@ inline std::filesystem::path latest_save(const std::filesystem::path& directory,
     return result;
 }
 inline std::filesystem::path auto_save_target(const std::filesystem::path& directory, uint32_t version) {
+    if(version==kDcpcMesVersion) return save_named_target(directory, "dcpc00.dat");
     const uint16_t lo = uint16_t(version & 0xFFFF);
     if(version==0x9D72 || lo==0x9F9A || lo==0xA1A1) {
         const std::string name = lo==0x9F9A ? "DSAO01.dat" : lo==0xA1A1 ? "DSIF01.dat" : "DC2DM02.dat";
-        std::error_code ec;
-        for(std::filesystem::directory_iterator i(directory,ec),end;!ec&&i!=end;i.increment(ec))
-            if(i->is_regular_file(ec)&&save_lower(i->path().filename().string())==save_lower(name))return i->path();
-        return directory/name;
+        return save_named_target(directory, name);
     }
     return directory/"autosave.dc4sav";
 }

@@ -32,6 +32,7 @@ set(DC4_CORE_SRC
     ${DC4_CORE}/src/dc2dm_suit.cpp
     ${DC4_CORE}/src/dc2dm_reversi.cpp
     ${DC4_CORE}/src/log_screen.cpp
+    ${DC4_CORE}/src/save_paths.cpp
     ${DC4_CORE}/src/save_screen.cpp
     ${DC4_CORE}/src/resource.cpp
     ${DC4_CORE}/src/system_menu.cpp

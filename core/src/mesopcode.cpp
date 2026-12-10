@@ -29,6 +29,59 @@ const auto modern = [] {
 }();
 const auto classic =
     make_profile(MesProfileId::ClassicDC2, "classic-dc2", 2, 0x29, 0x2F, 0x4A, 0x4E);
+const auto dcpc = [] {
+    auto p = make_profile(MesProfileId::DCPC, "dcpc", 2, 0x2D, 0x2D, 0x4A, 0x4E);
+    for (auto& op : p.opcodes)
+        op.operation = Opcode::UNKNOWN;
+    const struct { uint8_t raw; Opcode operation; } aliases[] = {
+        {0x00, Opcode::END},
+        {0x02, Opcode::SCOPE_MARKER},
+        {0x05, Opcode::PLAY_SE},
+        {0x06, Opcode::PLAY_BGM_ONCE},
+        {0x08, Opcode::CLEAR_CHOICES},
+        {0x09, Opcode::WAIT_INPUT},
+        {0x0D, Opcode::TRANSITION},
+        {0x11, Opcode::STOP_BGM},
+        {0x12, Opcode::WAIT},
+        {0x17, Opcode::CLEAR_LAYOUT},
+        {0x1B, Opcode::CHECKPOINT},
+        {0x1F, Opcode::SCOPE},
+        {0x25, Opcode::DCPC_IMAGE},
+        {0x26, Opcode::DCPC_IMAGE},
+        {0x2E, Opcode::BACKGROUND},
+        {0x2F, Opcode::LEGACY_SHEET_1},
+        {0x30, Opcode::LEGACY_SHEET_2},
+        {0x32, Opcode::LABEL},
+        {0x33, Opcode::CHARACTER_LAYER},
+        {0x34, Opcode::EFFECT_LAYER},
+        {0x35, Opcode::VOICE},
+        {0x36, Opcode::TRANSFER},
+        {0x38, Opcode::ENTRY},
+        {0x39, Opcode::MOVIE},
+        {0x3B, Opcode::JUMP},
+        {0x45, Opcode::CHOICE},
+        {0x4B, Opcode::SPEAKER},
+        {0x4C, Opcode::DIALOGUE},
+        {0x4F, Opcode::CONTROL},
+        {0x50, Opcode::BUTTON_POSITION},
+        {0x52, Opcode::CHIP},
+        {0x53, Opcode::CHIP_POSITION},
+        {0x58, Opcode::ASSIGN},
+        {0x59, Opcode::COPY},
+        {0x5A, Opcode::SUM},
+        {0x5B, Opcode::COMPARE},
+    };
+    for (const auto& alias : aliases)
+        p.opcodes[alias.raw].operation = alias.operation;
+    for (const uint8_t op : {0x05, 0x06}) {
+        p.opcodes[op].engine_kind = CmdKind::Words4;
+        p.opcodes[op].transform = OperandTransform::ByteAudio;
+    }
+    p.opcodes[0x33].engine_kind = CmdKind::ParamStr;
+    p.opcodes[0x34].engine_kind = CmdKind::ParamStr;
+    p.opcodes[0x50].transform = OperandTransform::ButtonSource;
+    return p;
+}();
 const auto marriage = [] {
     auto p = make_profile(MesProfileId::ClassicDM, "classic-dm", 3, 0x2A, 0x32, 0x4D, 0x51);
     for (auto& op : p.opcodes)
@@ -340,6 +393,8 @@ const auto dalsegno_if = [] {
 
 const MesOpcodeProfile& mes_opcode_profile(MesDialect dialect, uint32_t version) {
     switch (dialect) {
+    case MesDialect::DCPC:
+        return dcpc;
     case MesDialect::ClassicDC2: {
         const uint16_t ver16 = uint16_t(version & 0xFFFF);
         if (ver16 == 0x5F69) return dc2ty;

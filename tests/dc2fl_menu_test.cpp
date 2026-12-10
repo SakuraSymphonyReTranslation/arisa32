@@ -308,11 +308,11 @@ void verify_real_dc2fl(const std::string& data_dir, const std::string& font_path
         for (int param : {4, 5}) {
             CHECK(runner.start_dc2ty_title_exit(outgoing, param),
                   "DC2FL transition 0x0D(14," + std::to_string(param) + ") starts");
-            runner.update_dc2ty_title_exit(400);
+            runner.update_classic_menu_exit(400);
             std::vector<uint8_t> mid;
-            runner.draw_dc2ty_title_exit(&mid);
+            runner.draw_classic_menu_exit(&mid);
             CHECK(mid != outgoing, "DC2FL transition 0x0D(14," + std::to_string(param) + ") visibly animates frame");
-            runner.update_dc2ty_title_exit(5000);
+            runner.update_classic_menu_exit(5000);
         }
     }
 

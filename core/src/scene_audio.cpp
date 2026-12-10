@@ -306,17 +306,25 @@ bool SceneAudio::read_voice(const std::string& name, std::vector<uint8_t>* bytes
     return entry ? archive->read_entry(*entry, bytes, nullptr)
                  : read_asset(resolve(data_, audio_name(name)), bytes);
 }
-bool SceneAudio::play_voice(const std::string& name) {
+bool SceneAudio::play_system_voice(const std::string& name) {
+    return play_voice(name, true);
+}
+
+bool SceneAudio::play_voice(const std::string& name, bool system_voice) {
     if (name == "-") {
         if (audio_) audio_->stop_group(AudioGroup::Voice);
-        state_.last_voice_name.clear();
-        last_voice_.clear();
+        if (!system_voice) {
+            state_.last_voice_name.clear();
+            last_voice_.clear();
+        }
         return true;
     }
     if (!safe_resource_name(name)) { fail("invalid voice resource name"); return false; }
     if (!audio_) {
-        state_.last_voice_name = name;
-        last_voice_.clear();
+        if (!system_voice) {
+            state_.last_voice_name = name;
+            last_voice_.clear();
+        }
         return true;
     }
     std::vector<uint8_t> bytes;
@@ -329,6 +337,10 @@ bool SceneAudio::play_voice(const std::string& name) {
     }
     audio_->stop_group(AudioGroup::Voice);
     if (!audio_->play_pcm(audio_->free_channel(AudioGroup::Voice), std::move(pcm), rate, channels)) return false;
+    if (system_voice) {
+        prepare_system_voice();
+        return true;
+    }
     apply_character_volume(name);
     state_.last_voice_name = name;
     last_voice_.swap(bytes);
@@ -473,6 +485,13 @@ bool SceneAudio::dispatch(const MesCommand& c) {
         }
     }
     if (is_voice_cmd) {
+        if (c.dcpc) {
+            const std::string path = lower(c.str);
+            if (path.rfind("voice/system/", 0) == 0 || path.rfind("voice/omake/", 0) == 0) {
+                play_system_voice(c.str);
+                return true;
+            }
+        }
         // DC2DM 0x37 only preloads; our play_voice decodes synchronously.
         if (c.dc2dm && c.raw_op == 0x37) return true;
         dc2ty_ = c.dc2ty;

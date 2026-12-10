@@ -220,8 +220,8 @@ void title_exit(const fs::path& root) {
     dc4ui::Dc2pcMenuTransition presentation;
     int calls = 0;
     presentation.start_custom_outgoing(before,0,1000,
-        [&](uint32_t elapsed) { ++calls; return scene->update_dc2ty_title_exit(elapsed); },
-        [&](std::vector<uint8_t>* pixels) { scene->draw_dc2ty_title_exit(pixels); });
+        [&](uint32_t elapsed) { ++calls; return scene->update_classic_menu_exit(elapsed); },
+        [&](std::vector<uint8_t>* pixels) { scene->draw_classic_menu_exit(pixels); });
     std::vector<uint8_t> pixels;
     CHECK(!presentation.update(999) && calls == 0);
     CHECK(presentation.draw(&pixels) && pixels == before);
@@ -323,9 +323,9 @@ void real_title_exit(const fs::path& data, const fs::path& output) {
     CHECK(scene.start_dc2ty_title_exit(before));
     uint32_t previous = 0;
     for (uint32_t elapsed : {0u, 200u, 400u, 800u, 1880u}) {
-        CHECK(scene.update_dc2ty_title_exit(elapsed - previous) == (elapsed == 1880));
+        CHECK(scene.update_classic_menu_exit(elapsed - previous) == (elapsed == 1880));
         std::vector<uint8_t> pixels;
-        scene.draw_dc2ty_title_exit(&pixels);
+        scene.draw_classic_menu_exit(&pixels);
         if (!output.empty()) capture(pixels, output / ("title-exit-" + std::to_string(elapsed) + ".ppm"));
         size_t visible = 0;
         for (size_t i = 0; i < pixels.size(); i += 4)

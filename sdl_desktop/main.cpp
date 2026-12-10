@@ -273,10 +273,30 @@ bool load_font(dc4scene::FontRenderer* font, const std::string& requested, const
     return false;
 }
 
+const char* save_directory_override() {
+    const char* env = std::getenv("DC4_SAVE_DIR");
+    return env && *env ? env : nullptr;
+}
+
+fs::path dcpc_save_directory(const fs::path& data) {
+    const auto name = dc4::save_lower(data.filename().u8string());
+    const auto game = name == "advdata" || name == "eng_data" || name == "id_data" ? data.parent_path() : data;
+    const auto original = fs::u8path(dc4::resolve_original_asset(game.u8string(), "AdvData"));
+    const auto& base = fs::is_directory(original) ? original : data;
+    for (const auto& entry : fs::directory_iterator(base)) {
+        if (dc4::save_lower(entry.path().filename().u8string()) == "savedata" && entry.is_directory())
+            return entry.path();
+    }
+    const auto target = base / "SaveData";
+    fs::create_directory(target);
+    return target;
+}
+
 fs::path save_directory(const std::string& data = "") {
-    if (const char* env = std::getenv("DC4_SAVE_DIR")) if (*env) return fs::absolute(env);
+    if (const char* env = save_directory_override()) return fs::absolute(env);
     if (!data.empty()) {
         const fs::path data_path(data);
+        if (dc4::is_dcpc_game(data)) return dcpc_save_directory(data_path);
         dc4::MesFile main_script;
         const bool native_saves = main_script.load_file(dc4::resolve_asset((data_path / "MES/main.mes").string())) &&
             !dc4::native_save_prefix(main_script.version).empty();
@@ -350,6 +370,7 @@ bool is_original_save_directory(const fs::path& directory, const std::string& da
 
 bool engine_save_directory_allowed(const fs::path& directory, const std::string& data) {
     if (!is_original_save_directory(directory, data)) return true;
+    if (dc4::is_dcpc_game(data)) return true;
     dc4::MesFile main_script;
     return main_script.load_file(dc4::resolve_asset((fs::path(data) / "MES/main.mes").string())) &&
         !dc4::native_save_prefix(main_script.version).empty();
@@ -533,10 +554,18 @@ struct SaveSlots {
             }
         }
         if (version == 0x5F69) read_ty_metadata(path, &entry);
+        const bool dcpc = version == dc4::kDcpcMesVersion;
+        if (dcpc) {
+            auto metadata = dc4scene::read_dcpc_save_metadata(path.string());
+            entry.character_icon = metadata.character_icon;
+            entry.story_date = std::move(metadata.story_date);
+            if (!metadata.timestamp.empty()) entry.timestamp = std::move(metadata.timestamp);
+        }
+        const int icon_count = dcpc ? dc4scene::kDcpcSaveIconCount : 16;
         std::ifstream icon_file(path.string()+".icon");
         std::string icon_marker; std::getline(icon_file,icon_marker);
         int icon=-1;
-        if(entry.character_icon<0 && icon_marker=="DC4ICON1 "+save_fingerprint(path) && icon_file>>icon && icon>=0 && icon<16)
+        if(entry.character_icon<0 && icon_marker=="DC4ICON1 "+save_fingerprint(path) && icon_file>>icon && icon>=0 && icon<icon_count)
             entry.character_icon=icon;
         const fs::path preview_text = path.string() + ".preview.txt";
         const auto text_size = fs::file_size(preview_text, ec);
@@ -684,6 +713,7 @@ int run(const Options& o) {
     Texture frame_texture(nullptr, SDL_DestroyTexture);
     Texture gallery_texture(nullptr, SDL_DestroyTexture);
     int gallery_width=0, gallery_height=0;
+    uint32_t dcpc_gallery_revision = 0;
     dc4ui::ScriptUi ui;
     dc4ui::LogScreen log_screen;
     dc4ui::SaveScreen save_screen;
@@ -693,21 +723,30 @@ int run(const Options& o) {
     bool movie_from_scene = false;
     bool startup_movie = false, startup_title_voice_pending = false;
     bool music_running = false;
-    bool menu_open = false, slots_from_menu = false;
+    bool menu_open = false, slots_from_menu = false, slots_from_sidebar = false;
     bool current_line_read = false;
     bool profile_dirty = false;
     if (!load_font(&font, o.font, data)) {
         fprintf(stderr, "A Japanese font is required. Install MS Gothic or pass --font FILE.\n"); return 1;
     }
     const bool scripted_dalsegno = dc4::is_dalsegno_game(data);
-    if (!system_menu.load(data, &err) && !scripted_dalsegno) {
+    const bool scripted_dcpc = dc4::is_dcpc_game(data);
+    if (!scripted_dcpc && !system_menu.load(data, &err) && !scripted_dalsegno) {
         fprintf(stderr, "System menus: %s\n", err.c_str()); return 1;
     }
     auto active_save_version = [&]() -> uint32_t {
         if (system_menu.is_dc2ty()) return 0x5F69;
         return scene ? scene->save_format_version() : 0;
     };
-    const fs::path profile_dir = save_directory(data);
+    fs::path profile_dir;
+    try {
+        profile_dir = save_directory(data);
+        if (scripted_dcpc && o.shot.empty() && !save_directory_override())
+            dc4::migrate_dcpc_saves(fs::u8path(data), profile_dir);
+    } catch (const std::exception& failure) {
+        fprintf(stderr, "Save directory: %s\n", failure.what());
+        return 1;
+    }
     const bool profile_allowed = engine_save_directory_allowed(profile_dir,data);
     if (system_menu.loaded() && profile_allowed && fs::is_regular_file(profile_dir / "profile.dc4profile"))
         if (!system_menu.load_profile((profile_dir / "profile.dc4profile").string(), &err))
@@ -724,7 +763,8 @@ int run(const Options& o) {
         }
     }
     auto flush_profile = [&]() {
-        if (!system_menu.loaded() || !profile_dirty || !o.shot.empty() || !profile_allowed) return;
+        if (!o.shot.empty() || !profile_allowed) return;
+        if (!system_menu.loaded() || !profile_dirty) return;
         try {
             fs::create_directories(profile_dir);
             if (system_menu.save_profile((profile_dir / "profile.dc4profile").string(),&err)) profile_dirty=false;
@@ -794,13 +834,20 @@ int run(const Options& o) {
         rebuilt->set_observer(observe);
         if (audio_ready) rebuilt->set_audio(&audio.engine, &voices);
         if (!rebuilt->load_sheets(data + "/MES/start.mes") ||
-            !rebuilt->load_ui_script(data + "/MES/" + (scripted_dalsegno ? "start.mes" : system_menu.scene_ui_script())) ||
+            !rebuilt->load_ui_script(data + "/MES/" +
+                ((scripted_dalsegno || scripted_dcpc) ? "start.mes" : system_menu.scene_ui_script())) ||
             !rebuilt->load_script(script_path(data, scene_name), entry)) {
             fprintf(stderr, "Scene initialization failed: %s\n", rebuilt->last_error().c_str());
             return nullptr;
         }
+        if (scripted_dcpc) {
+            const std::string directory = profile_allowed ? profile_dir.u8string() : "";
+            rebuilt->load_dcpc_system_voice(directory);
+            if (!rebuilt->load_dcpc_gallery_progress(directory, &err))
+                fprintf(stderr, "D.C.P.C. gallery: %s\n", err.c_str());
+        }
         if (system_menu.loaded()) system_menu.initialize_scene(*rebuilt,replay);
-        if (scripted_dalsegno && line == 0) {
+        if ((scripted_dalsegno || scripted_dcpc) && line == 0) {
             rebuilt->set_animation_enabled(animate_last);
             rebuilt->advance_to_next_text();
             if (!rebuilt->last_error().empty()) {
@@ -841,12 +888,16 @@ int run(const Options& o) {
             fprintf(stderr, "Cannot open movie '%s': %s\n", o.movie.c_str(), err.c_str());
             return 1;
         }
-    } else if (scripted_dalsegno) {
-        scene = build_scene(o.scene.empty() ? "main.mes" : o.scene, o.line,
-                            o.shot.empty() || o.effect_ms >= 0, &backlog);
+    } else if (scripted_dalsegno || scripted_dcpc) {
+        const bool direct_menu = scripted_dcpc && o.scene.empty() && (!o.shot.empty() || o.config);
+        const std::string initial = o.scene.empty()
+            ? ((scripted_dcpc && !direct_menu) ? "start.mes" : "main.mes") : o.scene;
+        scene = build_scene(initial, o.line, o.shot.empty() || o.effect_ms >= 0, &backlog,
+                            direct_menu ? "menu0" : "");
         if (!scene) return 1;
         if (o.config || o.panel == "config") {
-            if (!scene->jump_to_label("config")) return 1;
+            const bool opened = scripted_dcpc ? scene->open_dcpc_config() : scene->jump_to_label("config");
+            if (!opened) return 1;
             scene->advance_to_next_text();
         }
         if (!o.shot.empty() && o.effect_ms >= 0) scene->update(uint32_t(o.effect_ms));
@@ -891,6 +942,7 @@ int run(const Options& o) {
             }
         } else if(page==dc4ui::SystemMenuPage::Title || page==dc4ui::SystemMenuPage::Extras)title_music();
     }
+    flush_profile();
     if (!log_screen.load(data)) fprintf(stderr, "Log screen artwork unavailable\n");
     backlog.visible_rows = log_screen.visible_rows();
     log_screen.set_latin_mode(dc4::is_latin());
@@ -924,8 +976,8 @@ int run(const Options& o) {
     bool mouse_down = o.down;
     Uint32 line_start = SDL_GetTicks(), line_finished = line_start, last_skip = line_start;
     Uint32 animation_tick = line_start;
-    dc4ui::Dc2pcMenuTransition title_transition;
-    bool title_commit_due = false;
+    dc4ui::Dc2pcMenuTransition menu_transition;
+    bool menu_commit_due = false;
     bool quit_after_voice = false;
     std::string status;
     auto update_title = [&]() {
@@ -971,16 +1023,24 @@ int run(const Options& o) {
     advance_script = [&]() {
         if(!scene)return;
         if(scene->advance_to_next_text()){reset_line();return;}
+        if (scene->dcpc_gallery_active()) auto_mode = skip_mode = false;
         sync_progress();flush_profile();
         if (scene->quit_requested()) { run_loop = false; return; }
         if(!scene->pending_movie().empty()) {
             movie_from_scene=true;
             if(!movie.open(data,scene->pending_movie(),movie_audio_engine(scene->pending_movie()),&err)) {
-                notify("Movie: "+err);scene->finish_movie();
+                notify("Movie: "+err);scene->finish_movie();movie_from_scene=false;
+                if (scripted_dcpc) advance_script();
             }
         } else if(scene->waiting_for_time())return;
         else if(scene->waiting_for_choice())notify("Choose an option");
         else if(scene->scene_ended() && scene->last_error().empty()) {
+            if (scripted_dcpc) {
+                auto_mode = skip_mode = false;
+                if (scene->open_dcpc_title()) advance_script();
+                else notify(scene->last_error());
+                return;
+            }
             auto_mode=skip_mode=false;menu_open=true;system_menu.set_in_game(false);
             if(scene->variable(9,7))system_menu.resume_scenes();
             else {
@@ -996,6 +1056,11 @@ int run(const Options& o) {
     };
     auto advance = [&]() {
         if (!scene || menu_open || backlog.open || slots.open) return;
+        if (scene->dcpc_gallery_active()) {
+            scene->finish_script_wait();
+            advance_script();
+            return;
+        }
         if (scene->sidebar_visible()) { scene->set_sidebar_visible(false); return; }
         if (scene->reviewing_dialogue()) { scene->return_to_dialogue(); return; }
         if (scene->waiting_for_choice()) return;
@@ -1011,6 +1076,11 @@ int run(const Options& o) {
         if(system_menu.config().stop_voice_on_advance)audio.engine.stop_group(dc4::AudioGroup::Voice);
         advance_script();
     };
+    auto advance_skip = [&](Uint32 now) {
+        advance();
+        scene->finish_animations();
+        last_skip = now;
+    };
     auto select_choice = [&](size_t index) {
         if (!scene || !scene->waiting_for_choice() || index >= scene->choices().size()) return;
         if(system_menu.config().stop_auto_at_choice)auto_mode=false;
@@ -1018,11 +1088,23 @@ int run(const Options& o) {
         if (!scene->choose(index)) { notify(scene->last_error()); return; }
         advance_script();
     };
+    auto browse_dialogue = [&](int direction) {
+        if (!scene || menu_open) return;
+        auto_mode = skip_mode = false;
+        if (scene->browse_dialogue(direction) && scripted_dcpc && !line_done) {
+            line_done = true;
+            line_finished = SDL_GetTicks();
+        }
+    };
     auto toggle_backlog = [&]() {
         if (!scene || menu_open) return;
-        backlog.open = !backlog.open;
-        backlog.scroll = backlog.max_scroll();
-        auto_mode = skip_mode = false;
+        if (scripted_dcpc) {
+            browse_dialogue(-1);
+        } else {
+            auto_mode = skip_mode = false;
+            backlog.open = !backlog.open;
+            backlog.scroll = backlog.max_scroll();
+        }
         status.clear(); update_title();
     };
     // シーンジャンプ: rebuild the opening scene settled at the row's dialogue.
@@ -1052,7 +1134,10 @@ int run(const Options& o) {
     };
     auto close_slots = [&]() {
         slots.open = false;
-        menu_open=slots_from_menu;
+        menu_open = slots_from_menu;
+        if (slots_from_sidebar && scene) scene->set_sidebar_visible(true);
+        slots_from_menu = slots_from_sidebar = false;
+        save_screen.cancel_confirm();
         save_screen.cancel_pointer();
         mouse_down = false;
         status.clear(); update_title();
@@ -1069,13 +1154,30 @@ int run(const Options& o) {
         }
         play_voice(audio.engine, voices, asset);
     };
+    auto capture_dcpc_presentation = [&] {
+        const bool visible = scene->message_visible();
+        if (slots.open) scene->set_message_visible(false);
+        scene->draw(-1);
+        scene->set_message_visible(visible);
+        auto outgoing = scene->frame();
+        if (slots.open) save_screen.draw(slots.entries, mx, my, mouse_down, font, &outgoing);
+        return outgoing;
+    };
+    auto start_dcpc_menu_exit = [&](std::vector<uint8_t> outgoing, dc4scene::DcpcMenuExit effect) {
+        if (!scene->start_dcpc_menu_exit(outgoing, effect)) return;
+        menu_transition.start_custom_outgoing(std::move(outgoing), scene->variable(99, 12), 0,
+            [&](uint32_t elapsed) { return scene->update_classic_menu_exit(elapsed); },
+            [&](std::vector<uint8_t>* pixels) { scene->draw_classic_menu_exit(pixels); });
+        menu_commit_due = false;
+        animation_tick = SDL_GetTicks();
+    };
     auto persist_state = [&](bool load, int slot, int character_icon=-1) {
-        if (!scene || slot < -2 || slot >= dc4ui::SaveScreen::kSlotCount || (slot == -2 && !load)) return;
+        if (!scene || slot < -3 || slot >= dc4ui::SaveScreen::kSlotCount || (slot <= -2 && !load)) return;
         if (!scene->save_load_allowed()) return;
         auto_mode = skip_mode = false;
         mouse_down = false;
         save_screen.cancel_pointer();
-        const std::string operation = slot == -2 ? "Latest load" : slot == -1 ? (load ? "Quick load" : "Quick save") :
+        const std::string operation = slot == -3 ? "Auto load" : slot == -2 ? "Latest load" : slot == -1 ? (load ? "Quick load" : "Quick save") :
             std::string(load ? "Load" : "Save") + " - slot " + std::to_string(slot + 1);
         bool preview_ok = true;
         try {
@@ -1083,7 +1185,12 @@ int run(const Options& o) {
             if (!engine_save_directory_allowed(directory, data)) {
                 notify("Set DC4_SAVE_DIR to a separate directory for emulator saves"); return;
             }
-            const fs::path path = load ? (slot == -2 ? slots.latest_path : dc4::resolve_save(directory,active_save_version(),slot+1)) : dc4::save_target(directory,active_save_version(),slot+1);
+            const auto version = active_save_version();
+            fs::path path;
+            if (!load) path = dc4::save_target(directory, version, slot + 1);
+            else if (slot == -3) path = dc4::auto_save(directory, version);
+            else if (slot == -2) path = slots.latest_path;
+            else path = dc4::resolve_save(directory, version, slot + 1);
             // Empty Load rows are inert, including when a file disappears
             // after the screen was opened. Quick-load failures still report.
             if (slot >= 0) {
@@ -1091,7 +1198,9 @@ int run(const Options& o) {
                 if (load && !occupied) return;
             }
             if (load) {
+                auto outgoing = scripted_dcpc ? capture_dcpc_presentation() : std::vector<uint8_t>{};
                 if (!scene->load_state(path.string())) { notify(operation + " failed: " + scene->last_error()); return; }
+                if (scripted_dcpc) flush_profile();
                 scene->set_auto_save_path(dc4::auto_save_target(directory,scene->save_format_version()).string());
                 system_menu.restore_scene_progress(*scene);
                 backlog = Backlog{};
@@ -1099,15 +1208,18 @@ int run(const Options& o) {
                 line_done = true;
                 line_start = line_finished = SDL_GetTicks();
                 scene->set_message_visible(true);
-                menu_open=false;slots_from_menu=false;apply_settings();
+                if (scripted_dcpc) scene->set_sidebar_visible(false);
+                menu_open = slots_from_menu = slots_from_sidebar = false;
+                apply_settings();
                 current_line_read=system_menu.scene_seen(scene->script_name(),"@"+std::to_string(scene->script_position()));
+                if (scripted_dcpc) start_dcpc_menu_exit(std::move(outgoing),
+                    slot == -1 ? dc4scene::DcpcMenuExit::QuickLoad : dc4scene::DcpcMenuExit::SlotLoad);
             } else {
                 fs::create_directories(directory);
-                const auto version = scene->save_format_version();
                 const bool native_icon = (version == 0x9969 || version == 0x5F69) && character_icon >= 0 && character_icon < 16;
                 const int previous_icon = scene->variable(9,20);
                 if (native_icon) scene->set_variable(9,20,character_icon);
-                if (!scene->save_state(path.string())) {
+                if (!scene->save_state(path.string(), character_icon)) {
                     if (native_icon) scene->set_variable(9,20,previous_icon);
                     notify(operation + " failed: " + scene->last_error()); return;
                 }
@@ -1115,10 +1227,7 @@ int run(const Options& o) {
                 icon_file << "DC4ICON1 " << save_fingerprint(path) << '\n' << character_icon;
                 preview_ok = write_save_preview(*scene, path) && bool(icon_file);
             }
-            // The native SAVE script returns to its menu after writing.
-            // Quick save/load keep their existing close-on-success behavior.
-            if (!load && slots.open) slots.refresh(directory, &save_screen,scene->save_format_version());
-            else slots.open = false;
+            if (load) slots.open = false;
             backlog.open = false;
             slots.refresh(directory,&save_screen,scene->save_format_version());
             system_menu.set_save_available(!slots.latest_path.empty(),fs::is_regular_file(dc4::resolve_save(directory,scene->save_format_version(),0)),fs::is_regular_file(dc4::auto_save(directory,scene->save_format_version())));
@@ -1128,7 +1237,7 @@ int run(const Options& o) {
             notify(operation + " failed: " + e.what());
         }
     };
-    auto open_slots = [&](bool load) {
+    auto open_slots = [&](bool load, bool from_dcpc_title = false) {
         if (scene && !scene->save_load_allowed()) return;
         if (!scene) {
             if(!load)return;
@@ -1148,7 +1257,13 @@ int run(const Options& o) {
             slots.refresh(directory, &save_screen,active_save_version());
         }
         catch (const std::exception& e) { notify(e.what()); return; }
-        slots_from_menu=menu_open;menu_open=false;slots.open = true;
+        if (from_dcpc_title)
+            start_dcpc_menu_exit(capture_dcpc_presentation(), dc4scene::DcpcMenuExit::TitleLoad);
+        slots_from_menu = menu_open;
+        slots_from_sidebar = scripted_dcpc && scene->sidebar_visible();
+        if (slots_from_sidebar) scene->set_sidebar_visible(false, false);
+        menu_open = false;
+        slots.open = true;
         status.clear(); update_title();
     };
     auto select_slot = [&](int index) {
@@ -1192,7 +1307,14 @@ int run(const Options& o) {
         status.clear();update_title();
     };
     auto return_title = [&]() {
-        if (scripted_dalsegno && scene) {
+        if (scripted_dcpc && scene) {
+            auto_mode = skip_mode = mouse_down = false;
+            movie.close(); movie_from_scene = false;
+            audio.engine.stop_all();
+            if (scene->return_to_dcpc_title()) advance_script();
+            else notify(scene->last_error());
+            animation_tick = SDL_GetTicks();
+        } else if (scripted_dalsegno && scene) {
             auto_mode = skip_mode = mouse_down = false;
             if (scene->open_dalsegno_title()) {
                 movie.close(); movie_from_scene = false;
@@ -1208,10 +1330,10 @@ int run(const Options& o) {
                 open_system(dc4ui::SystemMenuPage::Title);
                 return;
             }
-            title_transition.start_custom_outgoing(std::move(outgoing),system_menu.variable(99,12),1000,
-                [&](uint32_t elapsed) { return scene->update_dc2ty_title_exit(elapsed); },
-                [&](std::vector<uint8_t>* pixels) { scene->draw_dc2ty_title_exit(pixels); });
-            title_commit_due = false;
+            menu_transition.start_custom_outgoing(std::move(outgoing),system_menu.variable(99,12),1000,
+                [&](uint32_t elapsed) { return scene->update_classic_menu_exit(elapsed); },
+                [&](std::vector<uint8_t>* pixels) { scene->draw_classic_menu_exit(pixels); });
+            menu_commit_due = false;
             auto_mode = skip_mode = mouse_down = false;
             system_menu.cancel_pointer();
             scene->set_pointer(-1,-1,false);
@@ -1229,12 +1351,12 @@ int run(const Options& o) {
             else if (movie.active()) movie.draw_rgba(&outgoing,dc4scene::kScreenW,dc4scene::kScreenH);
             else { scene->draw(-1); outgoing = scene->frame(); }
             if (opening) {
-                title_transition.start(std::move(outgoing),system_menu.variable(99,12));
+                menu_transition.start(std::move(outgoing),system_menu.variable(99,12));
                 movie.close(); movie_from_scene = false;
                 scene->finish_movie();
                 audio.engine.stop_all();
-            } else title_transition.start_dc2dm_title(std::move(outgoing),dc4ui::dc2dm_title_particle_sheet(data));
-            title_commit_due = false;
+            } else menu_transition.start_dc2dm_title(std::move(outgoing),dc4ui::dc2dm_title_particle_sheet(data));
+            menu_commit_due = false;
             auto_mode = skip_mode = mouse_down = false;
             system_menu.cancel_pointer();
             scene->set_pointer(-1,-1,false);
@@ -1385,10 +1507,14 @@ int run(const Options& o) {
         case dc4ui::SaveActionType::LatestLoad:
             if (!slots.latest_path.empty()) persist_state(true, -2);
             break;
+        case dc4ui::SaveActionType::AutoLoad: persist_state(true, -3); break;
         case dc4ui::SaveActionType::QuickLoad: persist_state(true, -1); break;
         case dc4ui::SaveActionType::QuickSave: persist_state(false, -1, save_screen.selected_icon()); break;
         case dc4ui::SaveActionType::Config:open_system(dc4ui::SystemMenuPage::Config);break;
-        case dc4ui::SaveActionType::Title:open_system(dc4ui::SystemMenuPage::Title);break;
+        case dc4ui::SaveActionType::Title:
+            if (scripted_dcpc) return_title();
+            else open_system(dc4ui::SystemMenuPage::Title);
+            break;
         case dc4ui::SaveActionType::Quit:run_loop=false;break;
         default: break;
         }
@@ -1398,6 +1524,10 @@ int run(const Options& o) {
         if (scene->handle_dalsegno_action(tag)) return;
         if (!tag.empty() && tag[0] != ':') {
             const std::string target = tag;
+            if (scripted_dcpc && dc4::save_lower(scene->script_name()) == "main.mes") {
+                if (target == "load") { open_slots(true, true); return; }
+                if (target == "exit") { prompt_quit(); return; }
+            }
             if (target == scene->dalsegno_back_action() && scene->resume_dalsegno_config()) { reset_line(); return; }
             if (scene->has_label(target)) {
                 if (scene->jump_to_label(target)) advance_script();
@@ -1413,17 +1543,14 @@ int run(const Options& o) {
             skip_mode = !scene->waiting_for_choice() && !skip_mode; auto_mode = false; status.clear();
         }
         else if (tag == ":backlog" || tag==":aalog") toggle_backlog();
-        else if (tag == ":up" || tag == ":down") {
-            auto_mode = skip_mode = false;
-            scene->browse_dialogue(tag == ":up" ? -1 : 1);
-        }
+        else if (tag == ":up" || tag == ":down") browse_dialogue(tag == ":up" ? -1 : 1);
         else if (tag == ":sidebar") {
             auto_mode = skip_mode = false;
             scene->set_sidebar_visible(!scene->sidebar_visible());
         }
         else if (tag == ":sidebarclose") scene->set_sidebar_visible(false);
         else if (tag == ":sidebarwin" || tag == ":full") {
-            scene->set_sidebar_visible(false); auto_mode = skip_mode = false;
+            scene->set_sidebar_visible(false, false); auto_mode = skip_mode = false;
             const bool full = (SDL_GetWindowFlags(window.get()) & SDL_WINDOW_FULLSCREEN_DESKTOP) != 0;
             if (SDL_SetWindowFullscreen(window.get(), full ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP) < 0) notify(SDL_GetError());
         }
@@ -1433,19 +1560,27 @@ int run(const Options& o) {
             scene->set_message_visible(!scene->message_visible()); auto_mode = skip_mode = false;
         } else if (tag == ":qs" || tag==":aaqsave" || tag==":qsave") prompt_quick(false);
         else if (tag == ":ql" || tag==":aaqload") prompt_quick(true);
-        else if (tag == ":ds" || tag==":aasave") { scene->set_sidebar_visible(false); if(system_menu.is_dc2dm())play_sys_voice(12); open_slots(false); }
-        else if (tag == ":dl" || tag==":aaload") { scene->set_sidebar_visible(false); if(system_menu.is_dc2dm())play_sys_voice(13); open_slots(true); }
+        else if (tag == ":ds" || tag == ":aasave" || tag == ":dl" || tag == ":aaload") {
+            const bool load = tag == ":dl" || tag == ":aaload";
+            if (!scripted_dcpc) scene->set_sidebar_visible(false);
+            if (system_menu.is_dc2dm()) play_sys_voice(load ? 13 : 12);
+            open_slots(load);
+        }
         else if (tag == ":aawin_size" && scripted_dalsegno) {
             const bool full = (SDL_GetWindowFlags(window.get()) & SDL_WINDOW_FULLSCREEN_DESKTOP) != 0;
             SDL_SetWindowFullscreen(window.get(), full ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
         }
         else if (tag == ":option" || tag==":aaconfig" || tag==":aawin_size" || tag==":menu") {
-            scene->set_sidebar_visible(false);
-            if (scripted_dalsegno) { scene->open_dalsegno_config(); reset_line(); }
+            scene->set_sidebar_visible(false, false);
+            if (scripted_dcpc) {
+                auto_mode = skip_mode = false;
+                if (scene->open_dcpc_config()) advance_script();
+                else notify(scene->last_error());
+            } else if (scripted_dalsegno) { scene->open_dalsegno_config(); reset_line(); }
             else open_system(dc4ui::SystemMenuPage::Config);
         }
         else if (tag == ":aatitle") {
-            if (scene->save_format_version() != 0x9D72) scene->set_sidebar_visible(false);
+            if (!scripted_dcpc && scene->save_format_version() != 0x9D72) scene->set_sidebar_visible(false);
             prompt_title();
         }
         else if(tag==":aaskip"){skip_mode=!skip_mode;auto_mode=false;}
@@ -1453,27 +1588,32 @@ int run(const Options& o) {
     };
     auto draw = [&]() {
         Uint32 tick = SDL_GetTicks();
-        if (title_transition.active()) {
+        if (menu_transition.active()) {
             const Uint32 elapsed = tick - animation_tick;
             animation_tick = tick;
             if (SDL_GetWindowFlags(window.get()) & SDL_WINDOW_INPUT_FOCUS) {
                 line_start += elapsed;
-                if (title_commit_due) {
-                    title_commit_due = false;
+                if (!menu_commit_due) {
+                    menu_commit_due = menu_transition.update(elapsed);
+                } else if (scripted_dcpc) {
+                    menu_commit_due = false;
+                    menu_transition.finish();
+                } else {
+                    menu_commit_due = false;
                     audio.engine.stop_all();
                     if (system_menu.is_dc2ty()) { movie.close(); movie_from_scene = false; scene->finish_movie(); }
                     open_system(dc4ui::SystemMenuPage::Title);
-                    if (system_menu.is_dc2ty()) title_transition.finish();
+                    if (system_menu.is_dc2ty()) menu_transition.finish();
                     else {
                         std::vector<uint8_t> incoming;
                         system_menu.draw(-1,-1,false,font,&incoming);
-                        title_transition.reveal(std::move(incoming));
+                        menu_transition.reveal(std::move(incoming));
                     }
                     tick = animation_tick = SDL_GetTicks();
-                } else title_commit_due = title_transition.update(elapsed);
+                }
             }
             std::vector<uint8_t> pixels;
-            if (title_transition.draw(&pixels)) {
+            if (menu_transition.draw(&pixels)) {
                 SDL_SetRenderDrawColor(ren,0,0,0,255);
                 return SDL_RenderClear(ren) == 0 &&
                     SDL_UpdateTexture(frame_texture.get(),nullptr,pixels.data(),dc4scene::kScreenW*4) == 0 &&
@@ -1507,6 +1647,28 @@ int run(const Options& o) {
         animation_tick=tick;
         SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
         if (SDL_RenderClear(ren) < 0) return false;
+        const dc4scene::Image* dcpc_cg = scene && !menu_open && !movie.active() && !global_confirm.active() &&
+            !backlog.open && !slots.open ? scene->dcpc_gallery_image() : nullptr;
+        if (dcpc_cg) {
+            if (!gallery_texture || gallery_width != dcpc_cg->w || gallery_height != dcpc_cg->h) {
+                gallery_width = dcpc_cg->w;
+                gallery_height = dcpc_cg->h;
+                gallery_texture.reset(SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGBA32,
+                    SDL_TEXTUREACCESS_STREAMING, gallery_width, gallery_height));
+                if (!gallery_texture) return false;
+                SDL_SetTextureBlendMode(gallery_texture.get(), SDL_BLENDMODE_NONE);
+                dcpc_gallery_revision = 0;
+            }
+            const auto revision = scene->dcpc_gallery_revision();
+            if (revision != dcpc_gallery_revision) {
+                if (SDL_UpdateTexture(gallery_texture.get(), nullptr, dcpc_cg->rgba.data(), gallery_width * 4) < 0)
+                    return false;
+                dcpc_gallery_revision = revision;
+            }
+            const SDL_Rect dest{dc4scene::kDcpcViewportLeft, 0, dc4scene::kDcpcViewportW, dc4scene::kScreenH};
+            return SDL_RenderCopy(ren, gallery_texture.get(), nullptr, &dest) == 0;
+        }
+        dcpc_gallery_revision = 0;
         if(menu_open || movie.active()) {
             std::vector<uint8_t> pixels;
             SDL_Texture* output_texture=frame_texture.get();
@@ -1637,7 +1799,7 @@ int run(const Options& o) {
         const Uint32 frame_start = SDL_GetTicks();
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
-            if (title_transition.active() || quit_after_voice) {
+            if (menu_transition.active() || quit_after_voice) {
                 if (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_FOCUS_LOST)
                     audio.engine.set_device_paused(true);
                 if (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
@@ -1758,6 +1920,29 @@ int run(const Options& o) {
                 sync_progress();
                 continue;
             }
+            if (scene && scene->dcpc_gallery_active()) {
+                if ((event.type == SDL_KEYDOWN && !event.key.repeat && event.key.keysym.sym == SDLK_ESCAPE) ||
+                    (event.type == SDL_MOUSEBUTTONDOWN && event.button.button == SDL_BUTTON_RIGHT)) {
+                    mouse_down = false;
+                    if (scene->handle_dc2pc_back()) advance_script();
+                    continue;
+                }
+                if ((event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_MOUSEBUTTONUP) &&
+                    event.button.button == SDL_BUTTON_LEFT) {
+                    const int x = event.button.x, y = event.button.y;
+                    const int left = dc4scene::kDcpcViewportLeft;
+                    const bool inside = x >= left && x < left + dc4scene::kDcpcViewportW &&
+                        y >= 0 && y < dc4scene::kScreenH;
+                    const bool tapped = event.type == SDL_MOUSEBUTTONUP && mouse_down && inside;
+                    mouse_down = event.type == SDL_MOUSEBUTTONDOWN && inside;
+                    if (tapped) advance();
+                    continue;
+                }
+                if (event.type != SDL_KEYDOWN) continue;
+                const auto key = event.key.keysym.sym;
+                if (key != SDLK_SPACE && key != SDLK_RETURN && key != SDLK_F1 && key != SDLK_F8 && key != SDLK_F11)
+                    continue;
+            }
             if (event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_MOUSEBUTTONUP) {
                 // SDL_RenderSetLogicalSize translates event coordinates, including
                 // high-DPI scale and letterboxing; do not scale these a second time.
@@ -1823,7 +2008,8 @@ int run(const Options& o) {
                         if (scene->handle_dc2pc_back()) { advance_script(); continue; }
                         const auto back = scene->dalsegno_back_action();
                         if (!back.empty()) { action(back); continue; }
-                        if (scene->save_format_version() == 0x9D72 || scripted_dalsegno)
+                        if (scripted_dcpc && scene->sidebar_visible()) scene->set_sidebar_visible(false);
+                        else if (scene->save_format_version() == 0x9D72 || scripted_dalsegno)
                             scene->set_sidebar_visible(!scene->sidebar_visible());
                         else scene->set_message_visible(!scene->message_visible());
                         auto_mode = skip_mode = false; update_title();
@@ -1844,7 +2030,7 @@ int run(const Options& o) {
                 const std::string* tag = scene ?
                     (scene->message_visible() || scene->sidebar_visible() ? scene->hit_test(mx, my) : nullptr) : ui.hit_test(mx, my);
                 bool over_widget = tag != nullptr;
-                if (scene && scene->message_visible())
+                if (scene && scene->message_visible() && !scripted_dcpc)
                     for (const auto& button : scene->buttons())
                         if (mx >= button.x && mx < button.x + button.w && my >= button.y && my < button.y + button.h)
                             over_widget = true;
@@ -1855,7 +2041,10 @@ int run(const Options& o) {
                 const bool was_down = mouse_down;
                 mouse_down = false;
                 if (!was_down) continue;
-                if (tag && *tag == pressed_action) action(*tag);
+                if (tag && *tag == pressed_action) {
+                    if (scene) scene->play_dcpc_button_voice(mx, my);
+                    action(*tag);
+                }
                 else if (pressed_widget || over_widget) {
                     if (pressed_widget && over_widget && !tag) notify("This menu item is not available yet");
                 } else if (mx >= 0 && mx < dc4scene::kScreenW && my >= 0 && my < dc4scene::kScreenH) {
@@ -1875,7 +2064,8 @@ int run(const Options& o) {
                 if (event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED) delta = -delta;
                 if(menu_open){system_menu.scroll(-delta);continue;}
                 if (slots.open) continue;
-                if (!backlog.open && delta > 0) toggle_backlog();
+                if (scripted_dcpc && delta < 0) action(":down");
+                else if (!backlog.open && delta > 0) toggle_backlog();
                 else if (backlog.open) backlog.move(-delta);
             }
             if (event.type != SDL_KEYDOWN) continue;
@@ -1910,7 +2100,10 @@ int run(const Options& o) {
                 if (event.key.repeat) continue;
                 save_screen.cancel_pointer();
                 mouse_down = false;
-                if (key == SDLK_ESCAPE) close_slots();
+                if (key == SDLK_ESCAPE) {
+                    if (save_screen.choosing_icon()) save_screen.cancel_confirm();
+                    else close_slots();
+                }
                 else if (key >= SDLK_1 && key <= SDLK_9)
                     save_action(save_screen.activate(save_screen.visible_slot_action(int(key - SDLK_1))));
                 else if (key == SDLK_0) save_action(save_screen.activate(save_screen.visible_slot_action(9)));
@@ -1975,7 +2168,7 @@ int run(const Options& o) {
         mx = int(lx); my = int(ly);
         if (!(SDL_GetWindowFlags(window.get()) & SDL_WINDOW_MOUSE_FOCUS)) mx = my = -1;
         if(quit_after_voice && !audio.engine.channel_playing(8)) run_loop = false;
-        if(scene && !title_transition.active() && !quit_after_voice && !global_confirm.active() && !menu_open && !backlog.open && !slots.open && !movie.active()) {
+        if(scene && !menu_transition.active() && !quit_after_voice && !global_confirm.active() && !menu_open && !backlog.open && !slots.open && !movie.active()) {
             if(!scene->pending_movie().empty()){
                 movie_from_scene=true;
                 if(!movie.open(data,scene->pending_movie(),movie_audio_engine(scene->pending_movie()),&err)){notify("Movie: "+err);scene->finish_movie();advance_script();}
@@ -1985,18 +2178,30 @@ int run(const Options& o) {
             system_menu.set_music_position(int(audio.engine.channel_fraction(0)*100));
             if(music_running&&!audio.engine.channel_playing(0)){music_running=false;menu_action(system_menu.music_finished());}
         }
-        if (scene && !title_transition.active() && !quit_after_voice && !global_confirm.active() && !menu_open && !movie.active() && !backlog.open && !slots.open && !scene->sidebar_visible() && !scene->reviewing_dialogue() && scene->message_visible() && !scene->waiting_for_choice() && !scene->waiting_for_time() && !scene->scene_ended()) {
+        bool dcpc_skip = false;
+        if (scene && !scene->dcpc_gallery_active() && !menu_transition.active() && !quit_after_voice && !global_confirm.active() && !menu_open && !movie.active() && !backlog.open && !slots.open && !scene->sidebar_visible() && !scene->reviewing_dialogue() && scene->message_visible() && !scene->waiting_for_choice() && !scene->waiting_for_time() && !scene->scene_ended()) {
             const Uint32 now = SDL_GetTicks();
             const bool focused = (SDL_GetWindowFlags(window.get()) & SDL_WINDOW_INPUT_FOCUS) != 0;
             const bool skip = focused && (skip_mode || (SDL_GetModState() & KMOD_CTRL));
             const auto cfg=system_menu.config();
-            if(skip && !cfg.skip_unread && !current_line_read){skip_mode=false;}
-            else if (skip && now - last_skip >= 100) { line_done = true; advance(); scene->finish_animations(); last_skip = now; }
+            if(skip && !scripted_dcpc && !cfg.skip_unread && !current_line_read){skip_mode=false;}
+            else if (skip && scripted_dcpc) {
+                dcpc_skip = true;
+                if (!line_done) {
+                    line_done = true;
+                    line_finished = now;
+                }
+            } else if (skip && now - last_skip >= 100) {
+                line_done = true;
+                advance_skip(now);
+            }
             const Uint32 auto_delay=Uint32(std::max(0,21-cfg.auto_wait)*100 + scene->visible_text_length()*std::max(0,12-cfg.auto_speed)*8);
             if (auto_mode && focused && line_done && now - line_finished >= auto_delay && (!cfg.wait_for_voice || !scene->voice_playing()) && !scene->animating()) advance();
         }
         if (!draw()) { fprintf(stderr, "Render failed: %s\n", SDL_GetError()); return 1; }
         SDL_RenderPresent(ren);
+        const Uint32 presented_at = SDL_GetTicks();
+        if (dcpc_skip && presented_at - last_skip >= 100) advance_skip(presented_at);
         const Uint32 elapsed = SDL_GetTicks() - frame_start;
         if (elapsed < 16) SDL_Delay(16 - elapsed);
     }

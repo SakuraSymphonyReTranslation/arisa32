@@ -31,7 +31,7 @@ public final class GameTitle {
     };
     private static final Pattern DA_CAPO_II = Pattern.compile("(?:^|[\\W_])(?:ii|2)(?:$|[\\W_])");
     private static final Pattern MULTI_SPACE = Pattern.compile("\\s+");
-    private static final String[] SCRIPT_PROFILES = {"dc2sc", "dc2pc", "dc2ty", "dc2fl", "dc2dm"};
+    private static final String[] SCRIPT_PROFILES = {"dcpc", "dc2sc", "dc2pc", "dc2ty", "dc2fl", "dc2dm"};
 
     private static final GameTitle[] TITLES = {
             DC4PH,
@@ -104,8 +104,9 @@ public final class GameTitle {
                     "dream x'mas|dream xmas|dcdx|\u30c9\u30ea\u30fc\u30e0\u30af\u30ea\u30b9\u30de\u30b9"),
             new GameTitle("dcpc", "D.C.P.C. ~Da Capo Plus Communication~",
                     "D.C.P.C. \uff5e\u30c0\u30fb\u30ab\u30fc\u30dd\uff5e \u30d7\u30e9\u30b9\u30b3\u30df\u30e5\u30cb\u30b1\u30fc\u30b7\u30e7\u30f3",
-                    "DCPC.exe", "dcpc",
-                    "dcpc|d.c.p.c.|plus communication|\u30d7\u30e9\u30b9\u30b3\u30df\u30e5\u30cb\u30b1\u30fc\u30b7\u30e7\u30f3"),
+                    "DCPC.exe|DCPCDVD.exe", "dcpc",
+                    "dcpc|d.c.p.c.|da capo plus communication|da capo 1 plus communication|\u30d7\u30e9\u30b9\u30b3\u30df\u30e5\u30cb\u30b1\u30fc\u30b7\u30e7\u30f3",
+                    "Da Capo Plus Communication/AdvData", "Gamehub/Da Capo Plus Communication PC test/AdvData"),
             new GameTitle("dc", "D.C. ~Da Capo~",
                     "D.C. \uff5e\u30c0\u30fb\u30ab\u30fc\u30dd\uff5e",
                     "DC.exe", "dc0|dc1|dc_",

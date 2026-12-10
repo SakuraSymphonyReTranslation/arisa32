@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.1 - 2026-12-10
+
+[Bahasa Indonesia](docs/releases/v0.8.1/id.md) | [English](docs/releases/v0.8.1/en.md)
+
+- **Da Capo Plus Communication (D.C.P.C.)** mendapat profil khusus untuk data PC, video pembuka, antarmuka asli, dan Extras (Scenario Replay, CG, Music, dan Interview).
+- **Save/Load** mendukung slot D.C.P.C. berformat PC dan save lama Arisa32. Layar slot menampilkan tanggal cerita dan waktu penyimpanan.
+- **System Voice** mempertahankan pilihan karakter atau Off setelah membuka ulang game dan memuat save. Efek visual, riwayat dialog, dan Skip setelah pilihan dialog mengikuti alur D.C.P.C.
+- **Exit** meminta konfirmasi **End Game?** sebelum kembali ke daftar game.
+
 ## 0.8.0 - 2026-12-07
 
 [Bahasa Indonesia](docs/releases/v0.8.0/id.md) | [English](docs/releases/v0.8.0/en.md)

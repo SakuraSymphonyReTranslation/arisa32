@@ -1,4 +1,5 @@
 #include "arisa32/resource.h"
+#include "arisa32/mesopcode.h"
 #include <algorithm>
 #include <cstdint>
 #include <filesystem>
@@ -427,15 +428,8 @@ bool is_dc2pc_game(const std::string& data_dir) {
            fs::is_regular_file(case_path(mes, "ed_erk.mes"), ec);
 }
 
-bool is_dc2fl_game(const std::string& data_dir) {
-    if (data_dir.empty()) return false;
-    const auto mes = case_path(absolute_path(data_dir), "MES");
-    if (mes.empty()) return false;
-    std::error_code ec;
-    if (!fs::is_regular_file(case_path(mes, "sce_sel.mes"), ec) ||
-        !fs::is_regular_file(case_path(mes, "sce_sel01.mes"), ec))
-        return false;
-    std::ifstream in(case_path(mes, "main.mes"), std::ios::binary | std::ios::ate);
+static bool has_classic_mes_version(const fs::path& script, uint16_t expected) {
+    std::ifstream in(script, std::ios::binary | std::ios::ate);
     if (!in || in.tellg() < 8) return false;
     const auto size = in.tellg();
     in.seekg(0);
@@ -448,7 +442,24 @@ bool is_dc2fl_game(const std::string& data_dir) {
     in.seekg(std::streamoff(offset));
     unsigned char version[2];
     return in.read(reinterpret_cast<char*>(version), 2) &&
-           version[0] == 0x69 && version[1] == 0x9C;
+           (unsigned(version[0]) | (unsigned(version[1]) << 8)) == expected;
+}
+
+bool is_dcpc_game(const std::string& data_dir) {
+    if (data_dir.empty()) return false;
+    const auto main = case_path(case_path(absolute_path(data_dir), "MES"), "main.mes");
+    return has_classic_mes_version(main, kDcpcMesVersion);
+}
+
+bool is_dc2fl_game(const std::string& data_dir) {
+    if (data_dir.empty()) return false;
+    const auto mes = case_path(absolute_path(data_dir), "MES");
+    if (mes.empty()) return false;
+    std::error_code ec;
+    if (!fs::is_regular_file(case_path(mes, "sce_sel.mes"), ec) ||
+        !fs::is_regular_file(case_path(mes, "sce_sel01.mes"), ec))
+        return false;
+    return has_classic_mes_version(case_path(mes, "main.mes"), 0x9C69);
 }
 
 bool is_dc2sc_game(const std::string& data_dir) {

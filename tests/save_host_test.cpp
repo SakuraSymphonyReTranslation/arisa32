@@ -128,6 +128,73 @@ void dc2pc_save_directory(const fs::path& root) {
     CHECK(!fs::exists(data / "arisa32-saves"));
 }
 
+void dcpc_save_directory_and_migration(const fs::path& root) {
+    const auto game = root / "dcpc";
+    const auto data = game / "AdvData";
+    const char header[] = {0, 0, 0, 0, 0x63, 0x21, 2, 0, 0, 0};
+    write_fixture(data / "MES/main.mes", std::string(header, sizeof(header)));
+    if (const char* override_dir = save_directory_override()) {
+        CHECK(save_directory(data.string()) == fs::absolute(override_dir));
+        return;
+    }
+
+    fs::create_directories(game / "SaveData");
+    const auto default_saves = save_directory(data.string());
+    CHECK(default_saves == data / "SaveData");
+    CHECK(fs::is_directory(default_saves));
+    CHECK(!fs::exists(game / "arisa32-saves"));
+    fs::rename(default_saves, data / "temporary-saves");
+    const auto saves = data / "sAvEdAtA";
+    fs::rename(data / "temporary-saves", saves);
+    CHECK(save_directory(data.string()) == saves);
+    CHECK(engine_save_directory_allowed(saves, data.string()));
+
+    const auto android = data / "arisa32-saves" / "dcpc";
+    const auto desktop = game / "arisa32-saves" / "dcpc";
+    const auto internal = root / "internal";
+    write_fixture(saves / "system.dat", "original system");
+    write_fixture(saves / "DCPC02.DAT", "original slot");
+    write_fixture(saves / "dcpc03.dat", "interrupted copy");
+    write_fixture(saves / "slot3.dc4sav", "saved legacy slot");
+    write_fixture(saves / "dcpc05.png", "orphan thumbnail in target");
+    write_fixture(android / "system.dat", "different PC system");
+    write_fixture(android / "system-profile.dat", "replay progress");
+    write_fixture(android / "read-lines.txt", "read history");
+    write_fixture(android / "dcpc00.dat", "autosave");
+    write_fixture(android / "dcpc02.dat", "conflict slot");
+    write_fixture(android / "dcpc02.dat.arisa", "conflicting companion");
+    write_fixture(android / "dcpc02.png", "conflicting thumbnail");
+    write_fixture(android / "dcpc03.dat", "interrupted copy");
+    write_fixture(android / "dcpc03.dat.arisa", "matching companion");
+    write_fixture(android / "dcpc04.dat", "different logical slot 3");
+    write_fixture(android / "dcpc05.dat", "record for unrelated orphan");
+    write_fixture(android / "dcpc06.dat.arisa", "orphan in source");
+    write_fixture(desktop / "dcpc07.dat", "desktop save");
+    write_fixture(desktop / "dcpc07.dat.preview.bmp", "desktop thumbnail");
+    write_fixture(internal / "dcpc08.dat", "old private save");
+
+    dc4::migrate_dcpc_saves(data, saves, internal);
+    dc4::migrate_dcpc_saves(data, saves, internal);
+    const auto body = [](const fs::path& path) {
+        std::ifstream input(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(input), {});
+    };
+    CHECK(body(saves / "system.dat") == "original system");
+    CHECK(!fs::exists(saves / "system-profile.dat"));
+    CHECK(body(saves / "read-lines.txt") == "read history");
+    CHECK(body(saves / "dcpc00.dat") == "autosave");
+    CHECK(body(saves / "DCPC02.DAT") == "original slot");
+    CHECK(!fs::exists(saves / "dcpc02.dat.arisa") && !fs::exists(saves / "dcpc02.png"));
+    CHECK(body(saves / "dcpc03.dat.arisa") == "matching companion");
+    CHECK(body(saves / "slot3.dc4sav") == "saved legacy slot" && !fs::exists(saves / "dcpc04.dat"));
+    CHECK(!fs::exists(saves / "dcpc05.dat") && !fs::exists(saves / "dcpc06.dat.arisa"));
+    CHECK(body(saves / "dcpc07.dat") == "desktop save");
+    CHECK(body(saves / "dcpc07.dat.preview.bmp") == "desktop thumbnail");
+    CHECK(body(saves / "dcpc08.dat") == "old private save");
+    CHECK(body(android / "dcpc02.dat") == "conflict slot");
+    CHECK(body(android / "system-profile.dat") == "replay progress");
+}
+
 void write_thumbnail(const fs::path& save, int width = 128, int height = 72) {
     Surface surface(SDL_CreateRGBSurfaceWithFormat(0, width, height, 32, SDL_PIXELFORMAT_RGBA32), SDL_FreeSurface);
     if (!surface || SDL_FillRect(surface.get(), nullptr, SDL_MapRGBA(surface->format, 31, 63, 127, 255)) < 0 ||
@@ -348,6 +415,7 @@ int main() {
         page_options();
         protected_directories(temporary.path);
         dc2pc_save_directory(temporary.path);
+        dcpc_save_directory_and_migration(temporary.path);
         dc2ty_save_metadata(temporary.path);
         slot_metadata(temporary.path);
         native_filenames(temporary.path);

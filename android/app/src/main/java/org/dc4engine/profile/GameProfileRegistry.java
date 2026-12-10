@@ -7,6 +7,7 @@ public final class GameProfileRegistry {
     private static final DalSegnoInFutureProfile DAL_SEGNO_IF_PROFILE = new DalSegnoInFutureProfile();
     private static final DalSegnoProfile DAL_SEGNO_PROFILE = new DalSegnoProfile();
     private static final Dc4Profile DC4_PROFILE = new Dc4Profile();
+    private static final DcPlusCommunicationProfile DCPC_PROFILE = new DcPlusCommunicationProfile();
     private static final Dc2PlusCommunicationProfile DC2PC_PROFILE = new Dc2PlusCommunicationProfile();
     private static final Dc2SpringCelebrationProfile DC2SC_PROFILE = new Dc2SpringCelebrationProfile();
     private static final Dc2ToYouProfile DC2TY_PROFILE = new Dc2ToYouProfile();
@@ -18,6 +19,7 @@ public final class GameProfileRegistry {
     private static final List<GameProfile> PROFILES = Collections.unmodifiableList(Arrays.asList(
         DAL_SEGNO_IF_PROFILE,
         DAL_SEGNO_PROFILE,
+        DCPC_PROFILE,
         DC2SC_PROFILE,
         DC2PC_PROFILE,
         DC2TY_PROFILE,
@@ -67,6 +69,7 @@ public final class GameProfileRegistry {
         set.addAll(DAL_SEGNO_PROFILE.getStandardScanPaths());
         set.addAll(DC4PH_PROFILE.getStandardScanPaths());
         set.addAll(DC4_PROFILE.getStandardScanPaths());
+        set.addAll(DCPC_PROFILE.getStandardScanPaths());
         set.addAll(DC2PC_PROFILE.getStandardScanPaths());
         set.addAll(DC2SC_PROFILE.getStandardScanPaths());
         set.addAll(DC2TY_PROFILE.getStandardScanPaths());

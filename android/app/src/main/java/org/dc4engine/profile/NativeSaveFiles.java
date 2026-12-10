@@ -7,6 +7,8 @@ import java.util.Map;
 
 /** Native PC numbering; legacy snapshots remain a fallback when no PC file exists. */
 final class NativeSaveFiles {
+    private static final int DCPC_LAST_MANUAL_SAVE = 49;
+
     private NativeSaveFiles() {}
     private static boolean isClassicDc2(String prefix) {
         return prefix.equalsIgnoreCase("DC2PC")
@@ -31,6 +33,10 @@ final class NativeSaveFiles {
         String stem = prefix.toLowerCase(Locale.ROOT);
         if (!lower.matches(stem + "[0-9]{2,3}\\.dat")) return -1;
         int physical = Integer.parseInt(lower.substring(stem.length(), lower.length()-4));
+        if (prefix.equalsIgnoreCase(DcPlusCommunicationProfile.ID)) {
+            return lower.length() == stem.length() + 6 && physical >= 1 && physical <= DCPC_LAST_MANUAL_SAVE
+                    ? physical - 1 : -1;
+        }
         if (prefix.equalsIgnoreCase("DC2DM")) {
             if (physical == 1) return 0;
             return physical >= 4 && physical <= 103 ? physical-3 : -1;
@@ -47,8 +53,14 @@ final class NativeSaveFiles {
     }
     static File target(File dir, String prefix, int first, int logical) {
         if (dir == null) return null;
-        String name = String.format(Locale.ROOT, "%s%02d.dat", prefix, physical(prefix,first,logical));
+        String name = targetName(prefix, first, logical);
         return lookup(dir).getOrDefault(name.toLowerCase(Locale.ROOT), new File(dir, name));
+    }
+    private static String targetName(String prefix, int first, int logical) {
+        int number = physical(prefix, first, logical);
+        if (prefix.equalsIgnoreCase(DcPlusCommunicationProfile.ID) && number > DCPC_LAST_MANUAL_SAVE)
+            return "slot" + logical + ".dc4sav";
+        return String.format(Locale.ROOT, "%s%02d.dat", prefix, number);
     }
     private static Map<String, File> lookup(File dir) {
         Map<String, File> files = new HashMap<>();
@@ -60,7 +72,7 @@ final class NativeSaveFiles {
         return files;
     }
     private static File resolve(File dir, Map<String, File> files, String prefix, int first, int logical) {
-        String name = String.format(Locale.ROOT, "%s%02d.dat", prefix, physical(prefix,first,logical));
+        String name = targetName(prefix, first, logical);
         File nativeSave = files.get(name.toLowerCase(Locale.ROOT));
         if (nativeSave != null) return nativeSave;
         File legacy = files.get(logical == 0 ? "quicksave.dc4sav" : "slot"+logical+".dc4sav");

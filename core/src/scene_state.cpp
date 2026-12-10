@@ -9,9 +9,12 @@
 #include <algorithm>
 #include <charconv>
 #include <ctime>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
+#include <sstream>
 #include <stdexcept>
 
 #ifdef _WIN32
@@ -23,9 +26,19 @@
 namespace dc4scene {
 namespace {
 constexpr size_t kMaxSave = 2 * 1024 * 1024;
+constexpr uint32_t kDcpcSpriteSnapshotVersion = 17;
+constexpr uint32_t kDcpcPanSnapshotVersion = 18;
+constexpr uint32_t kDcpcPetalSnapshotVersion = 19;
+constexpr uint32_t kDcpcStorySnapshotVersion = 20;
+constexpr uint32_t kDcpcSnapshotVersion = 21;
 constexpr char kMagic[8] = {'D','C','4','S','A','V','E','\0'};
 constexpr char kCompanionMagic[8] = {'A','R','I','S','A','P','C','\0'};
 constexpr char kDalSegnoProfileMagic[8] = {'A','R','I','S','A','D','S','\0'};
+constexpr size_t kDcpcSystemDataSize = 1748;
+constexpr size_t kDcpcSystemRoutesOffset = 0x70;
+constexpr size_t kDcpcSystemVoiceOffset = 0xC5;
+constexpr size_t kDcpcSystemCgOffset = 0xD4;
+constexpr size_t kDcpcSystemReplayOffset = 0x2D4;
 constexpr int kDalSegnoSettings[] = {5,7,8,9,10,11,12,14,15,26,27,28,29,30,190,194,
     197,198,199,200,201,202,203,205,206,207,208,209,210,211,212,213,214,218,221,222,225,237};
 constexpr std::pair<int,size_t> kDalSegnoNativeSettings[] = {
@@ -77,12 +90,178 @@ struct Reader {
         return value;
     }
 };
+std::vector<uint8_t> pack_snapshot(uint32_t version, const std::vector<uint8_t>& payload) {
+    if (payload.size() > kMaxSave) throw std::runtime_error("save exceeds size limit");
+    Writer out;
+    out.bytes.insert(out.bytes.end(), kMagic, kMagic + 8);
+    out.u32(version);
+    out.u32(uint32_t(payload.size()));
+    out.u64(checksum(payload));
+    out.bytes.insert(out.bytes.end(), payload.begin(), payload.end());
+    return std::move(out.bytes);
+}
+
 bool resource_name(const std::string& name, bool allow_separator = true) {
     if (name.empty() || name.size() > 255 || name.find(':') != std::string::npos ||
         name.find("..") != std::string::npos || name[0] == '/' || name[0] == '\\') return false;
     if (!allow_separator && name.find_first_of("/\\") != std::string::npos) return false;
     return true;
 }
+constexpr int kDcpcMonthStarts[] = {0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334, 365};
+
+bool dcpc_valid_date(int month, int day, bool leap = false) {
+    return month >= 1 && month <= 12 && day >= 1 &&
+           day <= kDcpcMonthStarts[month] - kDcpcMonthStarts[month - 1] + (month == 2 && leap);
+}
+
+int dcpc_weekday(int month, int day) {
+    return (kDcpcMonthStarts[month - 1] + day + 1) % 7;
+}
+
+std::pair<int, int> dcpc_script_date(const std::string& script) {
+    if (script.size() < 4 || !std::all_of(script.begin(), script.begin() + 4,
+            [](char ch) { return ch >= '0' && ch <= '9'; })) return {};
+    const int month = 10 * (script[0] - '0') + (script[1] - '0');
+    const int day = 10 * (script[2] - '0') + (script[3] - '0');
+    return dcpc_valid_date(month, day) ? std::make_pair(month, day) : std::pair<int, int>{};
+}
+
+std::u16string dcpc_story_date(int month, int day, int weekday) {
+    constexpr char16_t weekdays[] = u"日月火水木金土";
+    if (!dcpc_valid_date(month, day) || weekday < 0 || weekday >= 7) return {};
+    const auto number = [](int value) {
+        std::u16string digits;
+        for (char digit : std::to_string(value)) digits += char16_t(u'０' + digit - '0');
+        return digits;
+    };
+    return number(month) + u"月" + number(day) + u"日（" + weekdays[weekday] + u"）";
+}
+constexpr size_t kDcpcNativeSize = 0x1F44;
+constexpr size_t kDcpcNativeBgm = 0x484;
+constexpr size_t kDcpcNativeSe = 0x488;
+constexpr size_t kDcpcNativePc = 0x48C;
+constexpr size_t kDcpcNativeLabel = 0x490;
+constexpr size_t kDcpcNativeHistoryLength = 0x494;
+constexpr size_t kDcpcNativeStop = 0x498;
+constexpr size_t kDcpcNativeHistory = 0x49C;
+constexpr size_t kDcpcNativeVariables = 0xC6C;
+constexpr size_t kDcpcStoryDate = 0xFF0;
+constexpr size_t kDcpcNativeIcon = 0x1004;
+constexpr size_t kDcpcNativeTimestamp = 0x1005;
+constexpr size_t kDcpcHistoryLimit = (kDcpcNativeVariables - kDcpcNativeHistory) / 2;
+constexpr size_t kDcpcNativeBackgroundPosition = 0x1134;
+constexpr size_t kDcpcNativeSpritePosition = 0x113C;
+constexpr size_t kDcpcNativePendingPosition = 0x114C;
+constexpr size_t kDcpcNativeChipCount = 0x115C;
+constexpr size_t kDcpcNativeChips = 0x1160;
+constexpr size_t kDcpcNativePetals = 0x1F2C;
+constexpr size_t kDcpcNativePetalDensity = 0x1F34;
+constexpr size_t kDcpcChipLimit = 60;
+constexpr size_t kDcpcNameSize = 128;
+constexpr int kDcpcStorySheets[] = {1, 2, 3};
+
+enum class DcpcStop : int32_t { Checkpoint = -1, Dialogue = 7, Choice = 9 };
+
+struct DcpcResume {
+    uint32_t native_pc = 0;
+    uint32_t vm_pc = 0;
+    std::string speaker, line;
+    std::vector<dc4::MesChoice> choices;
+};
+
+DcpcResume dcpc_resume(const dc4::MesFile& mes, int label, DcpcStop stop) {
+    if (label < 0 || size_t(label) >= mes.labels.size())
+        throw std::runtime_error("invalid D.C.P.C. save label");
+    dc4::MesStream stream(mes);
+    stream.seek(mes.labels[size_t(label)].offset);
+    dc4::MesCommand command;
+    const auto read = [&]() {
+        if (!stream.next(&command)) throw std::runtime_error("truncated D.C.P.C. checkpoint");
+        return command.op;
+    };
+    DcpcResume resume;
+    switch (stop) {
+    case DcpcStop::Checkpoint:
+        if (read() != 0x1B) break;
+        resume.native_pc = stream.pos();
+        if (read() != 0x3B) break;
+        resume.vm_pc = stream.pos();
+        return resume;
+    case DcpcStop::Dialogue:
+        read();
+        if (command.op == 0x35) read();
+        if (command.op == 0x4B) {
+            resume.speaker = std::move(command.str);
+            read();
+        }
+        if (command.op != 0x4C) break;
+        resume.line = std::move(command.str);
+        resume.vm_pc = stream.pos();
+        if (read() != 0x07) break;
+        resume.native_pc = stream.pos();
+        return resume;
+    case DcpcStop::Choice:
+        if (read() != 0x08) break;
+        while (read() == 0x45 && resume.choices.size() < 16) {
+            auto label_name = std::move(command.str);
+            if (read() != 0x4D) break;
+            resume.choices.push_back({std::move(label_name), std::move(command.str)});
+        }
+        if (command.op != 0x09 || resume.choices.empty()) break;
+        resume.native_pc = resume.vm_pc = stream.pos();
+        return resume;
+    }
+    throw std::runtime_error("D.C.P.C. save label does not match its checkpoint");
+}
+
+void dcpc_put_integer(std::vector<uint8_t>& bytes, size_t at, int32_t value) {
+    for (int i = 0; i < 4; ++i) bytes[at + i] = uint8_t(uint32_t(value) >> (8 * i));
+}
+
+std::string dcpc_read_name(const std::vector<uint8_t>& bytes, size_t at) {
+    const auto begin = bytes.begin() + at;
+    const auto end = std::find(begin, begin + kDcpcNameSize, 0);
+    const std::string name(begin, end);
+    if (end == begin + kDcpcNameSize || (!name.empty() && !resource_name(name)))
+        throw std::runtime_error("invalid D.C.P.C. save resource");
+    return name;
+}
+
+void dcpc_put_name(std::vector<uint8_t>& bytes, size_t at, const std::string& name) {
+    if (name.empty()) return;
+    if (name.size() >= kDcpcNameSize || !resource_name(name))
+        throw std::runtime_error("invalid D.C.P.C. save resource");
+    std::copy(name.begin(), name.end(), bytes.begin() + at);
+}
+
+void dcpc_stamp(std::vector<uint8_t>& bytes) {
+    const auto now = std::time(nullptr);
+    std::tm date{};
+#ifdef _WIN32
+    if (localtime_s(&date, &now)) return;
+#else
+    if (!localtime_r(&now, &date)) return;
+#endif
+    const std::array<uint8_t, 5> fields{uint8_t(date.tm_mon + 1), uint8_t(date.tm_mday),
+        uint8_t(date.tm_hour), uint8_t(date.tm_min), uint8_t(date.tm_year - 100)};
+    std::copy(fields.begin(), fields.end(), bytes.begin() + kDcpcNativeTimestamp);
+}
+
+bool dcpc_native_record(const std::vector<uint8_t>& bytes) {
+    return bytes.size() == kDcpcNativeSize && Reader{bytes}.u32() == 1;
+}
+
+std::u16string dcpc_save_timestamp(const std::vector<uint8_t>& bytes) {
+    const auto* fields = bytes.data() + kDcpcNativeTimestamp;
+    const int year = 2000 + fields[4], month = fields[0], day = fields[1];
+    const bool leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    if (!dcpc_valid_date(month, day, leap) || fields[2] > 23 || fields[3] > 59) return {};
+    char stamp[32]{};
+    const int length = std::snprintf(stamp, sizeof(stamp), "%04d %02d/%02d %02d:%02d",
+                                    year, month, day, int(fields[2]), int(fields[3]));
+    return std::u16string(stamp, stamp + length);
+}
+
 struct DsCheckpoint {
     uint32_t resume, id, index, pc;
     explicit DsCheckpoint(const std::vector<uint8_t>& bytes) {
@@ -145,7 +324,8 @@ bool valid_saved_chip(const UiChip& chip) {
     return true;
 }
 void atomic_write(const std::filesystem::path& target, const std::vector<uint8_t>& bytes) {
-    const std::filesystem::path temporary = target.string() + ".tmp";
+    auto temporary = target;
+    temporary += ".tmp";
     if (!target.parent_path().empty()) std::filesystem::create_directories(target.parent_path());
     std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
     if (!file) throw std::runtime_error("cannot create save: " + temporary.string());
@@ -160,6 +340,32 @@ void atomic_write(const std::filesystem::path& target, const std::vector<uint8_t
     std::filesystem::rename(temporary, target);
 #endif
 }
+void write_pc_companion(const std::filesystem::path& companion_path, const std::vector<uint8_t>& native,
+                        const std::vector<uint8_t>& snapshot) {
+    Writer companion;
+    companion.bytes.insert(companion.bytes.end(), kCompanionMagic, kCompanionMagic + 8);
+    companion.u64(checksum(native));
+    companion.bytes.insert(companion.bytes.end(), snapshot.begin(), snapshot.end());
+    atomic_write(companion_path, companion.bytes);
+}
+
+void write_pc_pair(const std::filesystem::path& target, const std::vector<uint8_t>& native,
+                   const std::vector<uint8_t>& snapshot, bool ds = false) {
+    const auto companion_path = ds ? target.parent_path() / (target.stem().string() + ".arisa.dat")
+                                   : std::filesystem::path(target.string() + ".arisa");
+    write_pc_companion(companion_path, native, snapshot);
+    atomic_write(target, native);
+}
+
+bool unpack_pc_companion(const std::vector<uint8_t>& native, const std::vector<uint8_t>& companion,
+                         std::vector<uint8_t>* snapshot) {
+    if (companion.size() < 40 || std::memcmp(companion.data(), kCompanionMagic, 8) != 0) return false;
+    Reader binding{companion, 8};
+    if (binding.u64() != checksum(native)) return false;
+    snapshot->assign(companion.begin() + 16, companion.end());
+    return true;
+}
+
 bool read_bytes(const std::string& path, std::vector<uint8_t>* bytes) {
     std::ifstream file(path, std::ios::binary | std::ios::ate);
     if (!file) return false;
@@ -252,6 +458,10 @@ dc4::SceneAudioSnapshot read_audio(Reader& in) {
 } // namespace
 
 bool SceneRunner::capture_state(std::vector<uint8_t>* bytes, std::string* capture_error) {
+    return capture_state(bytes, capture_error, -1);
+}
+
+bool SceneRunner::capture_state(std::vector<uint8_t>* bytes, std::string* capture_error, int dcpc_save_icon) {
     try {
         if (!bytes) throw std::runtime_error("missing snapshot destination");
         if (!pending_movie_.empty() || script_wait_pending_ || !screen_effect_.empty())
@@ -260,6 +470,8 @@ bool SceneRunner::capture_state(std::vector<uint8_t>* bytes, std::string* captur
         dc4::MesVmSnapshot snapshot;
         std::string error;
         if (!vm_.capture_snapshot(&snapshot, &error)) throw std::runtime_error(error);
+        if (mes_.dialect == dc4::MesDialect::DCPC && dcpc_save_icon >= 0 && dcpc_save_icon < kDcpcSaveIconCount)
+            snapshot.variables[{9, 20}] = dcpc_save_icon;
         if (!resource_name(script_name_, false)) throw std::runtime_error("no scenario is loaded");
         Writer out;
         out.str(script_name_); write_vm(out, snapshot);
@@ -292,6 +504,7 @@ bool SceneRunner::capture_state(std::vector<uint8_t>* bytes, std::string* captur
             out.str(item.text);
         }
         const bool ds = dc4::is_dalsegno_version(mes_.version);
+        const bool dcpc = mes_.dialect == dc4::MesDialect::DCPC;
         const bool save_effects = ds ? (fairy_lights_.active || mask_.valid() || !ds_petals_.name.empty()) :
             is_dc4_or_dc4ph_ && (mes_.version == 0xAAB6 || mes_.version == 0xABB6) &&
             (mask_.valid() || screen_effect_atlas_.valid() || sakura_.active || fairy_lights_.active || sheets_.count(28));
@@ -300,7 +513,7 @@ bool SceneRunner::capture_state(std::vector<uint8_t>* bytes, std::string* captur
         const bool ty = mes_.version == 0x5F69;
         const bool save_motion = ty || ds || dc4_message_faces() || std::any_of(sprites_.begin(), sprites_.end(),
             [](const BstSprite& sprite) { return sprite.moving(); });
-        const bool extended = save_priority || save_effects || save_motion;
+        const bool extended = dcpc || save_priority || save_effects || save_motion;
         if (extended) {
             out.flag(!save_effects && dc2dm_ending_reference_valid_);
             out.flag(save_effects);
@@ -406,13 +619,30 @@ bool SceneRunner::capture_state(std::vector<uint8_t>* bytes, std::string* captur
             }
             if (save_ds_camera_lock) out.flag(ds_camera_locked_);
         }
-        if (out.bytes.size() > kMaxSave) throw std::runtime_error("save exceeds size limit");
-        Writer header;
-        header.bytes.insert(header.bytes.end(), kMagic, kMagic + 8);
-        header.u32(save_ds_camera_lock ? 16 : ds ? 15 : ty ? 12 : save_motion ? 11 : save_effects ? 9 : save_priority ? 8 : dc2dm_ending_reference_valid_ ? 6 : 5);
-        header.u32(uint32_t(out.bytes.size())); header.u64(checksum(out.bytes));
-        header.bytes.insert(header.bytes.end(), out.bytes.begin(), out.bytes.end());
-        *bytes = std::move(header.bytes);
+        if (dcpc) {
+            for (int16_t position : dcpc_sprite_positions_) out.u32(uint32_t(position));
+            for (int16_t offset : dcpc_background_offset_) out.u32(uint32_t(offset));
+            out.u32(dcpc_petals_.mode);
+            out.u32(dcpc_petals_.density);
+            out.u32(uint32_t(dcpc_checkpoint_));
+            out.u32(uint32_t(dcpc_history_.size()));
+            for (const auto label : dcpc_history_) out.u32(label);
+            for (const int slot : kDcpcStorySheets) {
+                const auto sheet = sheets_.find(slot);
+                out.str(sheet == sheets_.end() ? std::string{} : sheet->second.name);
+            }
+            out.u32(uint32_t(scene_chips_.size()));
+            for (const auto& chip : scene_chips_) {
+                out.u32(uint32_t(chip.dst_x)); out.u32(uint32_t(chip.dst_y));
+                out.u32(uint32_t(chip.src_x)); out.u32(uint32_t(chip.src_y));
+                out.u32(uint32_t(chip.w)); out.u32(uint32_t(chip.h));
+                out.u32(uint32_t(chip.sheet)); out.flag(chip.valid);
+            }
+        }
+        const uint32_t version = dcpc ? kDcpcSnapshotVersion : save_ds_camera_lock ? 16 : ds ? 15 :
+                                 ty ? 12 : save_motion ? 11 : save_effects ? 9 : save_priority ? 8 :
+                                 dc2dm_ending_reference_valid_ ? 6 : 5;
+        *bytes = pack_snapshot(version, out.bytes);
         if (capture_error) capture_error->clear();
         return true;
     } catch (const std::exception& error) {
@@ -421,7 +651,134 @@ bool SceneRunner::capture_state(std::vector<uint8_t>* bytes, std::string* captur
     }
 }
 
+void SceneRunner::set_dcpc_story_date(bool use_script_date) {
+    auto month = variable(9, 0), day = variable(9, 1);
+    if (use_script_date) {
+        const auto [script_month, script_day] = dcpc_script_date(script_name_);
+        if (!script_month) return;
+        month = script_month;
+        day = script_day;
+        vm_.write_variable(9, 0, month);
+        vm_.write_variable(9, 1, day);
+    }
+    if (dcpc_valid_date(month, day)) vm_.write_variable(9, 2, dcpc_weekday(month, day));
+}
+
+void SceneRunner::track_dcpc_checkpoint(const dc4::MesCommand& marker) {
+    const auto label = uint16_t(marker.p1 | (marker.p2 << 8));
+    dcpc_checkpoint_ = label;
+    if (marker.raw_op != 3 || dcpc_history_.size() >= kDcpcHistoryLimit) return;
+    dcpc_history_.push_back(label);
+}
+
+bool SceneRunner::capture_dcpc_pc_save(std::vector<uint8_t>* destination, std::string* capture_error,
+                                       int icon, const dc4::MesCommand* autosave) {
+    try {
+        if (!destination) throw std::runtime_error("missing native save destination");
+        const auto stop = autosave ? DcpcStop::Checkpoint :
+            vm_.waiting_for_choice() ? DcpcStop::Choice : DcpcStop::Dialogue;
+        if (!autosave && !vm_.waiting_for_choice() && current_line_.empty())
+            throw std::runtime_error("save at a D.C.P.C. dialogue or choice");
+        int label = dcpc_checkpoint_;
+        if (label < 0) {
+            dc4::MesStream scan(mes_);
+            dc4::MesCommand command;
+            while (scan.next(&command) && command.pos < vm_.pos())
+                if (command.op == 3 || command.op == 4)
+                    label = command.p1 | (command.p2 << 8);
+        }
+        if (dcpc_resume(mes_, label, stop).vm_pc != vm_.pos())
+            throw std::runtime_error("the current position has no D.C.P.C. save checkpoint");
+        dc4::MesFile original;
+        if (!original.load_file(dc4::resolve_original_asset(data_, "MES/" + script_name_)) ||
+            original.dialect != dc4::MesDialect::DCPC)
+            throw std::runtime_error("original D.C.P.C. scenario is unavailable");
+        const auto resume = dcpc_resume(original, label, stop);
+        std::vector<uint8_t> bytes(kDcpcNativeSize);
+        dcpc_put_integer(bytes, 0, 1);
+        dcpc_put_name(bytes, 4, std::filesystem::path(script_name_).stem().string());
+        const auto background = layers_.find(1);
+        if (background != layers_.end()) dcpc_put_name(bytes, 0x84, background->second.name);
+        for (size_t i = 0; i < 4; ++i)
+            dcpc_put_name(bytes, 0x104 + i * kDcpcNameSize, sprites_[i].name);
+        for (size_t i = 0; i < std::size(kDcpcStorySheets); ++i) {
+            const auto sheet = sheets_.find(kDcpcStorySheets[i]);
+            if (sheet != sheets_.end()) dcpc_put_name(bytes, 0x304 + i * kDcpcNameSize, sheet->second.name);
+        }
+        const auto audio = scene_audio_.capture_snapshot();
+        const auto se = std::find_if(audio.looped_se.begin(), audio.looped_se.end(),
+                                    [](const auto& track) { return track.channel == 2; });
+        dcpc_put_integer(bytes, kDcpcNativeBgm, audio.bgm_id);
+        dcpc_put_integer(bytes, kDcpcNativeSe, se == audio.looped_se.end() ? -1 : 0x100 | se->id);
+        dcpc_put_integer(bytes, kDcpcNativePc, resume.native_pc);
+        dcpc_put_integer(bytes, kDcpcNativeLabel, label);
+        dcpc_put_integer(bytes, kDcpcNativeStop, int32_t(stop));
+        dcpc_put_integer(bytes, kDcpcNativeHistoryLength, int32_t(dcpc_history_.size()));
+        for (size_t i = 0; i < dcpc_history_.size(); ++i) {
+            bytes[kDcpcNativeHistory + i * 2] = uint8_t(dcpc_history_[i]);
+            bytes[kDcpcNativeHistory + i * 2 + 1] = uint8_t(dcpc_history_[i] >> 8);
+        }
+        for (uint16_t bank = 0; bank < 10; ++bank)
+            for (uint16_t index = 0; index < 100; ++index)
+                bytes[kDcpcNativeVariables + bank * 100 + index] = uint8_t(variable(bank, index));
+        bytes[kDcpcNativeIcon] = uint8_t(icon >= 0 && icon < kDcpcSaveIconCount ? icon : variable(9, 20));
+        for (size_t i = 0; i < dcpc_background_offset_.size(); ++i)
+            dcpc_put_integer(bytes, kDcpcNativeBackgroundPosition + i * 4, dcpc_background_offset_[i]);
+        for (size_t i = 0; i < dcpc_sprite_positions_.size(); ++i)
+            dcpc_put_integer(bytes, kDcpcNativePendingPosition + i * 4, dcpc_sprite_positions_[i]);
+        for (size_t i = 0; i < 2; ++i) {
+            dcpc_put_integer(bytes, kDcpcNativeSpritePosition + i * 8, sprites_[i].cur_x);
+            dcpc_put_integer(bytes, kDcpcNativeSpritePosition + i * 8 + 4, sprites_[i].cur_y);
+        }
+        size_t chip_count = 0;
+        for (const auto& chip : scene_chips_) {
+            if (!valid_saved_chip(chip) || chip.sheet >= 9 || chip_count >= kDcpcChipLimit) continue;
+            size_t at = kDcpcNativeChips + 32 * chip_count++;
+            for (int value : {chip.dst_x, chip.dst_y, chip.sheet, 0, chip.dst_x - chip.src_x,
+                              chip.dst_y - chip.src_y, chip.w, chip.h}) {
+                dcpc_put_integer(bytes, at, value);
+                at += 4;
+            }
+        }
+        dcpc_put_integer(bytes, kDcpcNativeChipCount, int32_t(chip_count));
+        dcpc_put_integer(bytes, kDcpcNativePetals, dcpc_petals_.mode);
+        dcpc_put_integer(bytes, kDcpcNativePetalDensity, dcpc_petals_.density);
+        dcpc_stamp(bytes);
+        *destination = std::move(bytes);
+        if (capture_error) capture_error->clear();
+        return true;
+    } catch (const std::exception& error) {
+        if (capture_error) *capture_error = error.what();
+        return false;
+    }
+}
+
+void SceneRunner::stage_dcpc_autosave(const dc4::MesCommand& marker) {
+    dcpc_auto_native_.clear();
+    dcpc_auto_snapshot_.clear();
+    if (!marker.p1 || auto_save_path_.empty() || !save_load_allowed()) return;
+    std::vector<uint8_t> native, snapshot;
+    std::string error;
+    if (!capture_dcpc_pc_save(&native, &error, -1, &marker) || !capture_state(&snapshot, &error)) {
+        last_error_ = std::move(error);
+        return;
+    }
+    dcpc_auto_native_ = std::move(native);
+    dcpc_auto_snapshot_ = std::move(snapshot);
+}
+
+void SceneRunner::write_dcpc_autosave() {
+    if (dcpc_auto_native_.empty() || auto_save_path_.empty() || !save_load_allowed()) return;
+    try {
+        dcpc_stamp(dcpc_auto_native_);
+        write_pc_pair(std::filesystem::path(auto_save_path_), dcpc_auto_native_, dcpc_auto_snapshot_);
+    } catch (const std::exception& error) {
+        last_error_ = error.what();
+    }
+}
+
 bool SceneRunner::capture_pc_save(std::vector<uint8_t>* destination, std::string* capture_error) {
+    if (mes_.dialect == dc4::MesDialect::DCPC) return capture_dcpc_pc_save(destination, capture_error);
     if ((mes_.version & 0xFFFF) == 0x9F9A) return capture_dalsegno_pc_save(destination, capture_error);
     try {
         if (!destination) throw std::runtime_error("missing native save destination");
@@ -705,6 +1062,45 @@ bool SceneRunner::capture_pc_save(std::vector<uint8_t>* destination, std::string
         if(capture_error) capture_error->clear();
         return true;
     } catch(const std::exception& error) {if(capture_error)*capture_error=error.what();return false;}
+}
+
+bool SceneRunner::DcpcGalleryProgress::merge(const DcpcGalleryProgress& source) {
+    bool changed = false;
+    const auto merge_flags = [&changed](auto& target, const auto& incoming) {
+        for (size_t i = 0; i < target.size(); ++i) {
+            changed |= incoming[i] && !target[i];
+            target[i] |= incoming[i];
+        }
+    };
+    merge_flags(cg, source.cg);
+    merge_flags(replay, source.replay);
+    merge_flags(routes, source.routes);
+    return changed;
+}
+
+SceneRunner::DcpcGalleryProgress SceneRunner::read_dcpc_gallery_system(const std::string& path) {
+    DcpcGalleryProgress progress;
+    std::vector<uint8_t> bytes;
+    if (!read_bytes(path, &bytes) || bytes.size() != kDcpcSystemDataSize ||
+        std::any_of(bytes.begin() + kDcpcSystemCgOffset, bytes.end(), [](uint8_t flag) { return flag > 1; })) {
+        return progress;
+    }
+    std::copy_n(bytes.begin() + kDcpcSystemCgOffset, progress.cg.size(), progress.cg.begin());
+    std::copy_n(bytes.begin() + kDcpcSystemReplayOffset, progress.replay.size(), progress.replay.begin());
+    for (size_t i = 0; i < kDcpcReplayRouteIndices.size(); ++i)
+        progress.routes[i] = bytes[kDcpcSystemRoutesOffset + kDcpcReplayRouteIndices[i]] != 0;
+    return progress;
+}
+
+void SceneRunner::clear_dcpc_legacy_gallery_flags(dc4::MesVmSnapshot& vm) const {
+    const auto clear = [&](uint16_t bank, const auto& flags) {
+        for (uint16_t id = 0; id < flags.size(); ++id)
+            if (flags[id]) vm.variables.erase({bank, id});
+    };
+    clear(97, dcpc_legacy_gallery_flags_.cg);
+    clear(98, dcpc_legacy_gallery_flags_.replay);
+    for (size_t i = 0; i < kDcpcReplayRouteIndices.size(); ++i)
+        if (dcpc_legacy_gallery_flags_.routes[i]) vm.variables.erase({100, kDcpcReplayRouteIndices[i]});
 }
 
 bool SceneRunner::load_dalsegno_system(const std::string& path, std::string* error) {
@@ -1166,7 +1562,8 @@ bool SceneRunner::restore_dalsegno_pc_save(const std::vector<uint8_t>& bytes, st
 }
 
 bool SceneRunner::save_load_allowed() const {
-    if (ds_replay_active_ || dalsegno_gallery_active() || minigame_active()) return false;
+    if (ds_replay_active_ || dalsegno_gallery_active() || dcpc_gallery_active_ || minigame_active()) return false;
+    if (mes_.dialect == dc4::MesDialect::DCPC) return variable(9, 7) == 0;
     if (dc2dm_ui_ || mes_.dialect == dc4::MesDialect::ClassicDM)
         return variable(9, 7) == 0;
     if (dc2pc_ui_ || dc4::mes_uses_classic_dc2(mes_.dialect, mes_.version))
@@ -1192,21 +1589,33 @@ void SceneRunner::finish_replay() {
         script_wait_ms_ = 0;
         script_wait_skippable_ = true;
     }
+    if (mes_.dialect == dc4::MesDialect::DCPC) merge_dcpc_clear_progress();
     set_variable(9, 7, 0);
     if (dc2pc_ui_ || dc4::mes_uses_classic_dc2(mes_.dialect, mes_.version))
         set_variable(3, 30, 0);
 }
 
-bool SceneRunner::save_state(const std::string& filename) {
+bool SceneRunner::save_state(const std::string& filename, int dcpc_save_icon) {
     try {
         if (!save_load_allowed()) throw std::runtime_error("Save/Load unavailable during scene replay");
         std::vector<uint8_t> snapshot;
         std::string error;
-        if (!capture_state(&snapshot, &error)) throw std::runtime_error(error);
+        if (!capture_state(&snapshot, &error, dcpc_save_icon)) throw std::runtime_error(error);
         const std::filesystem::path target(filename);
         std::string extension=target.extension().string();
         std::transform(extension.begin(),extension.end(),extension.begin(),[](unsigned char c){return char(std::tolower(c));});
-        if (extension == ".dat" && dc4::is_dalsegno_if_version(mes_.version)) {
+        if (extension == ".dat" && mes_.dialect == dc4::MesDialect::DCPC) {
+            std::vector<uint8_t> native;
+            if (!capture_dcpc_pc_save(&native, &error, dcpc_save_icon)) throw std::runtime_error(error);
+            write_pc_pair(target, native, snapshot);
+            if (dc4::save_slot_number(target.filename().string(), mes_.version) > 0) {
+                try {
+                    write_pc_pair(dc4::save_target(target.parent_path(), mes_.version, 0), native, snapshot);
+                } catch (const std::exception& failure) {
+                    throw std::runtime_error("slot saved, but latest-copy save failed: " + std::string(failure.what()));
+                }
+            }
+        } else if (extension == ".dat" && dc4::is_dalsegno_if_version(mes_.version)) {
             atomic_write(target, snapshot);
             if (dc4::save_slot_number(target.filename().string(), mes_.version) > 0) {
                 auto latest = target.parent_path() / "DSIF00.dat";
@@ -1222,14 +1631,9 @@ bool SceneRunner::save_state(const std::string& filename) {
         } else if(extension==".dat") {
             std::vector<uint8_t> native;
             if(!capture_pc_save(&native,&error)) throw std::runtime_error(error);
-            Writer companion;
-            companion.bytes.insert(companion.bytes.end(),kCompanionMagic,kCompanionMagic+8);
-            companion.u64(checksum(native));companion.bytes.insert(companion.bytes.end(),snapshot.begin(),snapshot.end());
             // A crash between writes leaves an unmatched companion, safely ignored.
             const bool ds = dc4::is_dalsegno_version(mes_.version);
-            const auto companion_path = ds ? target.parent_path()/(target.stem().string()+".arisa.dat") : std::filesystem::path(target.string()+".arisa");
-            atomic_write(companion_path,companion.bytes);
-            atomic_write(target,native);
+            write_pc_pair(target, native, snapshot, ds);
             if ((mes_.version==0x5F69 || mes_.version==0x9C69 || mes_.version==0x3B69 || ds) && dc4::save_slot_number(target.filename().string(),mes_.version)>0) {
                 const std::string latest_name = ds ? "DSAO00.dat" : mes_.version == 0x3B69 ? "DC2SC01.dat" : mes_.version == 0x9C69 ? "DC2FL01.dat" : "dc2ty01.dat";
                 auto latest=target.parent_path()/latest_name;
@@ -1240,8 +1644,7 @@ bool SceneRunner::save_state(const std::string& filename) {
                         latest=i->path();break;
                     }
                 try {
-                    atomic_write(ds ? latest.parent_path()/(latest.stem().string()+".arisa.dat") : std::filesystem::path(latest.string()+".arisa"),companion.bytes);
-                    atomic_write(latest,native);
+                    write_pc_pair(latest, native, snapshot, ds);
                 } catch (const std::exception& failure) {
                     throw std::runtime_error("slot saved, but latest-copy save failed: "+std::string(failure.what()));
                 }
@@ -1271,14 +1674,9 @@ bool SceneRunner::load_state(const std::string& filename) {
             const std::filesystem::path target(filename);
             const auto ds_companion=target.parent_path()/(target.stem().string()+".arisa.dat");
             const bool found_companion = ((mes_.version & 0xFFFF) == 0x9F9A && read_bytes(ds_companion.string(),&companion)) || read_bytes(filename+".arisa",&companion);
-            if(found_companion && companion.size()>=40 &&
-               !std::memcmp(companion.data(),kCompanionMagic,8)) {
-                Reader binding{companion,8};
-                if(binding.u64()==checksum(bytes)) {
-                    std::vector<uint8_t> snapshot(companion.begin()+16,companion.end());
-                    ok=restore_state(snapshot,&error);
-                }
-            }
+            std::vector<uint8_t> snapshot;
+            if (found_companion && unpack_pc_companion(bytes, companion, &snapshot))
+                ok = restore_state(snapshot, &error);
             if(!ok) ok = restore_pc_save(bytes, &error);
         }
         if (!ok) throw std::runtime_error(error);
@@ -1289,6 +1687,9 @@ bool SceneRunner::load_state(const std::string& filename) {
 
 bool SceneRunner::restore_pc_save(const std::vector<uint8_t>& bytes, std::string* restore_error) {
     dc4::MesFile identity;
+    if (mes_.dialect == dc4::MesDialect::DCPC ||
+        (identity.load_file(dc4::resolve_asset(data_ + "/MES/main.mes")) && identity.dialect == dc4::MesDialect::DCPC))
+        return restore_dcpc_pc_save(bytes, restore_error);
     if (mes_.version == 0x9D72 ||
         (identity.load_file(dc4::resolve_asset(data_ + "/MES/main.mes")) && identity.version == 0x9D72))
         return restore_dc2dm_pc_save(bytes, restore_error);
@@ -1830,7 +2231,7 @@ struct StateRestore {
         if (std::memcmp(bytes.data(), kMagic, 8)) throw std::runtime_error("not a dc4engine save");
         Reader header{bytes, 8};
         version = header.u32();
-        if (version < 1 || version > 16) throw std::runtime_error("unsupported save version");
+        if (version < 1 || version > kDcpcSnapshotVersion) throw std::runtime_error("unsupported save version");
         if (header.u32() != bytes.size() - 24) throw std::runtime_error("invalid save payload length");
         const uint64_t expected_checksum = header.u64();
         payload.assign(bytes.begin() + 24, bytes.end());
@@ -1919,6 +2320,99 @@ struct StateRestore {
             sprite.x = x; sprite.y = y; sprite.alpha = alpha; sprite.z = z; sprite.visible = visible;
             if (version > 4 || candidate.mes_.version != 0x9969) {
                 sprite.cur_x = cur_x; sprite.cur_y = cur_y;
+            }
+        }
+    }
+
+    static void read_dcpc_scene(Reader& in, SceneRunner& candidate) {
+        const int label = in.integer();
+        if (label < -1 || label > UINT16_MAX)
+            throw std::runtime_error("invalid saved D.C.P.C. checkpoint");
+        candidate.dcpc_checkpoint_ = label;
+        const auto history_count = in.count(kDcpcHistoryLimit);
+        for (uint32_t i = 0; i < history_count; ++i)
+            candidate.dcpc_history_.push_back(uint16_t(in.count(UINT16_MAX)));
+        for (const int slot : kDcpcStorySheets) {
+            const auto name = in.str(255);
+            if (name.empty()) continue;
+            if (!resource_name(name)) throw std::runtime_error("invalid saved D.C.P.C. image sheet");
+            candidate.load_sheet(slot, name);
+            if (!candidate.sheets_.count(slot)) throw std::runtime_error("saved image sheet is unavailable: " + name);
+        }
+        const auto chip_count = in.count(8192);
+        for (uint32_t i = 0; i < chip_count; ++i) {
+            UiChip chip;
+            chip.dst_x = in.integer(); chip.dst_y = in.integer();
+            chip.src_x = in.integer(); chip.src_y = in.integer();
+            chip.w = in.integer(); chip.h = in.integer();
+            chip.sheet = in.integer(); chip.valid = in.flag();
+            if (chip.valid && !valid_saved_chip(chip)) throw std::runtime_error("invalid saved D.C.P.C. scene chip");
+            candidate.scene_chips_.push_back(chip);
+        }
+    }
+
+    static void read_dcpc_state(Reader& in, Header& h, SceneRunner& candidate) {
+        if (h.version >= kDcpcSpriteSnapshotVersion) {
+            if (candidate.mes_.dialect != dc4::MesDialect::DCPC)
+                throw std::runtime_error("invalid D.C.P.C. snapshot profile");
+            const auto read_coordinate = [&]() {
+                const auto value = in.integer();
+                if (value < INT16_MIN || value > INT16_MAX)
+                    throw std::runtime_error("invalid D.C.P.C. scene position");
+                return int16_t(value);
+            };
+            for (auto& position : candidate.dcpc_sprite_positions_) position = read_coordinate();
+            if (h.version >= kDcpcPanSnapshotVersion)
+                for (auto& offset : candidate.dcpc_background_offset_) offset = read_coordinate();
+            if (h.version >= kDcpcPetalSnapshotVersion) {
+                const int mode = in.integer();
+                const int density = in.integer();
+                if ((mode != 0 && mode != 1 && mode != 4) || density < 0 || density > 5 ||
+                    (mode == 0 && density != 0))
+                    throw std::runtime_error("invalid D.C.P.C. petal emitter");
+                candidate.set_dcpc_petals(mode, density);
+            }
+            if (h.version >= kDcpcStorySnapshotVersion) read_dcpc_scene(in, candidate);
+            return;
+        }
+        if (candidate.mes_.dialect != dc4::MesDialect::DCPC) return;
+
+        // Older builds omitted the sprite commands. Reconstruct the visual
+        // state only if the script can reach the saved dialogue and backdrop.
+        const auto saved_bg = candidate.layers_.find(1);
+        const bool sprites_missing = std::all_of(candidate.sprites_.begin(), candidate.sprites_.begin() + 4,
+            [](const BstSprite& sprite) { return sprite.name.empty(); });
+        dc4::MesVm replay(candidate.mes_);
+        auto start = h.vm;
+        start.pc = replay.pos();
+        start.ended = start.waiting_for_choice = start.transferring = false;
+        start.entry_label.clear();
+        start.choices.clear();
+        if (!replay.restore_snapshot(start)) return;
+        std::string background, speaker;
+        std::vector<dc4::MesCommand> visual;
+        dc4::MesCommand cmd;
+        for (size_t steps = 0; steps < 20000 && replay.next(&cmd); ++steps) {
+            switch (cmd.op) {
+            case 0x2E: background = dc4::save_lower(cmd.str); break;
+            case 0x33: case 0x34: case 0x60: visual.push_back(cmd); break;
+            case 0x4B: speaker = cmd.str; break;
+            case 0x4C:
+                if (replay.pos() == h.vm.pc) {
+                    if (h.speaker == "n" && speaker == "$n" && cmd.str == h.line) h.speaker = speaker;
+                    if (!sprites_missing ||
+                        (saved_bg == candidate.layers_.end() ? !background.empty() :
+                         background != dc4::save_lower(saved_bg->second.name))) return;
+                    for (const auto& c : visual)
+                        candidate.apply_dcpc_sprite_command(dc4::mes_engine_command(c), false);
+                    for (int i = 0; i < 4; ++i) {
+                        const auto ref = candidate.sprites_[i].name;
+                        if (!ref.empty()) candidate.load_bst(i, ref, i + 4);
+                    }
+                    return;
+                }
+                speaker.clear();
+                break;
             }
         }
     }
@@ -2309,6 +2803,37 @@ struct StateRestore {
             }
     }
 
+    static void commit_dcpc_scene(SceneRunner& owner, SceneRunner& candidate, Header& h) {
+        owner.dcpc_settings_initialized_ = true;
+        if (h.version < kDcpcStorySnapshotVersion) return;
+        owner.dcpc_checkpoint_ = candidate.dcpc_checkpoint_;
+        owner.dcpc_history_ = std::move(candidate.dcpc_history_);
+        for (const int slot : kDcpcStorySheets) {
+            owner.sheets_.erase(slot);
+            if (candidate.sheets_.count(slot)) owner.sheets_[slot] = std::move(candidate.sheets_[slot]);
+        }
+        owner.scene_chips_ = std::move(candidate.scene_chips_);
+        auto& history = owner.dialogue_history_;
+        history.clear();
+        uint32_t last_pc = 0;
+        for (const auto label : owner.dcpc_history_) {
+            try {
+                auto line = dcpc_resume(owner.mes_, label & 0x7FFF, DcpcStop::Dialogue);
+                history.push_back({owner.expand_dcpc_given_name(std::move(line.line)),
+                                   owner.expand_dcpc_given_name(std::move(line.speaker))});
+                last_pc = line.vm_pc;
+            } catch (const std::runtime_error&) {
+            }
+        }
+        if (owner.current_line_.empty()) return;
+        if (!history.empty() && (last_pc == h.vm.pc ||
+            (h.vm.waiting_for_choice && history.back().text == owner.current_line_ &&
+             history.back().name == owner.speaker_))) {
+            history.pop_back();
+        }
+        history.push_back({owner.current_line_, owner.speaker_});
+    }
+
     static void commit(SceneRunner& owner, SceneRunner& candidate, Header& h,
                        bool restored_comu_visible, std::vector<ComuItem>& restored_comu,
                        uint16_t camera_duration, std::vector<SceneRunner::CameraMotion>& camera_motion,
@@ -2316,12 +2841,26 @@ struct StateRestore {
         owner.comu_visible_ = restored_comu_visible;
         owner.comu_group_ = false;
         owner.comu_items_ = std::move(restored_comu);
+        if (owner.mes_.dialect == dc4::MesDialect::DCPC) owner.merge_dcpc_gallery_progress();
+        if (candidate.mes_.dialect == dc4::MesDialect::DCPC && h.version < kDcpcSnapshotVersion)
+            owner.clear_dcpc_legacy_gallery_flags(h.vm);
+        if (candidate.mes_.dialect == dc4::MesDialect::DCPC && owner.mes_.dialect == dc4::MesDialect::DCPC) {
+            const auto index = SceneRunner::kDcpcSystemVoiceIndex;
+            h.vm.variables[{100, index}] = owner.variable(100, index);
+        }
         owner.mes_ = std::move(candidate.mes_);
         owner.vm_.reset(); owner.vm_.bind(owner.mes_); owner.vm_.restore_snapshot(h.vm);
         owner.sync_dalsegno_audio();
         owner.layers_.swap(candidate.layers_); owner.sprites_.swap(candidate.sprites_);
         owner.scene_dirty_ = true;
-        owner.script_name_ = h.script; owner.current_line_ = h.line; owner.speaker_ = h.speaker;
+        owner.script_name_ = h.script;
+        if (owner.mes_.dialect == dc4::MesDialect::DCPC && h.version < kDcpcSpriteSnapshotVersion) {
+            h.line = owner.expand_dcpc_given_name(std::move(h.line));
+            h.speaker = owner.expand_dcpc_given_name(std::move(h.speaker));
+        }
+        owner.dcpc_sprite_positions_ = candidate.dcpc_sprite_positions_;
+        owner.current_line_ = std::move(h.line);
+        owner.speaker_ = std::move(h.speaker);
         owner.transition_type_ = h.transition;
         owner.camera_scale_ = float(h.camera_scale); owner.camera_x_ = float(h.camera_x); owner.camera_y_ = float(h.camera_y);
         owner.camera_duration_ = camera_duration; owner.camera_motion_ = std::move(camera_motion);
@@ -2332,6 +2871,14 @@ struct StateRestore {
         owner.ds_pending_camera_duration_ = 0;
         owner.scene_end_ = h.ended; owner.message_visible_ = h.message_visible; owner.preserve_scene_ = h.preserve_scene;
         owner.reset_restore_transients();
+        if (owner.mes_.dialect == dc4::MesDialect::DCPC) {
+            commit_dcpc_scene(owner, candidate, h);
+            owner.merge_dcpc_gallery_progress();
+            const auto background = owner.layers_.find(1);
+            if (background != owner.layers_.end()) owner.award_dcpc_cg(background->second.name);
+        }
+        owner.dcpc_background_offset_ = candidate.dcpc_background_offset_;
+        owner.dcpc_petals_ = std::move(candidate.dcpc_petals_);
         owner.dialogue_actions_ = std::move(candidate.dialogue_actions_);
         owner.dialogue_batches_ = std::move(candidate.dialogue_batches_);
         owner.dialogue_action_ms_ = candidate.dialogue_action_ms_;
@@ -2360,6 +2907,344 @@ struct StateRestore {
     }
 };
 
+bool SceneRunner::restore_dcpc_pc_save(const std::vector<uint8_t>& bytes, std::string* restore_error) {
+    try {
+        if (!dcpc_native_record(bytes)) throw std::runtime_error("invalid D.C.P.C. slot record");
+        const auto integer = [&](size_t at) { return Reader{bytes, at}.integer(); };
+        const auto coordinate = [&](size_t at) {
+            const auto value = integer(at);
+            if (value < INT16_MIN || value > INT16_MAX)
+                throw std::runtime_error("invalid D.C.P.C. scene position");
+            return int16_t(value);
+        };
+        StateRestore::Header h;
+        h.version = kDcpcSnapshotVersion;
+        h.script = dcpc_read_name(bytes, 4);
+        if (!resource_name(h.script, false)) throw std::runtime_error("invalid D.C.P.C. scenario");
+        if (dc4::save_lower(std::filesystem::path(h.script).extension().string()) != ".mes") h.script += ".mes";
+        SceneRunner candidate(data_);
+        if (!candidate.load_script(data_ + "/MES/" + h.script)) throw std::runtime_error(candidate.last_error_);
+        if (candidate.mes_.dialect != dc4::MesDialect::DCPC)
+            throw std::runtime_error("invalid D.C.P.C. scenario format");
+        candidate.latin_mode_ = latin_mode_;
+        candidate.dcpc_checkpoint_ = integer(kDcpcNativeLabel);
+        const auto stop = DcpcStop(integer(kDcpcNativeStop));
+        auto resume = dcpc_resume(candidate.mes_, candidate.dcpc_checkpoint_, stop);
+        const auto history_count = Reader{bytes, kDcpcNativeHistoryLength}.count(kDcpcHistoryLimit);
+        for (uint32_t i = 0; i < history_count; ++i) {
+            const auto at = kDcpcNativeHistory + i * 2;
+            candidate.dcpc_history_.push_back(uint16_t(bytes[at] | (bytes[at + 1] << 8)));
+        }
+        if (stop == DcpcStop::Choice) {
+            for (auto label = candidate.dcpc_history_.rbegin(); label != candidate.dcpc_history_.rend(); ++label) {
+                try {
+                    auto previous = dcpc_resume(candidate.mes_, *label & 0x7FFF, DcpcStop::Dialogue);
+                    resume.line = std::move(previous.line);
+                    resume.speaker = std::move(previous.speaker);
+                    break;
+                } catch (const std::runtime_error&) {
+                }
+            }
+        }
+        std::string error;
+        if (!candidate.vm_.capture_snapshot(&h.vm, &error)) throw std::runtime_error(error);
+        dc4::MesVmSnapshot current;
+        if (mes_.dialect == dc4::MesDialect::DCPC && vm_.capture_snapshot(&current)) {
+            for (const auto& variable : current.variables)
+                if (variable.first.first == 99) h.vm.variables[variable.first] = variable.second;
+        }
+        for (uint16_t bank = 0; bank < 10; ++bank) {
+            for (uint16_t index = 0; index < 100; ++index) {
+                const auto value = bytes[kDcpcNativeVariables + bank * 100 + index];
+                if (value) h.vm.variables[{bank, index}] = value;
+            }
+        }
+        h.vm.variables[{9, 20}] = bytes[kDcpcNativeIcon];
+        h.vm.pc = resume.vm_pc;
+        h.vm.waiting_for_choice = stop == DcpcStop::Choice;
+        h.vm.choices = std::move(resume.choices);
+        h.line = candidate.expand_dcpc_given_name(std::move(resume.line));
+        h.speaker = candidate.expand_dcpc_given_name(std::move(resume.speaker));
+        StateRestore::validate_camera_and_vm(h, candidate);
+
+        const auto background = dcpc_read_name(bytes, 0x84);
+        if (!background.empty()) {
+            candidate.load_layer(1, background);
+            if (!candidate.layers_.count(1))
+                throw std::runtime_error("saved background is unavailable: " + background);
+        }
+        for (size_t i = 0; i < 4; ++i) {
+            const auto name = dcpc_read_name(bytes, 0x104 + i * kDcpcNameSize);
+            if (name.empty() || name == "-") continue;
+            candidate.load_bst(int(i), name, int(i + 4));
+            if (!candidate.sprites_[i].img.valid())
+                throw std::runtime_error("saved sprite is unavailable: " + name);
+        }
+        for (size_t i = 0; i < std::size(kDcpcStorySheets); ++i) {
+            const auto name = dcpc_read_name(bytes, 0x304 + i * kDcpcNameSize);
+            if (name.empty() || name == "-") continue;
+            const int slot = kDcpcStorySheets[i];
+            candidate.load_sheet(slot, name);
+            if (!candidate.sheets_.count(slot)) throw std::runtime_error("saved image sheet is unavailable: " + name);
+        }
+        for (size_t i = 0; i < candidate.dcpc_background_offset_.size(); ++i)
+            candidate.dcpc_background_offset_[i] = coordinate(kDcpcNativeBackgroundPosition + i * 4);
+        for (size_t i = 0; i < candidate.dcpc_sprite_positions_.size(); ++i)
+            candidate.dcpc_sprite_positions_[i] = coordinate(kDcpcNativePendingPosition + i * 4);
+        for (size_t i = 0; i < 2; ++i) {
+            candidate.sprites_[i].cur_x = coordinate(kDcpcNativeSpritePosition + i * 8);
+            candidate.sprites_[i].cur_y = coordinate(kDcpcNativeSpritePosition + i * 8 + 4);
+        }
+        const auto chip_count = Reader{bytes, kDcpcNativeChipCount}.count(kDcpcChipLimit);
+        for (uint32_t i = 0; i < chip_count; ++i) {
+            Reader chip_data{bytes, kDcpcNativeChips + 32 * i};
+            UiChip chip;
+            chip.dst_x = chip_data.integer();
+            chip.dst_y = chip_data.integer();
+            const int sheet = chip_data.integer();
+            const int gated = chip_data.integer();
+            if (sheet < 0 || sheet > 255 || (sheet & 0x7F) >= 9 || gated) continue;
+            chip.sheet = sheet & 0x7F;
+            const auto src_x = int64_t(chip.dst_x) - chip_data.integer();
+            const auto src_y = int64_t(chip.dst_y) - chip_data.integer();
+            chip.w = chip_data.integer();
+            chip.h = chip_data.integer();
+            if (src_x < INT16_MIN || src_x > INT16_MAX || src_y < INT16_MIN || src_y > INT16_MAX) continue;
+            chip.src_x = int(src_x);
+            chip.src_y = int(src_y);
+            chip.valid = true;
+            if (valid_saved_chip(chip)) candidate.scene_chips_.push_back(chip);
+        }
+        candidate.set_dcpc_petals(integer(kDcpcNativePetals), integer(kDcpcNativePetalDensity));
+        auto audio = scene_audio_.capture_snapshot();
+        audio.bgm_id = integer(kDcpcNativeBgm);
+        audio.bgm_mode = 1;
+        audio.bgm_alternate = false;
+        audio.bgm_playing = audio.bgm_id >= 0;
+        audio.bgm_position_frames = 0;
+        audio.last_voice_name.clear();
+        audio.looped_se.clear();
+        const int se = integer(kDcpcNativeSe);
+        if (se >= 0x100 && se <= 0x1FF) audio.looped_se.push_back({se & 0xFF, 2, 0});
+        if (!scene_audio_.restore_snapshot(audio, false, &error)) throw std::runtime_error(error);
+
+        std::vector<ComuItem> comu;
+        std::vector<CameraMotion> camera;
+        StateRestore::commit(*this, candidate, h, false, comu, 5, camera, false, 0);
+        if (restore_error) restore_error->clear();
+        return true;
+    } catch (const std::exception& error) {
+        if (restore_error) *restore_error = error.what();
+        return false;
+    }
+}
+
+bool SceneRunner::update_dcpc_clear_save(const std::filesystem::path& path) {
+    std::vector<uint8_t> record, snapshot;
+    if (!read_bytes(path.u8string(), &record)) return false;
+    std::filesystem::path companion_path;
+    if (dcpc_native_record(record)) {
+        if (record[kDcpcNativeVariables + 9 * 100 + 7] != 0) return false;
+        companion_path = dc4::save_named_target(path.parent_path(), path.filename().u8string() + ".arisa");
+        std::vector<uint8_t> companion;
+        if (!read_bytes(companion_path.u8string(), &companion) || !unpack_pc_companion(record, companion, &snapshot)) {
+            SceneRunner checkpoint(data_);
+            checkpoint.latin_mode_ = latin_mode_;
+            checkpoint.dcpc_given_name_ = dcpc_given_name_;
+            if (!checkpoint.restore_dcpc_pc_save(record, nullptr) || !checkpoint.capture_state(&snapshot, nullptr))
+                return false;
+        }
+    } else {
+        snapshot = std::move(record);
+    }
+
+    uint32_t version = 0;
+    std::vector<uint8_t> payload;
+    Writer updated;
+    try {
+        StateRestore::validate_envelope(snapshot, version, payload);
+        Reader in{payload};
+        if (!resource_name(in.str(255), false)) return false;
+        const auto vm_start = in.at;
+        auto vm = read_vm(in);
+        const auto replay = vm.variables.find({9, 7});
+        if (replay != vm.variables.end() && replay->second != 0) return false;
+
+        bool changed = false;
+        for (size_t i = 0; i < kDcpcClearIndices.size(); ++i) {
+            const int earned = dcpc_gallery_progress_.clears[i];
+            if (earned == 0) continue;
+            auto& saved = vm.variables[{100, kDcpcClearIndices[i]}];
+            changed |= earned > saved;
+            saved = std::max(saved, earned);
+        }
+        if (!changed) return true;
+        updated.bytes.insert(updated.bytes.end(), payload.begin(), payload.begin() + vm_start);
+        write_vm(updated, vm);
+        updated.bytes.insert(updated.bytes.end(), payload.begin() + in.at, payload.end());
+    } catch (const std::runtime_error&) {
+        return false;
+    }
+
+    snapshot = pack_snapshot(version, updated.bytes);
+    if (companion_path.empty()) atomic_write(path, snapshot);
+    else write_pc_companion(companion_path, record, snapshot);
+    return true;
+}
+
+bool SceneRunner::persist_dcpc_clear_progress() {
+    if (auto_save_path_.empty()) return false;
+    try {
+        const auto directory = std::filesystem::u8path(auto_save_path_).parent_path();
+        if (update_dcpc_clear_save(dc4::auto_save(directory, mes_.version))) return true;
+        const auto latest = dc4::latest_save(directory, mes_.version);
+        return !latest.empty() && update_dcpc_clear_save(latest);
+    } catch (const std::exception& error) {
+        fprintf(stderr, "D.C.P.C. clear progress: %s\n", error.what());
+        return false;
+    }
+}
+
+static std::filesystem::path dcpc_game_root(const std::string& data) {
+    auto root = std::filesystem::u8path(data).lexically_normal();
+    if (root.filename().empty()) root = root.parent_path();
+    const auto name = dc4::save_lower(root.filename().u8string());
+    return name == "advdata" || name == "id_data" || name == "eng_data" ? root.parent_path() : root;
+}
+
+void SceneRunner::load_dcpc_system_voice(const std::string& directory) {
+    if (mes_.dialect != dc4::MesDialect::DCPC) return;
+    dcpc_system_voice_path_.clear();
+    int speaker = -1;
+    if (!directory.empty()) {
+        dcpc_system_voice_path_ = dc4::save_named_target(std::filesystem::u8path(directory), "dcpc-system-voice.dat");
+        std::ifstream preference(dcpc_system_voice_path_, std::ios::binary);
+        const int value = preference.get();
+        if (value >= 0 && value <= kDcpcLastSystemVoice && preference.peek() == EOF && !preference.bad())
+            speaker = value;
+    }
+    for (const auto& source : {directory, data_, dcpc_game_root(data_).u8string()}) {
+        if (speaker >= 0) break;
+        if (source.empty()) continue;
+        const auto path = std::filesystem::u8path(dc4::resolve_original_asset(source, "system.dat"));
+        std::ifstream native(path, std::ios::binary | std::ios::ate);
+        if (native.tellg() != std::streamoff(kDcpcSystemDataSize)) continue;
+        native.seekg(kDcpcSystemVoiceOffset);
+        const int value = native.get();
+        if (value >= 0 && value <= kDcpcLastSystemVoice) speaker = value;
+    }
+    dcpc_saved_system_voice_ = std::max(speaker, 0);
+    vm_.write_variable(100, kDcpcSystemVoiceIndex, dcpc_saved_system_voice_);
+}
+
+void SceneRunner::persist_dcpc_system_voice() {
+    const int speaker = variable(100, kDcpcSystemVoiceIndex);
+    if (dcpc_system_voice_path_.empty() || speaker == dcpc_saved_system_voice_ ||
+            speaker < 0 || speaker > kDcpcLastSystemVoice) return;
+    try {
+        atomic_write(dcpc_system_voice_path_, {uint8_t(speaker)});
+        dcpc_saved_system_voice_ = speaker;
+    } catch (const std::exception& error) {
+        fprintf(stderr, "D.C.P.C. System Voice: %s\n", error.what());
+    }
+}
+
+bool SceneRunner::load_dcpc_gallery_progress(const std::string& directory, std::string* error) {
+    if (mes_.dialect != dc4::MesDialect::DCPC) {
+        if (error) *error = "not a D.C.P.C. profile";
+        return false;
+    }
+    if (error) error->clear();
+    if (directory.empty()) return true;
+
+    const auto root = dcpc_game_root(data_);
+    dcpc_legacy_gallery_flags_ = read_dcpc_gallery_system(dc4::resolve_original_asset(root.u8string(), "system.dat"));
+    dcpc_legacy_gallery_flags_.merge(read_dcpc_gallery_system(dc4::resolve_original_asset(directory, "system.dat")));
+
+    std::error_code ec;
+    const auto saves = std::filesystem::u8path(directory);
+    for (std::filesystem::directory_iterator file(saves, ec), end; !ec && file != end; file.increment(ec)) {
+        const auto slot = dc4::save_lower(file->path().filename().u8string());
+        if (slot != "dcpc00.dat" && slot != "autosave.dc4sav" && dc4::save_slot_number(slot, mes_.version) < 0)
+            continue;
+        if (!file->is_regular_file(ec)) continue;
+        std::vector<uint8_t> record;
+        if (!read_bytes(file->path().u8string(), &record)) continue;
+
+        try {
+            if (dcpc_native_record(record)) {
+                if (record[kDcpcNativeVariables + 9 * 100 + 7] != 0) continue;
+                award_dcpc_cg(dcpc_read_name(record, 0x84));
+                const auto sidecar = dc4::save_named_target(saves, file->path().filename().u8string() + ".arisa");
+                std::vector<uint8_t> companion, snapshot;
+                if (!read_bytes(sidecar.u8string(), &companion) || !unpack_pc_companion(record, companion, &snapshot))
+                    continue;
+                record = std::move(snapshot);
+            }
+
+            uint32_t version = 0;
+            std::vector<uint8_t> payload;
+            StateRestore::validate_envelope(record, version, payload);
+            Reader in{payload};
+            auto header = StateRestore::read_header(in, version);
+            const auto replay = header.vm.variables.find({9, 7});
+            if (replay != header.vm.variables.end() && replay->second != 0) continue;
+            if (version < kDcpcSnapshotVersion) clear_dcpc_legacy_gallery_flags(header.vm);
+            for (const auto& [key, value] : header.vm.variables) {
+                const auto [bank, index] = key;
+                if (value == 1 && (bank == 97 || bank == 98)) vm_.write_variable(bank, index, 1);
+                if (bank != 100 || value <= 0 || value > 255) continue;
+                if (std::find(kDcpcClearIndices.begin(), kDcpcClearIndices.end(), index) != kDcpcClearIndices.end())
+                    vm_.write_variable(bank, index, std::max(value, vm_.read_variable(bank, index)));
+                if (std::find(kDcpcReplayRouteIndices.begin(), kDcpcReplayRouteIndices.end(), index) != kDcpcReplayRouteIndices.end())
+                    vm_.write_variable(bank, index, 1);
+            }
+        } catch (const std::runtime_error&) {
+            continue;
+        }
+    }
+    merge_dcpc_gallery_progress();
+    if (ec && ec != std::errc::no_such_file_or_directory) {
+        if (error) *error = "cannot read D.C.P.C. saves: " + ec.message();
+        return false;
+    }
+    return true;
+}
+
+dc4scene::DcpcSaveMetadata read_dcpc_save_metadata(const std::string& path) {
+    std::vector<uint8_t> bytes;
+    if (!read_bytes(path, &bytes)) return {};
+    try {
+        if (dcpc_native_record(bytes)) {
+            DcpcSaveMetadata metadata;
+            const int icon = bytes[kDcpcNativeIcon];
+            if (icon < kDcpcSaveIconCount) metadata.character_icon = icon;
+            metadata.story_date = dcpc_story_date(bytes[kDcpcStoryDate], bytes[kDcpcStoryDate + 1],
+                                                  bytes[kDcpcStoryDate + 2]);
+            metadata.timestamp = dcpc_save_timestamp(bytes);
+            return metadata;
+        }
+        uint32_t version = 0;
+        std::vector<uint8_t> payload;
+        StateRestore::validate_envelope(bytes, version, payload);
+        Reader in{payload};
+        const auto header = StateRestore::read_header(in, version);
+        const auto variable = [&](uint16_t index) {
+            const auto it = header.vm.variables.find({9, index});
+            return it == header.vm.variables.end() ? -1 : it->second;
+        };
+        DcpcSaveMetadata metadata;
+        const int icon = variable(20);
+        if (icon >= 0 && icon < kDcpcSaveIconCount) metadata.character_icon = icon;
+        const auto [month, day] = dcpc_script_date(header.script);
+        metadata.story_date = month ? dcpc_story_date(month, day, dcpc_weekday(month, day))
+                                    : dcpc_story_date(variable(0), variable(1), variable(2));
+        return metadata;
+    } catch (const std::runtime_error&) {
+        return {};
+    }
+}
+
 bool SceneRunner::restore_state(const std::vector<uint8_t>& bytes, std::string* restore_error) {
     try {
         uint32_t version = 0;
@@ -2367,6 +3252,7 @@ bool SceneRunner::restore_state(const std::vector<uint8_t>& bytes, std::string* 
         StateRestore::validate_envelope(bytes, version, payload);
         Reader in{payload};
         auto h = StateRestore::read_header(in, version);
+        if (version >= kDcpcSpriteSnapshotVersion) version = 8;
 
         // Rehydrate and validate in an independent runner. A broken save never
         // destroys the currently running scene, its VM, or its resource state.
@@ -2403,6 +3289,7 @@ bool SceneRunner::restore_state(const std::vector<uint8_t>& bytes, std::string* 
         StateRestore::read_dc2ty_state(in, version, candidate);
         StateRestore::read_dalsegno_placements(in, version, candidate);
         StateRestore::read_dalsegno_motions(in, version, candidate);
+        StateRestore::read_dcpc_state(in, h, candidate);
         if (in.at != payload.size()) throw std::runtime_error("unexpected trailing save data");
 
         std::string error;
@@ -2419,7 +3306,17 @@ bool SceneRunner::restore_state(const std::vector<uint8_t>& bytes, std::string* 
 }
 
 void SceneRunner::reset_restore_transients() {
+    reset_dcpc_gallery();
     dc2pc_scene_buttons_.clear();
+    dcpc_checkpoint_ = -1;
+    dcpc_history_.clear();
+    dcpc_auto_native_.clear();
+    dcpc_auto_snapshot_.clear();
+    dcpc_title_hold_ = false;
+    dcpc_sheet_slot_ = -1;
+    dcpc_pan_ = {};
+    dcpc_background_offset_ = {};
+    dcpc_petals_ = {};
     dc2pc_back_label_.clear();
     dc2pc_button_wait_ = dc2pc_advmenu_call_ = false;
     minigame_.reset();
@@ -2444,6 +3341,7 @@ void SceneRunner::reset_restore_transients() {
     ds_screen_black_ = false;
     ds_break_ = {};
     dc2pc_transition_active_ = dc2pc_present_pending_ = dc2pc_black_ = false;
+    dcpc_menu_exit_ = false;
     dc2ty_draw_pending_ = false;
     dc2pc_displayed_frame_.clear(); dc2pc_transition_target_.clear();
     dc2pc_transition_elapsed_ms_ = dc2pc_transition_duration_ms_ = 0;

@@ -83,7 +83,9 @@ import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import org.dc4engine.profile.DcPlusCommunicationProfile;
 import org.dc4engine.profile.GameProfile;
+import org.dc4engine.profile.GameSaveDirectory;
 import org.dc4engine.profile.SaveMetadata;
 import org.dc4engine.profile.GameProfileRegistry;
 import org.dc4engine.profile.GameFonts;
@@ -108,12 +110,13 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
 
     private native boolean dc4Init(String dataDir);
     private native void dc4Quit();
+    private static native String dc4MigrateDcpcSaves(String dataDir, String saveDir, String internalDir);
     private native void dc4Configure(String saveDir, String overlayDir, String textEncoding, String fontPath, String language);
     private native void dc4ConfigureDisplay(int fontSize, boolean visualEffectsEnabled);
     private native String dc4OpenMenu(String name);
     private native boolean dc4MenuActive();
     private native boolean dc4GalleryPreviewActive();
-    private native long dc4DalSegnoGalleryFrameInfo();
+    private native long dc4NativeGalleryFrameInfo();
     private native boolean dc4GalleryFrame(Bitmap bitmap);
     private native boolean dc4MenuFrame(Bitmap bitmap);
     private native String dc4MenuTouch(int action, int x, int y);
@@ -122,12 +125,13 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     private native boolean dc4Advance();
     private native boolean dc4BrowseDialogue(int direction);
     private native boolean dc4SetSidebarVisible(boolean visible);
+    private native void dc4CloseSidebarImmediately();
     private native String dc4BackOrSidemenu(boolean slots, boolean backlog);
     private native boolean dc4SidebarVisible();
     private native boolean dc4NamePending();
     private native String[] dc4NameValues();
     private native boolean dc4SetName(byte[] family, byte[] given, boolean confirm);
-    private native void dc4Render(Bitmap bitmap);
+    private native void dc4RenderScene(Bitmap bitmap, boolean skipping);
     private native int dc4MovieFrameSize();
     private native boolean dc4MovieFrame(Bitmap bitmap, boolean force);
     private native String dc4CurrentLine();
@@ -140,6 +144,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     private native String dc4SaveWithIcon(String path, int characterIcon);
     private native boolean dc4SaveLoadAllowed();
     private native String dc4Load(String path);
+    private native String dc4LoadSlot(String path, boolean quick);
     private native void dc4RenderPreview(Bitmap bitmap);
     private native void dc4LogOpen();
     private native void dc4LogSetCursorEnabled(boolean enabled);
@@ -148,7 +153,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     private native void dc4LogClear();
     private native String dc4SlotsOpen(boolean loading, boolean latest, boolean quick);
     private native void dc4SlotInfo(int index, boolean occupied, String timestamp,
-                                   String excerpt, Bitmap thumbnail, int characterIcon);
+                                   String excerpt, Bitmap thumbnail, int characterIcon, String dcpcSavePath);
     private native int dc4SelectedSaveIcon();
     private native boolean dc4SlotsFrame(Bitmap bitmap);
     private native String dc4SlotsTouch(int action, int x, int y);
@@ -422,9 +427,24 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         return false;
     }
 
-    private File savesDir() {
-        return savesDir(selected, selected != null ? selected.language : "jp");
+    private static boolean usesDcpcSaveData(GameLibrary.Entry game) {
+        return DcPlusCommunicationProfile.ID.equals(game.profile().getId());
     }
+
+    private static File gamePath(GameLibrary.Entry game) {
+        return game.path == null || game.path.isEmpty() ? null : new File(game.path);
+    }
+
+    private File internalCheckpoint(GameLibrary.Entry game) {
+        return new File(getFilesDir(), "games/" + game.id + "/pause-" + game.language + ".dc4save");
+    }
+
+    private File checkpointFile(GameLibrary.Entry game, File saveDir) {
+        return usesDcpcSaveData(game) && saveDir != null
+                ? new File(saveDir, ".arisa32-pause-" + game.language + ".dc4save")
+                : internalCheckpoint(game);
+    }
+
     private static File resolveGameRoot(File gamePath, File advData) {
         if (gamePath != null && gamePath.getName().equalsIgnoreCase("AdvData") && gamePath.getParentFile() != null) {
             return gamePath.getParentFile();
@@ -436,13 +456,22 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         return gamePath;
     }
 
-    private File savesDir(GameLibrary.Entry game, String language) {
+    private File savesDir(GameLibrary.Entry game, String language) throws IOException {
         if (game == null) return new File(getFilesDir(), "saves");
         File internalDir = new File(getFilesDir(), "games/" + game.id + "/saves/" + (language != null ? language : "jp"));
-        if (!internalDir.exists()) internalDir.mkdirs();
-        if (game.path == null || game.path.isEmpty()) return internalDir;
+        File gamePath = gamePath(game);
+        if (usesDcpcSaveData(game)) {
+            File target = GameSaveDirectory.dcpcSaveDirectory(gamePath);
+            SaveArchive.recover(target);
+            if (target != null && !target.isDirectory()) target.mkdir();
+            if (!isDirectoryWritable(target)) throw new IOException("Cannot access save folder: " + target);
+            String error = dc4MigrateDcpcSaves(gamePath.getAbsolutePath(), target.getAbsolutePath(), internalDir.getAbsolutePath());
+            if (!error.isEmpty()) throw new IOException(error);
+            return target;
+        }
 
-        File gamePath = new File(game.path);
+        if (!internalDir.exists()) internalDir.mkdirs();
+        if (gamePath == null) return internalDir;
         File advData = null;
         if (new File(gamePath, "MES").isDirectory() || new File(gamePath, "mes").isDirectory()) {
             advData = gamePath;
@@ -465,12 +494,12 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         if (advData == null) advData = gamePath;
 
         File gameRoot = resolveGameRoot(gamePath, advData);
-        File targetSaveDir = org.dc4engine.profile.GameSaveDirectory.resolve(gameRoot, gamePath, advData);
+        File targetSaveDir = GameSaveDirectory.resolve(gameRoot, gamePath, advData);
 
         if (targetSaveDir != null && targetSaveDir.isDirectory() && isDirectoryWritable(targetSaveDir)) {
             if ("dc2pc".equals(game.profile().getId())) {
                 try {
-                    org.dc4engine.profile.GameSaveDirectory.migrateDc2pcSnapshots(advData, targetSaveDir);
+                    GameSaveDirectory.migrateDc2pcSnapshots(advData, targetSaveDir);
                 } catch (IOException error) { Log.w(TAG, "DC2PC save migration failed", error); }
             }
             migrateInternalSaves(internalDir, targetSaveDir);
@@ -522,7 +551,6 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     }
     private int dp(float value) { return (int) (value * getResources().getDisplayMetrics().density + .5f); }
     private Thread renderThread;
-    private Bitmap galleryFrame;
     private boolean namePromptShown;
     private volatile boolean nameDialogOpen;
     private volatile boolean running;
@@ -533,6 +561,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     private boolean initializationFailed;
     private boolean awaitingStorageAccess;
     private String dataDir;
+    private File activeSaveDir;
     private String pauseCheckpoint;
     private boolean retainSession = true, restorePausedSession;
     private int activePointerId = -1;
@@ -546,7 +575,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     // Shell UI state, owned by the render thread; the volatile flags are also
     // cleared from onPause (UI thread) so no mode survives the background.
     private volatile boolean autoMode, skipMode, backlogOpen, slotMenuOpen;
-    private boolean slotMenuLoading;
+    private boolean slotMenuLoading, slotsFromSidebar;
     private int lastLineSerial = -1;
     private long revealedAt;
     private boolean wasRevealed, choiceNotified, wasEnded;
@@ -706,12 +735,13 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         String resumeLanguage = preferences.getString("pausedLanguage", "");
         if (retainSession && storageAccessGranted() && !resumeGame.isEmpty()) {
             for (GameLibrary.Entry game : library.entries) {
-                File checkpoint = new File(getFilesDir(), "games/" + game.id + "/pause-" + game.language + ".dc4save");
-                if (game.id.equals(resumeGame) && game.language.equals(resumeLanguage) && checkpoint.isFile()) {
+                if (!game.id.equals(resumeGame) || !game.language.equals(resumeLanguage)) continue;
+                File saveDir = usesDcpcSaveData(game) ? GameSaveDirectory.dcpcSaveDirectory(gamePath(game)) : null;
+                if (checkpointFile(game, saveDir).isFile() || (saveDir != null && internalCheckpoint(game).isFile())) {
                     restorePausedSession = true;
                     launchGame(game);
-                    break;
                 }
+                break;
             }
         }
         if (library.entries.isEmpty()) {
@@ -748,7 +778,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                     action != MotionEvent.ACTION_MOVE && action != MotionEvent.ACTION_CANCEL) return true;
             int index = event.findPointerIndex(activePointerId);
             if (index < 0) action = MotionEvent.ACTION_CANCEL;
-            RectF viewport = viewport(surface.getWidth(), surface.getHeight());
+            RectF viewport = inputViewport(surface.getWidth(), surface.getHeight());
             int x = -1, y = -1;
             if (index >= 0) {
                 x = ScreenViewport.gameX(viewport, event.getX(index), event.getY(index));
@@ -780,7 +810,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         cursorOverlay.setCursorEnabled(selected != null && selected.cursorEnabled);
         gameLayout.addView(cursorOverlay, new FrameLayout.LayoutParams(-1, -1));
         surface.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
-            if (cursorOverlay != null) cursorOverlay.setViewport(viewport(r-l, b-t));
+            if (cursorOverlay != null) cursorOverlay.setViewport(inputViewport(r-l, b-t));
         });
         addSettingsBubble();
         if (!isDalSegno()) {
@@ -832,7 +862,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         touches.offer(new Touch(MotionEvent.ACTION_CANCEL, -1, -1));
         if (cursorOverlay != null && surface != null) {
             cursorOverlay.cancelGesture();
-            cursorOverlay.setViewport(viewport(surface.getWidth(), surface.getHeight()));
+            cursorOverlay.setViewport(inputViewport(surface.getWidth(), surface.getHeight()));
         }
         clampBubble();
         if (movieMediaPlayer != null)
@@ -841,6 +871,11 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
 
     private RectF viewport(int width, int height) {
         return ScreenViewport.frame(width, height, stretchToScreen);
+    }
+
+    private RectF inputViewport(int width, int height) {
+        if (!galleryPreviewActive || !isDcpc()) return viewport(width, height);
+        return ScreenViewport.movie(ScreenViewport.frame(width, height, true), 4, 3, false);
     }
 
     private void updateCursorActivity() {
@@ -1120,14 +1155,18 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         if (!resumed || inLibrary || ioBusy || selected == null || !surfaceReady || renderThread != null || initializationFailed) return;
         if (!initialized) {
             dataDir = selected.path;
-            pauseCheckpoint = new File(getFilesDir(), "games/" + selected.id + "/pause-" + selected.language + ".dc4save").getAbsolutePath();
-            File saves = savesDir();
-            SaveArchive.recover(saves);
-            saves.mkdirs();
-            dc4Configure(saves.getAbsolutePath(), selected.overlay(), selected.encoding(), effectiveFont(selected), selected.language);
-            dc4ConfigureDisplay(selected.fontSize, selected.visualEffectsEnabled);
-            Log.i(TAG, "data dir: " + dataDir);
-            initialized = dc4Init(dataDir);
+            try {
+                activeSaveDir = savesDir(selected, selected.language);
+                SaveArchive.recover(activeSaveDir);
+                activeSaveDir.mkdirs();
+                pauseCheckpoint = checkpointFile(selected, activeSaveDir).getAbsolutePath();
+                dc4Configure(activeSaveDir.getAbsolutePath(), selected.overlay(), selected.encoding(), effectiveFont(selected), selected.language);
+                dc4ConfigureDisplay(selected.fontSize, selected.visualEffectsEnabled);
+                Log.i(TAG, "data dir: " + dataDir);
+                initialized = dc4Init(dataDir);
+            } catch (IOException error) {
+                Log.e(TAG, "Could not prepare saves for " + dataDir, error);
+            }
             if (!initialized) {
                 initializationFailed = true;
                 Log.e(TAG, "dc4Init failed: " + dataDir);
@@ -1140,7 +1179,9 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         notifyUser(dc4SetPaused(false, pauseCheckpoint));
         if (restorePausedSession) {
             restorePausedSession = false;
-            String error = dc4Load(pauseCheckpoint);
+            File checkpoint = new File(pauseCheckpoint);
+            if (usesDcpcSaveData(selected) && !checkpoint.isFile()) checkpoint = internalCheckpoint(selected);
+            String error = dc4Load(checkpoint.getAbsolutePath());
             if (!error.isEmpty()) notifyUser(error);
             lastLineSerial = -1;
         }
@@ -1152,12 +1193,14 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         firstFramePending = launchOverlay != null;
         final View pendingOverlay = launchOverlay;
         final boolean dalSegno = isDalSegno();
+        final boolean dcpc = isDcpc();
         renderThread = new Thread(() -> {
             Bitmap frame = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888);
             SurfaceFrameRenderer renderer = new SurfaceFrameRenderer(surface.getHolder(), !canvasOnlySurface,
-                    (canvas, vp, dest, movie) -> drawOverlays(canvas, vp, getActiveFrameInVp(movie, dest, vp)));
+                    (canvas, vp, dest, fitted) -> drawOverlays(canvas, vp, getActiveFrameInVp(fitted, dest, vp)));
             Bitmap movieBitmap = null;
-            long dalSegnoGalleryFrameInfo = 0;
+            Bitmap stillGalleryFrame = null, movingGalleryFrame = null;
+            long stillGalleryInfo = 0;
             boolean cursorMovie = false;
             final CursorOverlay renderingCursor = cursorOverlay;
             long fpsLastTime = SystemClock.uptimeMillis();
@@ -1182,45 +1225,44 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                         while ((touch = touches.poll()) != null) dispatchTouch(touch);
                         pollPersonalName();
                         Bitmap displayBitmap = frame;
-                        boolean galleryRendered = false;
-                        boolean fitDalSegnoGallery = false;
-                        if (dc4GalleryPreviewActive() && !dc4ConfirmActive()) {
-                            if (dalSegno) {
-                                long info = dc4DalSegnoGalleryFrameInfo();
-                                if (info != 0 && (galleryFrame == null || info != dalSegnoGalleryFrameInfo)) {
+                        boolean stillGallery = false;
+                        boolean preview = dc4GalleryPreviewActive();
+                        boolean confirming = dc4ConfirmActive();
+                        if (preview && !confirming) {
+                            long info = dcpc || dalSegno ? dc4NativeGalleryFrameInfo() : 0;
+                            if (info != 0) {
+                                if (info != stillGalleryInfo) {
                                     int width = (int) (info >>> 16) & 0xffff;
                                     int height = (int) info & 0xffff;
                                     Bitmap next = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
                                     if (dc4GalleryFrame(next)) {
-                                        galleryFrame = next;
-                                        dalSegnoGalleryFrameInfo = info;
+                                        stillGalleryFrame = next;
+                                        stillGalleryInfo = info;
                                     }
                                 }
-                                galleryRendered = info != 0 && info == dalSegnoGalleryFrameInfo && galleryFrame != null;
-                                fitDalSegnoGallery = galleryRendered;
-                            } else {
-                                Rect bounds = surface.getHolder().getSurfaceFrame();
-                                RectF viewport = ScreenViewport.frame(bounds.width(), bounds.height(), stretchToScreen);
-                                int units = Math.max(1, Math.min(240,
-                                        (int) Math.ceil(Math.max(viewport.width() / 16, viewport.height() / 9))));
-                                int width = units * 16, height = units * 9;
-                                if (galleryFrame == null || galleryFrame.getWidth() != width || galleryFrame.getHeight() != height)
-                                    galleryFrame = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-                                galleryRendered = dc4GalleryFrame(galleryFrame);
+                                stillGallery = info == stillGalleryInfo;
+                                if (stillGallery) displayBitmap = stillGalleryFrame;
+                            } else if (!dalSegno) {
+                                int size = dcpc ? (H * 4 / 3) << 16 | H : gallerySurfaceSize();
+                                int width = size >>> 16, height = size & 0xffff;
+                                if (movingGalleryFrame == null || movingGalleryFrame.getWidth() != width
+                                        || movingGalleryFrame.getHeight() != height)
+                                    movingGalleryFrame = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+                                if (dc4GalleryFrame(movingGalleryFrame)) displayBitmap = movingGalleryFrame;
                             }
-                            if (galleryRendered) displayBitmap = galleryFrame;
                         } else {
-                            galleryFrame = null;
-                            dalSegnoGalleryFrameInfo = 0;
+                            stillGalleryFrame = movingGalleryFrame = null;
+                            stillGalleryInfo = 0;
                         }
-                        if (!galleryRendered) {
-                            if (dc4ConfirmActive()) dc4ConfirmFrame(frame);
+                        boolean fitGallery = stillGallery || (dcpc && displayBitmap != frame);
+                        if (displayBitmap == frame) {
+                            if (confirming) dc4ConfirmFrame(frame);
                             else if (dc4MenuActive()) dc4MenuFrame(frame);
                             else if (slotMenuOpen) dc4SlotsFrame(frame);
                             else if (backlogOpen) dc4LogFrame(frame);
-                            else dc4Render(frame);
+                            else dc4RenderScene(frame, skipMode);
                         }
-                        int movieSize = dc4ConfirmActive() ? 0 : dc4MovieFrameSize();
+                        int movieSize = confirming ? 0 : dc4MovieFrameSize();
                         if (movieSize != 0) {
                             int movieWidth = movieSize >>> 16, movieHeight = movieSize & 0xffff;
                             boolean newBitmap = movieBitmap == null || movieBitmap.getWidth() != movieWidth ||
@@ -1232,7 +1274,8 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                             if (dc4MovieFrame(movieBitmap, newBitmap)) displayBitmap = movieBitmap;
                         } else movieBitmap = null;
                         pollStatus();
-                        driveModes(SystemClock.uptimeMillis());
+                        if (dcpc && dc4GalleryPreviewActive()) autoMode = skipMode = false;
+                        else driveModes(SystemClock.uptimeMillis());
                         boolean isMovie = displayBitmap == movieBitmap && movieBitmap != null;
                         if (cursorMovie != isMovie) {
                             cursorMovie = isMovie;
@@ -1243,7 +1286,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                             });
                         }
                         int applied = renderer.draw(displayBitmap, isMovie, stretchToScreen, textureFilter,
-                                autoMode || skipMode || showFps, fitDalSegnoGallery && !isMovie);
+                                autoMode || skipMode || showFps, fitGallery && !isMovie, stillGallery && !isMovie);
                         canvasOnlySurface = !renderer.usesGles();
                         if (applied >= 0 && firstFramePending) {
                             firstFramePending = false;
@@ -1268,7 +1311,6 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                 }
             } finally {
                 renderer.close();
-                galleryFrame = null;
                 updateGalleryBack(false);
                 runOnUiThread(() -> {
                     if (cursorOverlay == renderingCursor) updateCursorActivity();
@@ -1278,7 +1320,19 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         renderThread.start();
     }
 
+    private int gallerySurfaceSize() {
+        Rect bounds = surface.getHolder().getSurfaceFrame();
+        RectF viewport = ScreenViewport.frame(bounds.width(), bounds.height(), stretchToScreen);
+        int units = Math.max(1, Math.min(240,
+                (int) Math.ceil(Math.max(viewport.width() / 16, viewport.height() / 9))));
+        return (units * 16) << 16 | (units * 9);
+    }
+
     private void stopRendering() {
+        stopRendering(true);
+    }
+
+    private void stopRendering(boolean saveCheckpoint) {
         running = false;
         updateCursorActivity();
         Thread thread = renderThread;
@@ -1296,7 +1350,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         menuCommands.clear();
         activePointerId = -1;
         updateGalleryBack(false);
-        if (initialized) notifyUser(dc4SetPaused(true, retainSession ? pauseCheckpoint : ""));
+        if (initialized) notifyUser(dc4SetPaused(true, saveCheckpoint && retainSession ? pauseCheckpoint : ""));
     }
 
     // ------------------------------------------------------------------ input
@@ -1367,7 +1421,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
             case ":full":
             case ":aawin_size":
                 autoMode = skipMode = false;
-                dc4SetSidebarVisible(false);
+                dc4CloseSidebarImmediately();
                 runOnUiThread(() -> {
                     if (selected != null) setFullscreen(selected, !selected.fullscreen);
                 });
@@ -1393,12 +1447,13 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
             case ":aaconfig":
             case ":menu":
                 closeMenus();
-                dc4SetSidebarVisible(false);
+                dc4CloseSidebarImmediately();
                 autoMode = skipMode = false;
                 notifyUser(dc4OpenMenu("config"));
                 break;
             case ":aatitle":
-                if (!"dc2dm".equals(currentProfile().getId())) dc4SetSidebarVisible(false);
+                String profileId = currentProfile().getId();
+                if (!"dc2dm".equals(profileId) && !"dcpc".equals(profileId)) dc4CloseSidebarImmediately();
                 autoMode=skipMode=false;handleOriginalAction(dc4RequestConfirm("title"));
                 break;
             case ":n":
@@ -1499,15 +1554,25 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     }
 
     private void openBacklog() {
+        autoMode = skipMode = false;
+        if ("dcpc".equals(currentProfile().getId())) {
+            dc4BrowseDialogue(-1);
+            return;
+        }
         backlogOpen = true;
         dc4LogOpen();
-        autoMode = false;
-        skipMode = false;
     }
 
     private void closeMenus() {
         slotMenuOpen = false;
+        slotsFromSidebar = false;
         backlogOpen = false;
+    }
+
+    private void returnFromSlots() {
+        final boolean restoreSidebar = slotsFromSidebar;
+        closeMenus();
+        if (restoreSidebar) dc4SetSidebarVisible(true);
     }
 
     private void backlogTouch(Touch touch) {
@@ -1526,7 +1591,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
             persistState(slotMenuLoading, slot, dc4SelectedSaveIcon());
         } else if (action.equals("load") || action.equals("save")) {
             slotMenuLoading = action.equals("load");
-        } else if (action.equals("close")) { closeMenus(); notifyUser(dc4OpenMenu("resume")); }
+        } else if (action.equals("close")) { returnFromSlots(); notifyUser(dc4OpenMenu("resume")); }
         else if (action.equals("config")) { closeMenus(); notifyUser(dc4OpenMenu("config")); }
         else if (action.equals("title")) menuCommands.add(() -> { closeMenus(); notifyUser(dc4OpenMenu("title")); });
         else if (action.equals("quit")) handleOriginalAction("quit-confirmed");
@@ -1539,7 +1604,8 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     private void openSlots(boolean loading) {
         if (!dc4SaveLoadAllowed()) return;
         final long started = android.os.SystemClock.elapsedRealtime();
-        dc4SetSidebarVisible(false);
+        slotsFromSidebar = "dcpc".equals(currentProfile().getId()) && dc4SidebarVisible();
+        dc4CloseSidebarImmediately();
         autoMode = false;
         skipMode = false;
         backlogOpen = false;
@@ -1562,7 +1628,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
 
     private boolean hasNativeSidebar() {
         String id = currentProfile().getId();
-        return "dc2pc".equals(id) || "dc2sc".equals(id) || "dc2dm".equals(id) || "dc2ty".equals(id) || "dc2fl".equals(id) || "dal_segno".equals(id) || "dsif".equals(id);
+        return "dcpc".equals(id) || "dc2pc".equals(id) || "dc2sc".equals(id) || "dc2dm".equals(id) || "dc2ty".equals(id) || "dc2fl".equals(id) || "dal_segno".equals(id) || "dsif".equals(id);
     }
 
     private File resolveSlotSaveFile(File dir, int slotIndex) {
@@ -1732,14 +1798,15 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         if (slot < -3 || slot >= SLOT_COUNT || (slot <= -2 && !load)) return;
         autoMode = false;
         skipMode = false;
-        final File dir = savesDir();
+        final File dir = activeSaveDir;
+        if (dir == null) return;
         final File file = load ? (slot == -3 ? currentProfile().resolveAutoSaveFile(dir) : slot == -2 ? pickerLatestFile : slot == -1 ? resolveQuickSaveFile(dir) : resolveSlotSaveFile(dir, slot))
                 : currentProfile().saveTarget(dir, slot);
         final String what = slot == -3 ? tr("Auto load", "Muat otomatis", "オートロード") : slot == -2 ? tr("Latest load", "Muat terbaru", "最新ロード") : slot == -1 ? (load ? tr("Quick load", "Muat cepat", "クイックロード") : tr("Quick save", "Simpan cepat", "クイックセーブ"))
                 : (load ? tr("Load", "Muat", "ロード") : tr("Save", "Simpan", "セーブ")) + " · " + (slot + 1);
         if (load) {
             if (file == null || !file.isFile()) { notifyUser(what + tr(": empty slot", ": slot kosong", "：空きスロット")); return; }
-            final String error = dc4Load(file.getAbsolutePath());
+            final String error = dc4LoadSlot(file.getAbsolutePath(), slot == -1);
             if (!error.isEmpty()) { notifyUser(error); return; }
             dc4LogClear();
             lastLineSerial = -1;
@@ -1749,7 +1816,9 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
             final String error = dc4SaveWithIcon(file.getAbsolutePath(), characterIcon);
             if (!error.isEmpty()) { notifyUser(error); return; }
             try (FileOutputStream out = new FileOutputStream(file.getAbsolutePath() + ".icon")) {
-                out.write(Integer.toString(characterIcon >= 0 && characterIcon < 16 ? characterIcon : -1).getBytes(StandardCharsets.UTF_8));
+                final int iconCount = "dcpc".equals(currentProfile().getId()) ? 18 : 16;
+                final int icon = characterIcon >= 0 && characterIcon < iconCount ? characterIcon : -1;
+                out.write(Integer.toString(icon).getBytes(StandardCharsets.UTF_8));
             } catch (IOException errorWritingIcon) { Log.w(TAG,"save icon unavailable",errorWritingIcon); }
             writePreview(file);
             if (slotMenuOpen) {
@@ -1788,7 +1857,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
 
     private void refreshSlots() {
         if (dateFormat == null) dateFormat = new SimpleDateFormat("yyyy MM/dd HH:mm:ss", Locale.US);
-        final File dir = savesDir();
+        final File dir = activeSaveDir;
         pickerSaveDir = dir;
         pickerSaveFiles = currentProfile().resolveSaveFiles(dir, SLOT_COUNT);
         pickerLatestCopy = currentProfile().resolveLatestSaveCopy(dir);
@@ -1800,6 +1869,10 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     }
 
     private void updateLatestSlot() {
+        if ("dcpc".equals(currentProfile().getId()) && pickerLatestCopy != null && pickerLatestCopy.isFile()) {
+            pickerLatestFile = pickerLatestCopy;
+            return;
+        }
         pickerLatestFile = null;
         boolean minutePrecision = "dc2ty".equals(currentProfile().getId()) || "dc2fl".equals(currentProfile().getId())
                 || "dc2sc".equals(currentProfile().getId());
@@ -1843,7 +1916,9 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                 catch(NumberFormatException ignored) {}
             }
         }
-        dc4SlotInfo(index,occupied,timestamp,excerpt,thumbnail,icon);
+        final String dcpcPath = occupied && "dcpc".equals(currentProfile().getId())
+                ? file.getAbsolutePath() : null;
+        dc4SlotInfo(index, occupied, timestamp, excerpt, thumbnail, icon, dcpcPath);
         if(thumbnail!=null)thumbnail.recycle();
     }
 
@@ -1954,9 +2029,9 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
 
     // ---------------------------------------------------------------- drawing
 
-    private RectF getActiveFrameInVp(boolean isMovie, RectF movieDest, RectF vp) {
-        if (isMovie && movieDest != null && vp != null && vp.width() > 0 && vp.height() > 0) {
-            return ScreenViewport.toGame(vp, movieDest);
+    private RectF getActiveFrameInVp(boolean fitted, RectF dest, RectF vp) {
+        if (fitted && dest != null && vp != null && vp.width() > 0 && vp.height() > 0) {
+            return ScreenViewport.toGame(vp, dest);
         }
         GameProfile profile = currentProfile();
         if (profile != null) {
@@ -2705,11 +2780,12 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     private void leaveGame(boolean show) {
         quitAfterMenuVoice = false;
         if (navigation != null) { navigation.dispose(); navigation = null; }
-        stopRendering();
+        stopRendering(!isDcpc());
         restorePausedSession = false;
         preferences.edit().remove("pausedGame").remove("pausedLanguage").apply();
         if (pauseCheckpoint != null) new File(pauseCheckpoint).delete();
         if (initialized) dc4Quit();
+        activeSaveDir = null;
         initialized = false; initializationFailed = false;
         autoMode = skipMode = backlogOpen = slotMenuOpen = false;
         surfaceReady = false; inLibrary = true; launchOverlay = null;
@@ -2837,8 +2913,10 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     private void backOrSidemenu() {
         autoMode = skipMode = false;
         final String action = dc4BackOrSidemenu(slotMenuOpen, backlogOpen);
-        if ("close".equals(action)) closeMenus();
-        else if (action != null && action.startsWith(":")) shellAction(action);
+        if ("close".equals(action)) {
+            if (slotMenuOpen) returnFromSlots();
+            else closeMenus();
+        } else if (action != null && action.startsWith(":")) shellAction(action);
         else if (action != null && !action.isEmpty()) notifyUser(action);
     }
     private String galleryBackLabel() {
@@ -2852,6 +2930,8 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
             if (button != null && button == galleryBack) {
                 if (navigation != null) navigation.setGalleryPreviewActive(galleryPreviewActive);
                 else button.setVisibility(View.GONE);
+                if (cursorOverlay != null && surface != null)
+                    cursorOverlay.setViewport(inputViewport(surface.getWidth(), surface.getHeight()));
             }
         });
     }
@@ -2898,7 +2978,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         LinearLayout body = ArisaUi.column(this);
         section(body, tr("NOW PLAYING", "SEDANG DIMAINKAN", "プレイ中"));
         setting(body, tr("Game settings", "Pengaturan game", "ゲーム設定"), tr("Audio, text speed and playback", "Audio, kecepatan teks dan pemutaran", "音声・文字速度・再生設定"),
-                () -> menuCommands.add(() -> { closeMenus(); dc4SetSidebarVisible(false); notifyUser(dc4OpenMenu("config")); }));
+                () -> menuCommands.add(() -> { closeMenus(); dc4CloseSidebarImmediately(); notifyUser(dc4OpenMenu("config")); }));
         if (hasNativeSidebar()) {
             setting(body, sidebarVisible
                     ? tr("Hide sidebar", "Sembunyikan sidebar", "サイドバーを隠す")
@@ -3077,6 +3157,10 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                 }).setNegativeButton(tr("Cancel", "Batal", "キャンセル"), null).show();
     }
 
+    private boolean isDcpc() {
+        return org.dc4engine.profile.DcPlusCommunicationProfile.ID.equals(currentProfile().getId());
+    }
+
     private boolean isDalSegno() {
         if (selected == null) return false;
         if (org.dc4engine.profile.DalSegnoProfile.ID.equals(selected.id)
@@ -3095,6 +3179,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     }
     private boolean supportsVisualEffects(String id) {
         return isDc4DisplaySettings(id)
+                || org.dc4engine.profile.DcPlusCommunicationProfile.ID.equals(id)
                 || org.dc4engine.profile.DalSegnoProfile.ID.equals(id)
                 || org.dc4engine.profile.DalSegnoInFutureProfile.ID.equals(id);
     }
@@ -3545,6 +3630,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         catch (IOException error) { library.reload(); throw error; }
     }
     private void migrateLegacySaves(GameLibrary.Entry game) throws IOException {
+        if (usesDcpcSaveData(game)) return;
         File old = new File(getFilesDir(), "saves"), marker = new File(getFilesDir(), "legacy-saves-migrated");
         if (!old.isDirectory() || marker.exists()) return;
         File dest = savesDir(game, "jp"); if (!dest.isDirectory() && !dest.mkdirs()) throw new IOException("Cannot migrate old saves.");
@@ -3709,7 +3795,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
             notifyUser("Select the game again before importing or exporting.");
             return;
         }
-        File saves = savesDir(game, documentLanguage);
+        String language = documentLanguage;
         String content = game.contentId();
         boolean includeCompanions = exportIncludeCompanions;
         boolean exporting = request == EXPORT_SAVES;
@@ -3717,7 +3803,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         String label = exporting
                 ? tr("Exporting saves", "Mengekspor simpanan", "セーブをエクスポート中")
                 : tr("Transferring saves", "Memindahkan simpanan", "セーブを転送中");
-        runFileTask(label, () -> executeSaveTransfer(request, uri, saves, game.id, content, includeCompanions, mode),
+        runFileTask(label, () -> executeSaveTransfer(request, uri, savesDir(game, language), game.id, content, includeCompanions, mode),
                 () -> finishSaveTransfer(exporting, mode), false, exporting);
         if (exporting && progressMessage != null) {
             progressMessage.setText(mode + "\n" + tr("Preparing archive…", "Menyiapkan arsip…", "アーカイブを準備中…"));
@@ -3750,9 +3836,9 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     }
 
     private void finishSaveTransfer(boolean exporting, String mode) {
-        refreshSlots();
         if (initialized && !inLibrary && selected != null) {
-            dc4Configure(savesDir().getAbsolutePath(), selected.overlay(), selected.encoding(), effectiveFont(selected), selected.language);
+            refreshSlots();
+            dc4Configure(activeSaveDir.getAbsolutePath(), selected.overlay(), selected.encoding(), effectiveFont(selected), selected.language);
             dc4ConfigureDisplay(selected.fontSize, selected.visualEffectsEnabled);
         }
         if (exporting) {
@@ -3850,7 +3936,8 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
             return;
         }
         if (inLibrary) super.onBackPressed();
-        else if (hasNativeSidebar()) menuCommands.add(this::backOrSidemenu);
+        else if (hasNativeSidebar())
+            menuCommands.add(this::backOrSidemenu);
         else menuCommands.add(() -> {
             if (!dc4CancelConfirmation() && !closeGalleryPreview()) runOnUiThread(this::showExtras);
         });

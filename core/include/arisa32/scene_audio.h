@@ -39,6 +39,7 @@ public:
     }
     // True means this is a supported audio instruction, including no-audio mode.
     bool dispatch(const MesCommand& command);
+    bool play_system_voice(const std::string& name);
     bool replay_voice();
     bool voice_playing() const { return audio_ && audio_->voice_playing(); }
     bool character_voice_enabled() const {
@@ -90,7 +91,7 @@ private:
     void apply_character_volume(const std::string& name);
     bool play_bgm(int id, int mode, bool alternate);
     bool play_se(int id, bool loop);
-    bool play_voice(const std::string& name);
+    bool play_voice(const std::string& name, bool system_voice = false);
     bool read_voice(const std::string& name, std::vector<uint8_t>* bytes) const;
     void fail(const std::string& message);
 };

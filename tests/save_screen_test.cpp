@@ -269,6 +269,96 @@ void rendering_and_failure(const fs::path& root) {
     CHECK(error.find("dimensions") != std::string::npos);
 }
 
+void dcpc_artwork_and_actions(const fs::path& root) {
+    write_bytes(root / "MES/main.mes", {1, 0, 0, 0, 2, 0, 0, 0, 0x63, 0x21, 0});
+    const auto system = root / "GRP/SYSTEM";
+    write_crx(system / "save2.CRX", 800, 600, {10, 20, 30});
+    write_crx(system / "save.CRX", 800, 600, {20, 30, 40});
+    write_crx(system / "load2.CRX", 800, 600, {30, 40, 50});
+    write_crx(system / "load.CRX", 800, 600, {40, 50, 60});
+    write_crx(system / "savechip.CRX", 696, 455, {}, true);
+    write_crx(system / "saveicon.CRX", 448, 400, {}, true);
+    write_crx(system / "Messwin.CRX", 560, 512, {}, true);
+
+    SaveScreen screen;
+    std::string error;
+    if (!screen.load(root.string(), &error)) throw std::runtime_error(error);
+    CHECK(screen.dcpc());
+    CHECK(screen.page_count() == 10);
+    const auto scale = [](int v) { return (v * 6 + 2) / 5; };
+    const auto frame_x = [&](int x) { return 160 + scale(x); };
+    const auto tap = [&](int x, int y) { return click(screen, frame_x(x), scale(y)); };
+    std::vector<dc4ui::SaveSlot> slots(SaveScreen::kSlotCount);
+    std::vector<uint8_t> frame;
+    dc4scene::FontRenderer font;
+    screen.draw(slots, -1, -1, false, font, &frame);
+    CHECK(pixel_is(frame, frame_x(100), scale(60), {10, 20, 30}));
+    CHECK(pixel_is(frame, 100, scale(60), {0, 0, 0}));
+
+    dc4ui::ConfirmDialog title;
+    CHECK(title.load(root.string(), &error));
+    CHECK(title.open(dc4ui::ConfirmKind::Title));
+    title.draw(-1, -1, false, font, &frame);
+    CHECK(pixel_is(frame, frame_x(296), scale(136), atlas_color(0, 384)));
+    CHECK(!title.hit_checkbox(600, 443));
+    const int button_x = frame_x(500);
+    const int yes_y = scale(196), no_y = scale(236);
+    CHECK(!title.hit_yes(button_x, scale(378)));
+    title.pointer_down(button_x, no_y);
+    CHECK(title.pointer_up(button_x, no_y) == dc4ui::ConfirmResult::No);
+    CHECK(title.open(dc4ui::ConfirmKind::Title));
+    title.pointer_down(button_x, yes_y);
+    title.draw(button_x, yes_y, true, font, &frame);
+    CHECK(pixel_is(frame, frame_x(424), scale(184), atlas_color(272, 448)));
+    CHECK(title.pointer_up(button_x, yes_y) == dc4ui::ConfirmResult::Yes);
+
+    CHECK(is_action(screen.visible_slot_action(0), SaveActionType::None));
+    CHECK(is_action(screen.visible_slot_action(1), SaveActionType::None));
+    CHECK(is_action(screen.visible_slot_action(2), SaveActionType::Slot, 0));
+    CHECK(is_action(screen.visible_slot_action(4), SaveActionType::Slot, 2));
+
+    CHECK(is_action(tap(170, 480), SaveActionType::Page, 9));
+    CHECK(is_action(screen.visible_slot_action(4), SaveActionType::Slot, 47));
+    CHECK(is_action(tap(315, 480), SaveActionType::Page, 0));
+    CHECK(is_action(tap(270, 480), SaveActionType::Page, 1));
+    CHECK(is_action(screen.visible_slot_action(0), SaveActionType::Slot, 3));
+    screen.draw(slots, -1, -1, false, font, &frame);
+    CHECK(pixel_is(frame, frame_x(100), scale(60), {20, 30, 40}));
+    CHECK(is_action(tap(215, 480), SaveActionType::Page, 0));
+
+    CHECK(is_action(tap(550, 332), SaveActionType::None) && screen.choosing_icon());
+    CHECK(is_action(tap(410, 474), SaveActionType::None) && screen.confirming());
+    CHECK(screen.selected_icon() == 17);
+    CHECK(is_action(tap(500, 420), SaveActionType::None));
+    CHECK(screen.selected_icon() == -1 && !screen.confirming() && !screen.choosing_icon());
+    CHECK(is_action(tap(550, 332), SaveActionType::None) && screen.choosing_icon());
+    CHECK(is_action(tap(410, 474), SaveActionType::None) && screen.confirming());
+    CHECK(is_action(tap(500, 378), SaveActionType::Slot, 0));
+    CHECK(screen.selected_icon() == 17);
+
+    screen.set_mode(SaveMode::Load);
+    screen.draw(slots, -1, -1, false, font, &frame);
+    CHECK(pixel_is(frame, frame_x(100), scale(60), {30, 40, 50}));
+    CHECK(is_action(tap(550, 332), SaveActionType::None) && !screen.confirming());
+    screen.set_shortcuts(true, true, false);
+    CHECK(is_action(screen.visible_slot_action(0), SaveActionType::AutoLoad));
+    CHECK(is_action(screen.visible_slot_action(1), SaveActionType::LatestLoad));
+    CHECK(is_action(tap(550, 172), SaveActionType::None) && screen.confirming());
+    CHECK(is_action(tap(500, 378), SaveActionType::AutoLoad));
+    screen.set_page(1);
+    screen.draw(slots, -1, -1, false, font, &frame);
+    CHECK(pixel_is(frame, frame_x(100), scale(60), {40, 50, 60}));
+    CHECK(is_action(tap(346, 539), SaveActionType::Back));
+
+    screen.set_slot_occupied(99, true);
+    CHECK(screen.page_count() == 21);
+    screen.set_page(20);
+    CHECK(is_action(screen.visible_slot_action(1), SaveActionType::Slot, 99));
+    CHECK(is_action(screen.visible_slot_action(2), SaveActionType::None));
+    screen.set_slot_occupied(99, false);
+    CHECK(screen.page_count() == 10 && screen.page() == 9);
+}
+
 void dc2dm_artwork_and_actions(const fs::path& root) {
     const auto system = root / "GRP/SYSTEM";
     write_bytes(root / "MES/main.mes", {0,0,0,0,0x72,0x9D,0,0});
@@ -591,6 +681,7 @@ int main(int argc, char** argv) {
         const fs::path root = fs::temp_directory_path() / "arisa32-save-screen-tests" /
             std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
         geometry_and_navigation(); input_lifecycle(); rendering_and_failure(root);
+        dcpc_artwork_and_actions(root / "dcpc");
         dc2dm_artwork_and_actions(root / "dc2dm");
         dalsegno_artwork_and_actions(root / "dalsegno");
         dsif_slot_preview_and_layout(root / "dsif");

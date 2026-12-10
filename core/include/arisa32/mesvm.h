@@ -14,6 +14,8 @@
 
 namespace dc4 {
 
+constexpr uint16_t kDcpcReplayFlagCount = 1024;
+
 struct MesChoice {
     std::string label;
     std::string text;  // decoded CP932 bytes, like MesCommand::str
@@ -67,6 +69,9 @@ public:
     // System bank 99 holds host state; absent services read as zero.
     int32_t read_variable(uint16_t bank, uint16_t index) const;
     void write_variable(uint16_t bank, uint16_t index, int32_t value);
+    void set_dcpc_voice_playing_query(std::function<bool()> playing) {
+        dcpc_voice_playing_ = std::move(playing);
+    }
     void set_dalsegno_audio_observer(std::function<void(uint16_t, uint16_t)> observer) {
         dalsegno_audio_observer_ = std::move(observer);
     }
@@ -96,6 +101,7 @@ private:
     std::unique_ptr<MesStream> stream_;
     std::map<std::string, uint32_t> labels_;
     std::map<std::pair<uint16_t, uint16_t>, int32_t> variables_;
+    std::function<bool()> dcpc_voice_playing_;
     std::function<void(uint16_t, uint16_t)> dalsegno_audio_observer_;
     std::vector<MesChoice> choices_;
     std::string entry_label_;

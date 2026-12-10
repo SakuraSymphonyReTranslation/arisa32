@@ -2,10 +2,26 @@
 
 #include <limits>
 #include <algorithm>
+#include <ctime>
 #include <sstream>
 
 namespace dc4 {
 namespace {
+
+constexpr uint16_t kDcpcVoiceIdleIndex = 249;
+constexpr uint16_t kDcpcScreenEffectsIndex = 20;
+constexpr uint16_t kDcpcLocalHourIndex = 21;
+
+int local_hour() {
+    const std::time_t now = std::time(nullptr);
+    std::tm local{};
+#ifdef _WIN32
+    if (localtime_s(&local, &now)) return 0;
+#else
+    if (!localtime_r(&now, &local)) return 0;
+#endif
+    return local.tm_hour;
+}
 
 std::string to_lower(const std::string& str) {
     std::string out = str;
@@ -13,7 +29,7 @@ std::string to_lower(const std::string& str) {
     return out;
 }
 
-int byte_bank_size(uint16_t bank, bool dc2pc = false) {
+int byte_bank_size(uint16_t bank, bool dc2pc, bool dcpc) {
     if (dc2pc) {
         if (bank < 10) return 100;
         if (bank == 97 || bank == 98) return 1500;
@@ -27,7 +43,7 @@ int byte_bank_size(uint16_t bank, bool dc2pc = false) {
     switch (bank) {
     case 96: return 400;
     case 97: return 1200;
-    case 98: return 650;
+    case 98: return dcpc ? kDcpcReplayFlagCount : 650;
     case 100: return 150;
     default: return 0;
     }
@@ -45,9 +61,11 @@ int32_t wrap_add(int32_t left, int32_t right) {
         ? int32_t(bits) : int32_t(int64_t(bits) - 0x100000000LL);
 }
 
-bool system_read_only(uint16_t index) {
+bool system_read_only(uint16_t index, bool dcpc = false) {
     switch (index) {
-    case 1: case 3: case 4: case 6: case 20: case 21: case 22:
+    case kDcpcScreenEffectsIndex:
+        return !dcpc;
+    case 1: case 3: case 4: case 6: case 21: case 22:
     case 23: case 24: case 25: case 227: case 228: case 234:
     case 235: case 236: case 242: case 244: case 255: case 223:
         return true;
@@ -85,15 +103,16 @@ uint64_t script_fingerprint(const MesFile& mes, bool legacy_version = false) {
     return hash;
 }
 
-bool snapshot_variable_valid(uint16_t bank, uint16_t index, int32_t value, bool dc2pc, bool dalsegno) {
-    const int size = byte_bank_size(bank, dc2pc);
+bool snapshot_variable_valid(uint16_t bank, uint16_t index, int32_t value,
+                             bool dc2pc, bool dalsegno, bool dcpc) {
+    const int size = byte_bank_size(bank, dc2pc, dcpc);
     if (size) return index < size && value >= 0 && value <= 255;
     if (dc2pc) return bank == 99;
     if (dalsegno && (bank == 94 || bank == 95)) return true;
     if (bank == 93) return index < 20;
     if (bank == 94) return index == 50 && value <= 100;
     if (bank == 95) return index == 50;
-    return bank == 99 && !system_read_only(index) && index != 217;
+    return bank == 99 && !system_read_only(index, dcpc) && index != 217;
 }
 
 }  // namespace
@@ -223,7 +242,7 @@ bool MesVm::restore_snapshot(const MesVmSnapshot& snapshot, std::string* err) {
     for (const auto& variable : snapshot.variables) {
         if (!snapshot_variable_valid(variable.first.first, variable.first.second, variable.second,
                                      mes_uses_classic_dc2(mes_->dialect, mes_->version),
-                                     is_dalsegno_version(mes_->version)))
+                                     is_dalsegno_version(mes_->version), mes_->dialect == MesDialect::DCPC))
             return reject("MES VM snapshot contains an invalid variable bank, index, or value");
     }
 
@@ -242,7 +261,8 @@ bool MesVm::restore_snapshot(const MesVmSnapshot& snapshot, std::string* err) {
     if (snapshot.transferring && previous_opcode != Opcode::TRANSFER && previous_opcode != Opcode::TRANSFER_ALT)
         return reject("MES VM snapshot transfer is not positioned after a script-transfer command");
     if (snapshot.waiting_for_choice &&
-        ((previous_opcode != Opcode::WAIT_INPUT && previous_opcode != Opcode::WAIT_INPUT_ALT) || previous.p1 != 0))
+        (mes_->dialect == MesDialect::DCPC ? previous.op != 0x09 :
+         (previous_opcode != Opcode::WAIT_INPUT && previous_opcode != Opcode::WAIT_INPUT_ALT) || previous.p1 != 0))
         return reject("MES VM snapshot choice wait is not positioned after a choice command");
     if (snapshot.ended && !(snapshot.pc > header_size && previous.opcode() == Opcode::END)
         && snapshot.pc != mes_->code.size())
@@ -251,6 +271,8 @@ bool MesVm::restore_snapshot(const MesVmSnapshot& snapshot, std::string* err) {
     // Prepare allocations before changing live state. Do not replay variable
     // setters: aliases and future engine-service side effects must not fire.
     auto variables = snapshot.variables;
+    if (mes_->dialect == MesDialect::DCPC)
+        variables.erase({99, kDcpcVoiceIdleIndex});
     if(mes_->dialect==MesDialect::ClassicDM) {
         for(int i=0;i<=20;++i) {
             const auto old=variables.find({10,uint16_t(i)});
@@ -388,6 +410,14 @@ bool MesVm::choose(size_t index) {
 }
 
 int32_t MesVm::read_variable(uint16_t bank, uint16_t index) const {
+    if (bank == 99 && mes_ && mes_->dialect == MesDialect::DCPC) {
+        if (index == kDcpcVoiceIdleIndex) return !(dcpc_voice_playing_ && dcpc_voice_playing_());
+        if (index == kDcpcLocalHourIndex) return local_hour();
+        if (index == kDcpcScreenEffectsIndex) {
+            const auto found = variables_.find({bank, index});
+            return found == variables_.end() ? 1 : found->second;
+        }
+    }
     const bool dc2dm = mes_ && mes_->dialect == MesDialect::ClassicDM;
     if (dc2dm && bank == 10) return index <= 20 ? read_variable(100,index) : 0;
     if (dc2dm && bank == 100 && index >= 100) return 0;
@@ -406,7 +436,7 @@ int32_t MesVm::read_variable(uint16_t bank, uint16_t index) const {
         if (found == variables_.end()) return 1;
         return found->second;
     }
-    const int size = byte_bank_size(bank,dc2pc);
+    const int size = byte_bank_size(bank, dc2pc, mes_ && mes_->dialect == MesDialect::DCPC);
     if (size && index >= size) return 0;
     if (dc2pc) {
         if (!size && bank != 99) return 0;
@@ -469,6 +499,8 @@ int32_t MesVm::read_variable(uint16_t bank, uint16_t index) const {
 }
 
 void MesVm::write_variable(uint16_t bank, uint16_t index, int32_t value) {
+    const bool dcpc = mes_ && mes_->dialect == MesDialect::DCPC;
+    if (dcpc && bank == 99 && index == kDcpcVoiceIdleIndex) return;
     const bool dc2dm = mes_ && mes_->dialect == MesDialect::ClassicDM;
     if (dc2dm && bank == 10) { if (index <= 20) write_variable(100,index,value); return; }
     if (dc2dm && bank == 100 && index >= 100) return;
@@ -480,7 +512,7 @@ void MesVm::write_variable(uint16_t bank, uint16_t index, int32_t value) {
         return;
     }
     const bool is_ds = mes_ && is_dalsegno_version(mes_->version);
-    const int size = byte_bank_size(bank,dc2pc);
+    const int size = byte_bank_size(bank, dc2pc, dcpc);
     if (size) {
         if (index >= size) return;
         variables_[{bank, index}] = dc2pc && bank < 10 ? std::clamp(value,0,255) : uint8_t(value);
@@ -510,7 +542,7 @@ void MesVm::write_variable(uint16_t bank, uint16_t index, int32_t value) {
             variables_[{bank, index}] = bank == 94 && value > 100 ? 100 : value;
         return;
     }
-    if (bank != 99 || system_read_only(index)) return;
+    if (bank != 99 || system_read_only(index, dcpc)) return;
     if (index == 217) {
         const int32_t selected = read_variable(99, 218);
         if (selected >= 0 && selected < 20)
@@ -624,7 +656,7 @@ bool MesVm::next(MesCommand* out) {
     for (size_t executed = 0; executed < 100000; ++executed) {
         MesCommand command;
         if (!read_command(&command)) return false;
-        const MesCommand raw = command;
+        MesCommand raw = command;
         command = mes_engine_command(command);
         if (pending_button_action_) {
             pending_button_action_ = false;
@@ -662,14 +694,14 @@ bool MesVm::next(MesCommand* out) {
             break;  // host may set up the choice window here
         case Opcode::WAIT_INPUT:
         case Opcode::WAIT_INPUT_ALT:
-            if (!choices_.empty()) {
+            if (!choices_.empty() && (!raw.dcpc || raw.op == 0x09)) {
                 waiting_for_choice_ = true;
                 return false;
             }
             break;
         case Opcode::CHECKPOINT: {
             // Saves a resume checkpoint and consumes its following jump tag.
-            // The host still sees 0x1C so save support can capture scene state.
+            // The host still sees the checkpoint command for save support.
             MesCommand companion;
             if (!consume_companion(&companion, "checkpoint target")) return false;
             if (companion.kind != CmdKind::Str)
@@ -786,7 +818,13 @@ bool MesVm::next(MesCommand* out) {
         default:
             break; // the host owns rendering/audio/other engine services
         }
-        *out = raw;
+        if (raw.dcpc && (raw.op == 0x33 || raw.op == 0x34) &&
+            stream_->pos() < mes_->code.size() && mes_->code[stream_->pos()] == 0x46) {
+            MesCommand companion;
+            if (!read_command(&companion)) return false;
+            raw.dcpc_second_sprite = std::move(companion.str);
+        }
+        *out = std::move(raw);
         return true;
     }
     return fail("MES execution budget exceeded (possible jump loop)", pos());

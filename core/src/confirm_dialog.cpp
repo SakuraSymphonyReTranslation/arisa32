@@ -2,6 +2,7 @@
 #include "arisa32/crm.h"
 #include "arisa32/crx.h"
 #include "arisa32/resource.h"
+#include "dcpc_menu_canvas.h"
 
 #include <algorithm>
 #include <cmath>
@@ -15,6 +16,30 @@ namespace {
 
 constexpr int kW = dc4scene::kScreenW;
 constexpr int kH = dc4scene::kScreenH;
+constexpr int kDcpcButtonOffsetX = 128;
+constexpr int kDcpcYesOffset = 48, kDcpcNoOffset = 88;
+constexpr int kDcpcButtonW = 144, kDcpcButtonH = 32;
+
+struct DcpcPanelPosition {
+    int x, y;
+};
+
+constexpr DcpcPanelPosition dcpc_panel_position(ConfirmKind kind) {
+    switch (kind) {
+    case ConfirmKind::Title: return {296, 136};
+    case ConfirmKind::Quit: return {320, 400};
+    default: return {296, 320};
+    }
+}
+
+bool dcpc_button_hit(ConfirmKind kind, int x, int y, int offset_y) {
+    const auto [panel_x, panel_y] = dcpc_panel_position(kind);
+    const int left = panel_x + kDcpcButtonOffsetX;
+    const int top = panel_y + offset_y;
+    return x >= dcpc_canvas::frame_x(left) &&
+        x < dcpc_canvas::frame_x(left + kDcpcButtonW) &&
+        y >= dcpc_canvas::frame_y(top) && y < dcpc_canvas::frame_y(top + kDcpcButtonH);
+}
 
 void blend_pixel(uint8_t* dst, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
     if (a == 0) return;
@@ -138,8 +163,9 @@ void blit_scaled_rgba(const std::vector<uint8_t>& rgba, int sw, int sh,
 } // namespace
 
 bool ConfirmDialog::load(const std::string& data_dir, std::string* error) {
-    close(); loaded_=false; chip_={};
+    close(); loaded_=false; dcpc_=false; chip_={};
     if(error)error->clear();
+    const bool dcpc_game = dc4::is_dcpc_game(data_dir);
     const std::string dir = data_dir + "/GRP/SYSTEM";
     dc2pc_ = dc4::asset_exists(dir + "/common_load_chip00.crx");
     const bool dc2sc_yn = dc2pc_ && dc4::is_dc2sc_game(data_dir) && dc4::asset_exists(dir + "/yn_chip00.crx");
@@ -148,7 +174,7 @@ bool ConfirmDialog::load(const std::string& data_dir, std::string* error) {
     dc4::MesFile main;
     dc2dm_ = main.load_file(data_dir + "/MES/main.mes") &&
         dc4::mes_opcode_profile(main.dialect, main.version).id == dc4::MesProfileId::ClassicDM;
-    const std::string name = dc2sc_yn ? "yn_chip00.crx" :
+    const std::string name = dcpc_game ? "Messwin.CRX" : dc2sc_yn ? "yn_chip00.crx" :
         dc2pc_ ? "common_load_chip00.crx" :
         dc2dm_ ? "ADVMENU_CHIP.CRX" : "ADVMENUCHIP.CRX";
     const std::string resolved = dc4::find_file_ci(dir, name);
@@ -169,13 +195,15 @@ bool ConfirmDialog::load(const std::string& data_dir, std::string* error) {
     chip_.name = name;
     chip_.w = info.width;
     chip_.h = info.height;
-    loaded_ = chip_.valid() && chip_.w >= (dc2pc_ ? 456 : dc2dm_ ? 748 : dalsegno_ ? 776 : kBoxW) &&
-        chip_.h >= (dc2sc_yn ? 128 : dc2pc_ ? 272 : dc2dm_ ? 224 : dalsegno_ ? 369 : kBoxH);
+    loaded_ = chip_.valid() && chip_.w >= (dcpc_game ? 560 : dc2pc_ ? 456 : dc2dm_ ? 748 : dalsegno_ ? 776 : kBoxW) &&
+        chip_.h >= (dcpc_game ? 512 : dc2sc_yn ? 128 : dc2pc_ ? 272 : dc2dm_ ? 224 : dalsegno_ ? 369 : kBoxH);
+    dcpc_ = dcpc_game && loaded_;
     if (!loaded_ && error) *error = "Incomplete confirmation atlas " + name;
     return loaded_;
 }
 
 void ConfirmDialog::set_chip(const dc4scene::Image& chip) {
+    dcpc_=false;
     dc2pc_=false;
     dc2dm_=false;
     dalsegno_=false;
@@ -220,7 +248,18 @@ bool ConfirmDialog::open(ConfirmKind kind) {
         {u"鑑賞を終了しますか？",u"Finish viewing?",u"Selesai melihat?"}
     };
     const int lang=language_==dc4::Language::English?1:language_==dc4::Language::Indonesian?2:0;
-    open(prompts[size_t(kind)][lang]);kind_=kind;return true;
+    const char16_t* prompt = prompts[size_t(kind)][lang];
+    if (dcpc_) {
+        switch (kind) {
+        case ConfirmKind::Load: prompt = u"Load Game?"; break;
+        case ConfirmKind::Save:
+        case ConfirmKind::Overwrite: prompt = u"Save Game?"; break;
+        case ConfirmKind::Title: prompt = u"Return To Title?"; break;
+        case ConfirmKind::Quit: prompt = u"End Game?"; break;
+        default: break;
+        }
+    }
+    open(prompt);kind_=kind;return true;
 }
 
 ConfirmResult ConfirmDialog::answer(bool yes) {
@@ -258,6 +297,7 @@ void ConfirmDialog::close() {
 }
 
 bool ConfirmDialog::hit_yes(int x, int y) const {
+    if (dcpc_) return dcpc_button_hit(kind_, x, y, kDcpcYesOffset);
     if(dalsegno_)return x>=480 && x<600 && y>=dalsegno_top()+80 && y<dalsegno_top()+144;
     if(dc2dm_)return x>=435 && x<620 && y>=355 && y<435;
     if(dc2pc_)return x>=515 && x<640 && y>=378 && y<416;
@@ -268,6 +308,7 @@ bool ConfirmDialog::hit_yes(int x, int y) const {
 }
 
 bool ConfirmDialog::hit_no(int x, int y) const {
+    if (dcpc_) return dcpc_button_hit(kind_, x, y, kDcpcNoOffset);
     if(dalsegno_)return x>=666 && x<786 && y>=dalsegno_top()+80 && y<dalsegno_top()+144;
     if(dc2dm_)return x>=670 && x<855 && y>=355 && y<435;
     if(dc2pc_)return x>=640 && x<765 && y>=378 && y<416;
@@ -283,7 +324,7 @@ bool ConfirmDialog::hit_checkbox(int x, int y) const {
         const int top = dalsegno_top();
         return x >= 290 + 250 && x < 290 + 460 && y >= top + 138 && y < top + 176;
     }
-    if(dc2pc_ || dc2dm_ || dalsegno_)return false;
+    if(dcpc_ || dc2pc_ || dc2dm_ || dalsegno_)return false;
     const int bx = kBoxX + kChkRelX;
     const int by = kBoxY + kChkRelY;
     return x >= bx && x < bx + kChkW && y >= by && y < by + kChkH;
@@ -325,6 +366,20 @@ void ConfirmDialog::draw(int mouse_x, int mouse_y, bool down,
                          const dc4scene::FontRenderer& font,
                          std::vector<uint8_t>* frame) const {
     if (!active_ || !frame || frame->size() != size_t(kW) * kH * 4) return;
+    if (dcpc_) {
+        const auto [left, top] = dcpc_panel_position(kind_);
+        const int button_x = left + kDcpcButtonOffsetX;
+        dcpc_canvas::blit(chip_, 0, 384, 272, 128, left, top, frame);
+        if (hit_yes(mouse_x, mouse_y))
+            dcpc_canvas::blit(chip_, 272, down && pressed_yes_ ? 448 : 416, kDcpcButtonW, kDcpcButtonH,
+                              button_x, top + kDcpcYesOffset, frame);
+        if (hit_no(mouse_x, mouse_y))
+            dcpc_canvas::blit(chip_, 416, down && pressed_no_ ? 448 : 416, kDcpcButtonW, kDcpcButtonH,
+                              button_x, top + kDcpcNoOffset, frame);
+        draw_text(font, message_, dcpc_canvas::frame_x(left + 8),
+                  dcpc_canvas::frame_y(top + 7), 26, 0xFFFFFF, frame, 0x14515B);
+        return;
+    }
     if(dalsegno_) {
         const int top=dalsegno_top();
         const bool show_chk = dalsegno_if_ && kind_ != ConfirmKind::Count;

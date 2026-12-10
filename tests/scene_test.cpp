@@ -3,6 +3,8 @@
 #include "arisa32/save_paths.h"
 #include "arisa32/resource.h"
 #include "arisa32/log_screen.h"
+#include "arisa32/movie.h"
+#include "arisa32/dc2pc_menu_transition.h"
 #include <algorithm>
 #include <chrono>
 #include <cctype>
@@ -2538,10 +2540,1222 @@ void dalsegno_identity_regressions(const fs::path& root) {
     CHECK(dsif_anim.quit_requested());
 }
 
+void dcpc_startup_regressions(const fs::path& root) {
+    Script startup;
+    startup.bytes = {1,0,0,0,2,0,0,0,0x63,0x21};
+    startup.string(0x38, "movie");
+    startup.string(0x36, "main");
+    startup.bytes.push_back(0);
+    write_file(root / "MES/start.mes", startup.bytes);
+
+    Script title;
+    title.bytes = {1,0,0,0,2,0,0,0,0x63,0x21};
+    auto dialogue = [](Script& script, const std::string& line, uint8_t opcode = 0x4C) {
+        script.bytes.push_back(opcode);
+        for (unsigned char ch : line) script.bytes.push_back(uint8_t(ch ^ 0xFF));
+        script.bytes.push_back(0);
+    };
+    const std::vector<uint8_t> voice_sample{'X','P','C','M',8,0,0,0,0,0,0,0,
+        1,0,1,0,0x44,0xAC,0,0,0x44,0xAC,0,0,1,0,8,0,129,130,131,132,133,134,135,136};
+    write_file(root / "VOICE/SYSTEM/NEM/SYSTEM01_N02.pcm", voice_sample);
+    auto start_sample = voice_sample;
+    start_sample[28] = 144;
+    write_file(root / "VOICE/SYSTEM/SAK/SYSTEM02_S03.pcm", start_sample);
+    title.string(0x32, "movie");
+    title.string(0x39, "advdata\\op.mpg");
+    title.string(0x35, "VOICE\\SYSTEM\\NEM\\SYSTEM01_N02.WAV");
+    title.string(0x3C, "menu1");
+    title.bytes.insert(title.bytes.end(), {0x12, 160, 0});
+    title.string(0x39, "advdata\\op.mpg");
+    title.string(0x32, "menu1");
+    title.string(0x32, "menu0");
+    dialogue(title, "TITLE");
+    title.words(0x4F, 32, 32, 64, 64);
+    title.string(0x3B, "start");
+    title.string(0x3E, "VOICE\\SYSTEM\\SAK\\SYSTEM02_S03.WaV");
+    title.bytes.insert(title.bytes.end(), {0x0A, 0, 0});
+    title.string(0x32, "start");
+    title.words(0x5B, 99, 249, 0, 0);
+    title.bytes.insert(title.bytes.end(), {0x02, 1, 0, 0x0A, 2, 1});
+    title.string(0x3B, "start");
+    title.bytes.insert(title.bytes.end(), {0x1F, 1, 1});
+    dialogue(title, "START");
+    title.bytes.push_back(0);
+    write_file(root / "MES/main.mes", title.bytes);
+
+    CHECK(dc4::is_dcpc_game(root.string()));
+    dc4::AudioEngine menu_mixer;
+    dc4scene::SceneRunner scene(root.string());
+    scene.set_audio(&menu_mixer, nullptr);
+    scene.set_use_system_menu(false);
+    scene.set_animation_enabled(true);
+    CHECK(scene.load_script((root / "MES/start.mes").string()));
+    CHECK(scene.save_format_version() == 0x2163);
+    CHECK(!scene.advance_to_next_text());
+    CHECK(scene.last_error().empty());
+    CHECK(scene.pending_movie() == "op.mpg");
+    CHECK(!scene.advance_to_next_text());
+    scene.finish_movie();
+    CHECK(scene.pending_movie().empty());
+    CHECK(!scene.advance_to_next_text());
+    CHECK(scene.waiting_for_time());
+    CHECK(scene.voice_playing() && scene.last_voice().empty());
+    std::array<int16_t, 16> voice_output{};
+    menu_mixer.render_pcm(voice_output.data(), voice_output.size() / 2);
+    CHECK(voice_output[0] > 0);
+    scene.update(4000);
+    CHECK(scene.script_ready());
+    CHECK(scene.advance_to_next_text());
+    CHECK(scene.current_line() == "TITLE");
+    CHECK(scene.pending_movie().empty());
+
+    menu_mixer.stop_group(dc4::AudioGroup::Voice);
+    scene.set_animation_enabled(false);
+    CHECK(!scene.advance_to_next_text() && scene.waiting_for_time());
+    const auto* start = scene.hit_test(208, 48);
+    CHECK(start && *start == "start" && !scene.voice_playing());
+    scene.play_dcpc_button_voice(208, 48);
+    CHECK(scene.voice_playing() && !scene.replay_voice());
+    CHECK(scene.jump_to_label("start"));
+    CHECK(!scene.advance_to_next_text() && scene.waiting_for_time() && scene.last_error().empty());
+    menu_mixer.render_pcm(voice_output.data(), voice_output.size() / 2);
+    CHECK(voice_output[0] == 4096);
+    scene.update(400);
+    CHECK(scene.advance_to_next_text() && scene.current_line() == "START");
+    scene.set_animation_enabled(true);
+
+    CHECK(scene.load_script((root / "MES/start.mes").string()));
+    CHECK(!scene.advance_to_next_text() && scene.pending_movie() == "op.mpg");
+    scene.finish_movie();
+    CHECK(!scene.advance_to_next_text() && scene.waiting_for_time());
+    scene.finish_script_wait();
+    CHECK(scene.advance_to_next_text() && scene.current_line() == "TITLE");
+    CHECK(scene.pending_movie().empty());
+
+    CHECK(scene.open_dcpc_title());
+    CHECK(scene.advance_to_next_text());
+    CHECK(scene.current_line() == "TITLE");
+    CHECK(scene.pending_movie().empty());
+
+    Script chapter;
+    chapter.bytes = {1,0,0,0,2,0,0,0,0x63,0x21};
+    chapter.bytes.insert(chapter.bytes.end(), {0x1B, 0, 0});
+    chapter.string(0x3B, "autoload");
+    dialogue(chapter, "STORY");
+    dialogue(chapter, "$n", 0x4B);
+    dialogue(chapter, "$n, my name is $n.");
+    dialogue(chapter, "Nemu", 0x4B);
+    dialogue(chapter, "ROOM");
+    dialogue(chapter, "Gadis dalam Mimpi", 0x4B);
+    dialogue(chapter, "DREAM");
+    chapter.string(0x32, "autoload");
+    dialogue(chapter, "UNEXPECTED JUMP");
+    chapter.bytes.push_back(0);
+    const auto chapter_path = root / "MES/0224a_f00.mes";
+    write_file(chapter_path, chapter.bytes);
+    write_image(root / "GRP/SYSTEM/Messwin.CRX", 760, 224);
+    const std::string given_name = "Seiji";
+    std::vector<uint8_t> system_data(0x6D4);
+    std::copy(given_name.begin(), given_name.end(), system_data.begin() + 0x5C);
+    write_file(root / "system.dat", system_data);
+    dc4scene::SceneRunner story(root.string());
+    CHECK(story.load_ui_script((root / "MES/start.mes").string()));
+    CHECK(story.show_message_window("SYSTEM/Messwin.CRX"));
+    CHECK(story.load_script(chapter_path.string()));
+    CHECK(story.advance_to_next_text());
+    CHECK(story.speaker().empty());
+    story.set_window_opacity(100);
+    story.draw(-1);
+    const auto red_at = [&](int x, int y) { return story.frame()[(y * dc4scene::kScreenW + x) * 4]; };
+    CHECK(red_at(300, 450) == 0);
+    CHECK(red_at(300, 480) == 240);
+    CHECK(red_at(300, 540) == 240);
+
+    dc4scene::SceneRunner legacy(root.string());
+    const auto legacy_scenario = root / "MES/0223a_f02.mes";
+    const auto legacy_save = (root / "slot2.dc4sav").string();
+    write_file(legacy_scenario, chapter.bytes);
+    CHECK(legacy.load_script(legacy_scenario.string()));
+    CHECK(legacy.advance_to_next_text());
+    CHECK(legacy.variable(9, 0) == 0 && legacy.variable(9, 1) == 0);
+    CHECK(legacy.save_state(legacy_save));
+    CHECK(dc4scene::read_dcpc_save_metadata(legacy_save).story_date == u"２月２３日（土）");
+    legacy.set_variable(9, 0, 2);
+    legacy.set_variable(9, 1, 24);
+    legacy.set_variable(9, 2, 0);
+    CHECK(legacy.save_state(legacy_save));
+    CHECK(dc4scene::read_dcpc_save_metadata(legacy_save).story_date == u"２月２３日（土）");
+
+    story.set_variable(9, 0, 2);
+    story.set_variable(9, 1, 24);
+    story.set_variable(9, 2, 0);
+    story.set_variable(9, 20, 3);
+    story.set_variable(99, 20, 0);
+    const auto path = (root / "slot1.dc4sav").string();
+    CHECK(story.save_state(path, 17));
+    CHECK(story.variable(9, 20) == 3);
+    const auto metadata = dc4scene::read_dcpc_save_metadata(path);
+    CHECK(metadata.character_icon == 17);
+    CHECK(metadata.story_date == u"２月２４日（日）");
+    const bool loaded = scene.load_state(path);
+    if (!loaded) std::cerr << scene.last_error() << '\n';
+    CHECK(loaded);
+    CHECK(scene.current_line() == "STORY");
+    CHECK(scene.variable(9, 20) == 17 && scene.variable(9, 1) == 24);
+    CHECK(scene.variable(99, 20) == 0);
+
+    CHECK(story.advance_to_next_text());
+    CHECK(story.speaker() == given_name);
+    CHECK(story.current_line() == "Seiji, my name is Seiji.");
+    CHECK(story.advance_to_next_text() && story.speaker() == "Nemu");
+    dc4scene::FontRenderer font;
+    if (font.load("C:/Windows/Fonts/msgothic.ttc", 0, 28)) {
+        story.set_font(&font);
+        auto name_left = [&] {
+            for (int x = 160; x < 600; ++x)
+                for (int y = 463; y < 504; ++y) {
+                    const auto* pixel = &story.frame()[(y * dc4scene::kScreenW + x) * 4];
+                    if (pixel[0] > 245 && pixel[1] > 245 && pixel[2] > 245) return x;
+                }
+            return -1;
+        };
+        story.draw(-1);
+        CHECK(name_left() >= 302 && name_left() <= 309);
+        CHECK(story.advance_to_next_text() && story.speaker() == "Gadis dalam Mimpi");
+        story.draw(-1);
+        CHECK(name_left() >= 196 && name_left() <= 204);
+
+        Script wrapping;
+        wrapping.bytes = {1,0,0,0,2,0,0,0,0x63,0x21};
+        const std::string near_limit = std::string(36, 'A') + " keberadaanku";
+        dialogue(wrapping, near_limit + " \\nNEXT");
+        dialogue(wrapping, near_limit + "\nNEXT");
+        const std::string overflow = near_limit.substr(1);
+        dialogue(wrapping, overflow + " EXTRA");
+        dialogue(wrapping, overflow + " \r\nEXTRA");
+        dialogue(wrapping, "Betapa pun menyakitkannya keadaan ini, menjadi \r\n"
+                           "orang biasa tentu akan jauh lebih baik--");
+        dialogue(wrapping, std::string(48, 'W') + "Z\nNEXT");
+        dialogue(wrapping, "FIRST\nSECOND\nTHIRD\nFOURTH\nFIFTH\nSIXTH");
+        wrapping.bytes.push_back(0);
+        const auto wrapping_path = root / "MES/wrapping.mes";
+        write_file(wrapping_path, wrapping.bytes);
+        const auto previous_language = dc4::get_language();
+        dc4::set_language(dc4::Language::Indonesian);
+        CHECK(story.load_script(wrapping_path.string()));
+        CHECK(story.advance_to_next_text() && story.visible_text_length() == 54);
+        story.draw(-1);
+        const auto authored_lines = story.frame();
+        story.draw(50);
+        const auto first_row = story.frame();
+        story.draw(49);
+        CHECK(story.frame() == first_row);
+        story.draw(51);
+        CHECK(story.frame() != first_row);
+        CHECK(story.advance_to_next_text() && story.visible_text_length() == 53);
+        story.draw(-1);
+        CHECK(story.frame() == authored_lines);
+        CHECK(story.advance_to_next_text());
+        story.draw(-1);
+        const auto wrapped = story.frame();
+        CHECK(story.advance_to_next_text());
+        story.draw(-1);
+        CHECK(story.frame() == wrapped);
+
+        CHECK(story.advance_to_next_text());
+        story.draw(-1);
+        const auto row_has_text = [&](int row, int left) {
+            const int baseline = (465 + 39 * row) * 6 / 5;
+            for (int y = baseline - 30; y < baseline; ++y) {
+                for (int x = left; x < 1000; ++x) {
+                    const auto* pixel = &story.frame()[(y * dc4scene::kScreenW + x) * 4];
+                    if (pixel[0] > 245 && pixel[1] > 245 && pixel[2] > 245) return true;
+                }
+            }
+            return false;
+        };
+        CHECK(row_has_text(0, 885));
+        CHECK(row_has_text(1, 230));
+        CHECK(!row_has_text(2, 230));
+
+        Script wrapping_ui;
+        wrapping_ui.bytes = {1,0,0,0,2,0,0,0,0x63,0x21};
+        wrapping_ui.words(0x4F, 720, 440, 792, 464);
+        wrapping_ui.string(0x3B, ":close");
+        wrapping_ui.bytes.push_back(0);
+        const auto wrapping_ui_path = root / "MES/wrapping-ui.mes";
+        write_file(wrapping_ui_path, wrapping_ui.bytes);
+        CHECK(story.load_ui_script(wrapping_ui_path.string()));
+
+        const auto changed = [&](const std::vector<uint8_t>& earlier, int left, int top,
+                                 int right, int bottom) {
+            for (int y = top; y < bottom; ++y) {
+                for (int x = left; x < right; ++x) {
+                    const size_t pos = (size_t(y) * dc4scene::kScreenW + x) * 4;
+                    if (story.frame()[pos] != earlier[pos]) return true;
+                }
+            }
+            return false;
+        };
+
+        CHECK(story.advance_to_next_text());
+        story.draw(48);
+        const auto without_last_glyph = story.frame();
+        story.draw(49);
+        const int close_x = 160 + 720 * 6 / 5;
+        CHECK(changed(without_last_glyph, 975, 520, close_x, 566));
+        CHECK(!changed(without_last_glyph, close_x, 520, 1070, 566));
+
+        CHECK(story.advance_to_next_text());
+        story.draw(27);
+        const auto without_last_row = story.frame();
+        story.draw(-1);
+        CHECK(changed(without_last_row, 225, 678, 320, 713));
+        dc4::set_language(previous_language);
+    }
+
+    CHECK(scene.variable(99, 249) == 1);
+    scene.set_variable(99, 249, 0);
+    CHECK(scene.variable(99, 249) == 1);
+    dc4::AudioEngine mixer;
+    scene.set_audio(&mixer, nullptr);
+    CHECK(mixer.play_pcm(8, std::vector<int16_t>(441, 1000), 44100, 1));
+    CHECK(scene.variable(99, 249) == 0);
+    mixer.set_user_volume(dc4::AudioGroup::Voice, 0);
+    CHECK(scene.variable(99, 249) == 1);
+    mixer.set_user_volume(dc4::AudioGroup::Voice, 100);
+    CHECK(scene.variable(99, 249) == 0);
+    std::vector<int16_t> output(882);
+    mixer.render_pcm(output.data(), 441);
+    CHECK(scene.variable(99, 249) == 1);
+
+    title.bytes[8] = 0x69;
+    title.bytes[9] = 0x99;
+    write_file(root / "sequel/MES/main.mes", title.bytes);
+    CHECK(!dc4::is_dcpc_game((root / "sequel").string()));
+}
+
+void dcpc_replay_progress_regression(const fs::path& root) {
+    const auto game = root / "AdvData";
+    const auto saves = game / "SaveData";
+    const auto profile_path = saves / "system-profile.dat";
+    const auto story_path = game / "MES/earned.mes";
+    const auto replay_path = game / "MES/replayed.mes";
+    const auto next_path = game / "MES/next.mes";
+    const auto write_scene = [&](const fs::path& path, const char* background, char line, const char* next) {
+        Script script;
+        script.bytes = {1, 0, 0, 0, 0, 0, 0, 0, 0x63, 0x21};
+        script.string(0x2E, background);
+        script.bytes.insert(script.bytes.end(), {0x03, 0, 0});
+        script.bytes[4] = uint8_t(script.bytes.size() - 8);
+        script.bytes.insert(script.bytes.end(), {0x4C, uint8_t(line ^ 0xFF), 0, 0x07, 0, 0});
+        if (next) script.string(0x36, next);
+        script.bytes.push_back(0);
+        write_file(path, script.bytes);
+    };
+    write_scene(story_path, "event\\earned", 'A', "next");
+    write_scene(replay_path, "event\\replayed", 'R', "next");
+    write_scene(next_path, "event\\earned", 'B', nullptr);
+    write_image(game / "GRP/EVENT/earned.crx", 64, 36);
+    write_image(game / "GRP/EVENT/replayed.crx", 64, 36);
+
+    constexpr size_t cg_start = 784;
+    constexpr size_t scene_start = cg_start + 2 * 128 + 4;
+    std::vector<uint8_t> names(scene_start + 2 * 188);
+    names[0] = 6;
+    names[cg_start - 4] = names[scene_start - 4] = 2;
+    std::memcpy(names.data() + cg_start, "event\\earned", 12);
+    std::memcpy(names.data() + cg_start + 128, "event\\replayed", 14);
+    std::memcpy(names.data() + scene_start, "EARNED", 6);
+    std::memcpy(names.data() + scene_start + 188, "REPLAYED", 8);
+    write_file(game / "DAT/names.dat", names);
+
+    std::vector<uint8_t> bundled(0x6D4);
+    bundled[0x2D4 + 200] = 1;
+    write_file(saves / "system.dat", bundled);
+
+    std::vector<uint8_t> pc(0x6D4);
+    pc[0xD4] = pc[0xD4 + 9] = 1;
+    pc[0x2D4] = pc[0x2D4 + 722] = 1;
+    pc[0x70 + 31] = 1;
+    write_file(root / "SYSTEM.DAT", pc);
+
+    std::vector<uint8_t> old_profile(12 + 512);
+    std::memcpy(old_profile.data(), "ARISACG", 8);
+    old_profile[8] = old_profile[12 + 123] = 1;
+    write_file(profile_path, old_profile);
+
+    dc4scene::SceneRunner scene(game.string());
+    scene.set_use_system_menu(false);
+    CHECK(scene.load_script(story_path.string()));
+    CHECK(scene.load_dcpc_gallery_progress(saves.string()));
+    CHECK(scene.variable(97, 0) == 0 && scene.variable(97, 9) == 0 && scene.variable(97, 123) == 0);
+    CHECK(scene.variable(98, 0) == 0 && scene.variable(98, 200) == 0 && scene.variable(98, 722) == 0);
+    CHECK(scene.variable(100, 31) == 0);
+    CHECK(scene.advance_to_next_text() && scene.current_line() == "A");
+    CHECK(scene.variable(97, 0) == 1 && scene.variable(98, 0) == 0);
+    const auto early = saves / "slot1.dc4sav";
+    CHECK(scene.save_state(early.string()));
+    CHECK(scene.advance_to_next_text() && scene.current_line() == "B");
+    CHECK(scene.variable(98, 0) == 1);
+
+    scene.set_variable(9, 7, 1);
+    CHECK(scene.load_script(replay_path.string()));
+    CHECK(scene.advance_to_next_text() && scene.current_line() == "R");
+    CHECK(!scene.save_load_allowed() && !scene.save_state((saves / "slot2.dc4sav").string()));
+    CHECK(scene.advance_to_next_text() && scene.current_line() == "B");
+    CHECK(scene.variable(97, 1) == 0 && scene.variable(98, 1) == 0);
+    scene.finish_replay();
+    const auto active = saves / "dcpc01.dat";
+    CHECK(scene.save_state(active.string()));
+    const fs::path companion = active.string() + ".arisa";
+    CHECK(fs::is_regular_file(companion));
+
+    dc4scene::SceneRunner restored(game.string());
+    CHECK(restored.load_script(story_path.string()));
+    CHECK(restored.load_dcpc_gallery_progress(saves.string()));
+    CHECK(restored.variable(97, 0) == 1 && restored.variable(98, 0) == 1);
+    CHECK(restored.load_state(early.string()));
+    CHECK(restored.variable(97, 0) == 1 && restored.variable(98, 0) == 1);
+    CHECK(restored.variable(97, 1) == 0 && restored.variable(98, 722) == 0);
+
+    const auto native_only = root / "native-only";
+    fs::create_directories(native_only);
+    fs::copy_file(active, native_only / active.filename());
+    dc4scene::SceneRunner native(game.string());
+    CHECK(native.load_script(story_path.string()));
+    CHECK(native.load_dcpc_gallery_progress(native_only.string()));
+    CHECK(native.variable(97, 0) == 1 && native.variable(98, 0) == 0);
+
+    const auto archive = saves / ".retired-saves";
+    fs::create_directories(archive);
+    fs::rename(active, archive / active.filename());
+    fs::copy_file(companion, archive / companion.filename());
+    fs::rename(early, archive / early.filename());
+    CHECK(scene.save_state((saves / ".arisa32-pause-id.dc4save").string()));
+
+    dc4scene::SceneRunner reset(game.string());
+    CHECK(reset.load_script(story_path.string()));
+    CHECK(reset.load_dcpc_gallery_progress(saves.string()));
+    CHECK(reset.variable(97, 0) == 0 && reset.variable(98, 0) == 0);
+
+    scene.set_variable(97, 9, 1);
+    scene.set_variable(98, 200, 1);
+    scene.set_variable(98, 722, 1);
+    scene.set_variable(98, 884, 1);
+    scene.set_variable(100, 31, 1);
+    std::vector<uint8_t> legacy;
+    CHECK(scene.capture_state(&legacy));
+    CHECK(legacy.at(8) == 21);
+    legacy[8] = 20;
+    const auto old_slot = saves / "slot1.dc4sav";
+    write_file(old_slot, legacy);
+
+    dc4scene::SceneRunner migrated(game.string());
+    CHECK(migrated.load_script(story_path.string()));
+    CHECK(migrated.load_dcpc_gallery_progress(saves.string()));
+    CHECK(migrated.load_state(old_slot.string()));
+    CHECK(migrated.current_line() == "B" && migrated.variable(97, 0) == 1);
+    CHECK(migrated.variable(98, 884) == 1);
+    CHECK(migrated.variable(97, 9) == 0 && migrated.variable(100, 31) == 0);
+    CHECK(migrated.variable(98, 0) == 0 && migrated.variable(98, 200) == 0 && migrated.variable(98, 722) == 0);
+
+    std::ifstream pc_file(root / "SYSTEM.DAT", std::ios::binary);
+    const std::vector<uint8_t> unchanged((std::istreambuf_iterator<char>(pc_file)), {});
+    CHECK(unchanged == pc);
+}
+
+void dcpc_route_clear_regression(const fs::path& root) {
+    const auto game = root / "AdvData";
+    const auto saves = game / "SaveData";
+    const auto checkpoint = game / "MES/checkpoint.mes";
+    const auto autosave = saves / "dcpc00.dat";
+    const auto old_slot = saves / "slot1.dc4sav";
+    const auto make_story = [](const fs::path& file, const std::vector<uint16_t>& clears) {
+        Script script;
+        script.bytes = {1, 0, 0, 0, 5, 0, 0, 0, 0x63, 0x21, 0x03, 0, 0};
+        script.bytes.insert(script.bytes.end(), {0x4C, uint8_t('A' ^ 0xFF), 0, 0x07, 0, 0});
+        for (uint16_t clear : clears) script.words(0x58, 100, clear, 1, clear == 58 ? 0 : 1);
+        if (!clears.empty()) script.string(0x36, "checkpoint");
+        script.bytes.push_back(0);
+        write_file(file, script.bytes);
+    };
+    make_story(checkpoint, {});
+    const auto first_routes = game / "MES/first.mes";
+    const auto final_route = game / "MES/last.mes";
+    const auto dc = game / "MES/all_end.mes";
+    make_story(first_routes, {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11});
+    make_story(final_route, {12});
+    make_story(dc, {58});
+
+    std::vector<uint8_t> bundled(0x6D4);
+    std::fill_n(bundled.begin() + 0x70, 13, 1);
+    bundled[0x70 + 58] = 1;
+    write_file(saves / "system.dat", bundled);
+    const auto check_routes = [](const dc4scene::SceneRunner& scene, int count) {
+        for (uint16_t index = 0; index < 13; ++index)
+            CHECK((scene.variable(100, index) != 0) == (index < count));
+    };
+    const auto play_ending = [](dc4scene::SceneRunner& scene, const fs::path& file) {
+        CHECK(scene.load_script(file.string()));
+        CHECK(scene.advance_to_next_text() && scene.current_line() == "A");
+        CHECK(scene.advance_to_next_text() && scene.current_line() == "A");
+        CHECK(scene.script_name() == "checkpoint.mes");
+    };
+    const auto read_record = [](const fs::path& path) {
+        std::ifstream input(path, std::ios::binary);
+        return std::vector<uint8_t>(std::istreambuf_iterator<char>(input), {});
+    };
+
+    dc4scene::SceneRunner scene(game.string());
+    scene.set_auto_save_path(autosave.string());
+    CHECK(scene.load_script(checkpoint.string()));
+    CHECK(scene.load_dcpc_gallery_progress(saves.string()));
+    check_routes(scene, 0);
+    CHECK(scene.variable(100, 58) == 0);
+    CHECK(scene.advance_to_next_text());
+    CHECK(scene.save_state(old_slot.string()));
+    CHECK(scene.save_state(autosave.string()));
+    const auto native = read_record(autosave);
+    CHECK(native.size() == 8004);
+    play_ending(scene, first_routes);
+    play_ending(scene, first_routes);
+    check_routes(scene, 12);
+    CHECK(scene.variable(100, 0) == 2);
+    scene.set_variable(9, 7, 1);
+    play_ending(scene, final_route);
+    check_routes(scene, 12);
+    scene.finish_replay();
+
+    dc4scene::SceneRunner restarted(game.string());
+    restarted.set_auto_save_path(autosave.string());
+    CHECK(restarted.load_script(checkpoint.string()));
+    CHECK(restarted.load_dcpc_gallery_progress(saves.string()));
+    check_routes(restarted, 12);
+    CHECK(restarted.variable(100, 0) == 2);
+    CHECK(restarted.load_state(old_slot.string()));
+    check_routes(restarted, 12);
+    play_ending(restarted, final_route);
+    check_routes(restarted, 13);
+    CHECK(restarted.variable(100, 58) == 0);
+    play_ending(restarted, dc);
+    CHECK(restarted.variable(100, 58) == 1);
+    CHECK(read_record(autosave) == native);
+
+    dc4scene::SceneRunner resumed(game.string());
+    CHECK(resumed.load_state(autosave.string()) && resumed.current_line() == "A");
+    check_routes(resumed, 13);
+    CHECK(resumed.variable(100, 58) == 1);
+
+    fs::rename(autosave, root / autosave.filename());
+    dc4scene::SceneRunner reset(game.string());
+    CHECK(reset.load_script(checkpoint.string()));
+    CHECK(reset.load_dcpc_gallery_progress(saves.string()));
+    check_routes(reset, 0);
+    CHECK(reset.variable(100, 58) == 0);
+
+    const auto native_only = saves / "dcpc01.dat";
+    write_file(native_only, native);
+    reset.set_auto_save_path(autosave.string());
+    CHECK(reset.load_state(native_only.string()));
+    play_ending(reset, final_route);
+    CHECK(read_record(native_only) == native);
+    CHECK(!fs::exists(autosave));
+    dc4scene::SceneRunner imported(game.string());
+    CHECK(imported.load_script(checkpoint.string()));
+    CHECK(imported.load_dcpc_gallery_progress(saves.string()));
+    CHECK(imported.variable(100, 12) == 1);
+    CHECK(imported.load_state(native_only.string()) && imported.current_line() == "A");
+}
+
+void dcpc_replay_page_regression(const fs::path& root) {
+    write_image(root / "GRP/system/numbers.crx", 32, 32);
+    Script menu;
+    menu.bytes = {1, 0, 0, 0, 2, 0, 0, 0, 0x63, 0x21};
+    menu.string(0x2F, "system\\numbers");
+    menu.words(0x53, 30, 40, 0, 0);
+    menu.words(0x52, 32, 32, 1, 1);
+    menu.bytes.insert(menu.bytes.end(), {0x4C, uint8_t('1' ^ 0xFF), 0});
+    menu.bytes.insert(menu.bytes.end(), {0x17, 0, 0, 0x22, 0, 0});
+    menu.words(0x53, 35, 40, 0, 0);
+    menu.words(0x52, 32, 32, 1, 1);
+    menu.bytes.insert(menu.bytes.end(), {0x4C, uint8_t('2' ^ 0xFF), 0, 0});
+    const auto path = root / "MES/mem_test.mes";
+    write_file(path, menu.bytes);
+
+    dc4scene::SceneRunner scene(root.string());
+    scene.set_animation_enabled(false);
+    CHECK(scene.load_ui_script(path.string()));
+    CHECK(scene.load_script(path.string()));
+    const auto red_at = [&](int x, int y) { return scene.frame()[(y * dc4scene::kScreenW + x) * 4]; };
+    CHECK(scene.advance_to_next_text() && scene.current_line() == "1");
+    scene.draw(-1);
+    CHECK(red_at(197, 50) == 240);
+    CHECK(scene.advance_to_next_text() && scene.current_line() == "2");
+    scene.draw(-1);
+    CHECK(red_at(197, 50) == 0);
+    CHECK(red_at(203, 50) == 240);
+}
+
+void dcpc_native_choice_regression(const fs::path& root) {
+    Script code;
+    code.bytes = {0x63, 0x21, 0x1D, 1, 0, 0x03, 1, 0};
+    const auto text = [&](uint8_t op, std::string value) {
+        for (char& ch : value) ch = char(static_cast<unsigned char>(ch) ^ 0xFF);
+        code.string(op, value);
+    };
+    const size_t dialogue = code.bytes.size();
+    text(0x4B, "Nemu");
+    text(0x4C, "Which way?");
+    code.bytes.insert(code.bytes.end(), {0x07, 0, 0, 0x03, 2, 0});
+    const size_t choice_setup = code.bytes.size();
+    code.bytes.insert(code.bytes.end(), {0x04, 3, 0});
+    const size_t choice = code.bytes.size();
+    code.bytes.insert(code.bytes.end(), {0x08, 1, 0});
+    code.string(0x45, "continue");
+    text(0x4D, "Go ahead");
+    code.bytes.insert(code.bytes.end(), {0x09, 24, 0});
+    code.string(0x32, "continue");
+    text(0x4C, "CONTINUED");
+    code.bytes.push_back(0);
+
+    Script mes;
+    mes.bytes = {4, 0, 0, 0};
+    for (size_t offset : {size_t(2), dialogue, choice_setup, choice}) {
+        mes.word(uint16_t(offset));
+        mes.word(0);
+    }
+    mes.bytes.insert(mes.bytes.end(), code.bytes.begin(), code.bytes.end());
+    const auto scenario = root / "MES/0223a_f02.mes";
+    write_file(scenario, mes.bytes);
+
+    dc4scene::SceneRunner scene(root.string());
+    CHECK(scene.load_script(scenario.string()));
+    CHECK(scene.advance_to_next_text() && scene.current_line() == "Which way?");
+    CHECK(!scene.advance_to_next_text() && scene.waiting_for_choice());
+    const auto slot = root / "SaveData/dcpc02.dat";
+    CHECK(scene.save_state(slot.string(), 8));
+    CHECK(fs::is_regular_file(slot.string() + ".arisa"));
+    const auto metadata = dc4scene::read_dcpc_save_metadata(slot.string());
+    CHECK(metadata.story_date == u"２月２３日（土）");
+    CHECK(!metadata.timestamp.empty());
+
+    const auto pc_only = root / "pc-only/dcpc02.dat";
+    fs::create_directories(pc_only.parent_path());
+    fs::copy_file(slot, pc_only, fs::copy_options::overwrite_existing);
+    dc4scene::SceneRunner restored(root.string());
+    CHECK(restored.load_script(scenario.string()));
+    CHECK(restored.load_state(pc_only.string()));
+    CHECK(restored.waiting_for_choice() && restored.choices().size() == 1);
+    CHECK(restored.current_line() == "Which way?" && restored.speaker() == "Nemu");
+    CHECK(restored.script_position() == scene.script_position());
+}
+
+void dcpc_dialogue_history_regression(const fs::path& root) {
+    const auto previous_language = dc4::get_language();
+    dc4::set_language(dc4::Language::Indonesian);
+    Script code;
+    code.bytes = {0x63, 0x21};
+    std::vector<size_t> labels{2};
+    const std::string pause = "\x81\x45 \x81\x45 \x81\x45";
+    const std::string second = "Two\xA5" "words$here";
+    const std::array<std::string, 7> lines{"First", " \x81\x40", "@cr\\n@t10",
+                                           pause, second, "Latest", "Next"};
+    const std::array<std::u16string, 6> visible_lines{u"First", u"  ", u"\n",
+        u"\u30fb \u30fb \u30fb", u"Two words here", u"Latest"};
+#ifdef _WIN32
+    CHECK(dc4scene::sjis_to_utf16(pause) == u"     ");
+#else
+    CHECK(dc4scene::sjis_to_utf16(pause) == u"\u3045 \u3045 \u3045");
+#endif
+    const auto text = [&](uint8_t op, std::string value) {
+        for (char& ch : value) ch = char(static_cast<unsigned char>(ch) ^ 0xFF);
+        code.string(op, value);
+    };
+    for (size_t i = 0; i < lines.size(); ++i) {
+        code.bytes.push_back(0x03);
+        code.word(uint16_t(i + 1));
+        labels.push_back(code.bytes.size());
+        text(0x4B, i == 0 ? "Sakura" : "Nemu");
+        text(0x4C, lines[i]);
+        code.bytes.insert(code.bytes.end(), {0x07, 0, 0});
+    }
+    code.bytes.push_back(0);
+
+    Script mes;
+    mes.bytes.clear();
+    mes.word(uint16_t(labels.size()));
+    mes.word(0);
+    for (size_t offset : labels) {
+        mes.word(uint16_t(offset));
+        mes.word(0);
+    }
+    mes.bytes.insert(mes.bytes.end(), code.bytes.begin(), code.bytes.end());
+    const auto scenario = root / "MES/0223a_f02.mes";
+    write_file(scenario, mes.bytes);
+
+    Script ui;
+    ui.bytes = {1, 0, 0, 0, 2, 0, 0, 0, 0x63, 0x21};
+    ui.words(0x4F, 704, 504, 792, 528);
+    ui.string(0x3B, ":up");
+    ui.words(0x4F, 704, 536, 792, 560);
+    ui.string(0x3B, ":down");
+    ui.bytes.push_back(0);
+    const auto start_script = root / "MES/start.mes";
+    write_file(start_script, ui.bytes);
+
+    const auto verify_navigation = [&](dc4scene::SceneRunner& scene) {
+        const auto* up = scene.hit_test(1058, 619);
+        const auto* down = scene.hit_test(1058, 657);
+        CHECK(up && *up == ":up");
+        CHECK(down && *down == ":down");
+
+        const auto live_pc = scene.script_position();
+        CHECK(scene.current_line() == "Latest");
+        CHECK(!scene.browse_dialogue(1));
+        CHECK(scene.browse_dialogue(-1) && scene.displayed_line() == second);
+        CHECK(scene.browse_dialogue(-1) && scene.displayed_line() == pause);
+        CHECK(scene.browse_dialogue(-1) && scene.displayed_line() == "First");
+        CHECK(scene.displayed_speaker() == "Sakura");
+        CHECK(!scene.browse_dialogue(-1) && scene.displayed_line() == "First");
+        CHECK(!scene.advance_to_next_text());
+        CHECK(scene.browse_dialogue(1) && scene.displayed_line() == pause);
+        CHECK(scene.browse_dialogue(1) && scene.displayed_line() == second);
+        CHECK(scene.browse_dialogue(1) && scene.displayed_line() == "Latest");
+        CHECK(!scene.reviewing_dialogue() && scene.displayed_speaker() == "Nemu");
+        for (int tap = 0; tap < 3; ++tap) {
+            CHECK(!scene.browse_dialogue(1) && scene.displayed_line() == "Latest");
+        }
+        CHECK(scene.browse_dialogue(-1));
+        scene.return_to_dialogue();
+        CHECK(scene.displayed_line() == "Latest" && scene.script_position() == live_pc);
+        CHECK(scene.advance_to_next_text() && scene.current_line() == "Next");
+    };
+
+    dc4scene::SceneRunner scene(root.string());
+    CHECK(scene.load_ui_script(start_script.string()));
+    CHECK(scene.load_script(scenario.string()));
+    CHECK(!scene.hit_test(1058, 619) && !scene.hit_test(1058, 657));
+    for (size_t i = 0; i < visible_lines.size(); ++i) {
+        CHECK(scene.advance_to_next_text() && scene.current_line() == lines[i]);
+        CHECK(scene.visible_text() == visible_lines[i]);
+    }
+    const int pc_volume = scene.variable(99, 7);
+    const int snapshot_volume = 17;
+    scene.set_variable(99, 7, snapshot_volume);
+    const auto slot = root / "SaveData/dcpc02.dat";
+    CHECK(scene.save_state(slot.string()));
+    CHECK(fs::is_regular_file(slot.string() + ".arisa"));
+    const auto pc_only = root / "pc-only/dcpc02.dat";
+    fs::create_directories(pc_only.parent_path());
+    fs::copy_file(slot, pc_only, fs::copy_options::overwrite_existing);
+
+    verify_navigation(scene);
+    const auto verify_restore = [&](const fs::path& save, int expected_volume) {
+        dc4scene::SceneRunner restored(root.string());
+        CHECK(restored.load_ui_script(start_script.string()));
+        CHECK(restored.load_script(scenario.string()));
+        if (!restored.load_state(save.string())) throw std::runtime_error(restored.last_error());
+        CHECK(restored.variable(99, 7) == expected_volume);
+        verify_navigation(restored);
+    };
+    verify_restore(slot, snapshot_volume);
+    verify_restore(pc_only, pc_volume);
+    dc4::set_language(previous_language);
+}
+
+void dcpc_title_transition_regression(const fs::path& root) {
+    auto mes = [] {
+        Script script;
+        script.bytes = {1,0,0,0,2,0,0,0,0x63,0x21};
+        return script;
+    };
+    Script story = mes();
+    story.string(0x2e, "bg\\story");
+    story.bytes.insert(story.bytes.end(), {0x0d, 5, 0, 0x4c, uint8_t('S' ^ 0xff), 0, 0});
+    write_file(root / "MES/story.mes", story.bytes);
+    write_image(root / "GRP/BG/story.CRX", 800, 600);
+
+    Script menu = mes();
+    menu.string(0x32, "title1");
+    menu.bytes.insert(menu.bytes.end(), {0x0d, 14, 4});
+    menu.string(0x36, "main");
+    menu.bytes.push_back(0);
+    write_file(root / "MES/advmenu.mes", menu.bytes);
+    write_image(root / "GRP/SYSTEM/eff.CRX", 800, 32);
+
+    Script title = mes();
+    title.string(0x2e, "system\\titlesc");
+    title.bytes.insert(title.bytes.end(), {0x0d, 5, 0, 0x12, 5, 0});
+    title.words(0x5e, 0, uint16_t(-600), 0, 2);
+    title.string(0x32, "menu0");
+    title.bytes.insert(title.bytes.end(), {0x4c, uint8_t('T' ^ 0xff), 0});
+    title.string(0x32, "start");
+    title.bytes.insert(title.bytes.end(), {0x0d, 14, 6, 0x0d, 2, 0});
+    title.string(0x36, "story");
+    title.bytes.push_back(0);
+    write_file(root / "MES/main.mes", title.bytes);
+    write_image(root / "GRP/SYSTEM/titlesc.CRX", 800, 1200);
+
+    dc4scene::SceneRunner scene(root.string());
+    scene.set_use_system_menu(false);
+    scene.set_animation_enabled(true);
+    CHECK(scene.load_script((root / "MES/story.mes").string()));
+    CHECK(scene.advance_to_next_text() && scene.current_line() == "S");
+    const auto lit_pixels = [](const auto& frame) {
+        size_t lit = 0;
+        for (size_t i = 0; i < frame.size(); i += 4) {
+            lit += frame[i] != 0 || frame[i + 1] != 0 || frame[i + 2] != 0;
+        }
+        return lit;
+    };
+    scene.draw(-1);
+    const size_t full = lit_pixels(scene.frame());
+    CHECK(full == 960 * 720);
+    CHECK(scene.return_to_dcpc_title());
+    CHECK(!scene.advance_to_next_text() && scene.waiting_for_time());
+    CHECK(dc4::save_lower(scene.script_name()) == "advmenu.mes");
+    scene.update(400);
+    scene.draw(-1);
+    const size_t returning = lit_pixels(scene.frame());
+    CHECK(returning > 0 && returning < full);
+    scene.update(4000);
+    CHECK(scene.script_ready());
+    scene.draw(-1);
+    CHECK(lit_pixels(scene.frame()) == 0);
+    CHECK(!scene.advance_to_next_text() && scene.waiting_for_time());
+    CHECK(dc4::save_lower(scene.script_name()) == "main.mes");
+
+    auto blue = [&](int y) {
+        scene.draw(-1);
+        return scene.frame()[(size_t(y) * dc4scene::kScreenW + 400) * 4 + 2];
+    };
+    CHECK(blue(540) == 40);
+    scene.update(1000);
+    CHECK(scene.script_ready());
+    CHECK(!scene.advance_to_next_text() && scene.waiting_for_time());
+    scene.update(900);
+    CHECK(scene.waiting_for_time());
+    CHECK(blue(540) > 40 && blue(60) == 40);
+    scene.finish_script_wait();
+    CHECK(!scene.waiting_for_time());
+    CHECK(blue(60) == 240);
+    CHECK(scene.advance_to_next_text() && scene.current_line() == "T");
+
+    scene.draw(-1);
+    const auto title_frame = scene.frame();
+    CHECK(scene.jump_to_label("start"));
+    CHECK(!scene.advance_to_next_text() && scene.waiting_for_time());
+    scene.update(400);
+    scene.draw(-1);
+    const size_t starting = lit_pixels(scene.frame());
+    CHECK(starting > 0 && starting < full);
+    CHECK(starting != returning);
+    scene.update(4000);
+    scene.draw(-1);
+    CHECK(scene.script_ready() && lit_pixels(scene.frame()) == 0);
+    scene.advance_to_next_text();
+    scene.finish_script_wait();
+    CHECK(scene.advance_to_next_text() && scene.current_line() == "S");
+    scene.draw(-1);
+    const auto story_frame = scene.frame();
+
+    for (const auto effect : {dc4scene::DcpcMenuExit::TitleLoad, dc4scene::DcpcMenuExit::SlotLoad,
+                              dc4scene::DcpcMenuExit::QuickLoad}) {
+        CHECK(scene.start_dcpc_menu_exit(title_frame, effect));
+        dc4ui::Dc2pcMenuTransition presentation;
+        presentation.start_custom_outgoing(title_frame, 0, 0,
+            [&](uint32_t ms) { return scene.update_classic_menu_exit(ms); },
+            [&](std::vector<uint8_t>* frame) { scene.draw_classic_menu_exit(frame); });
+        std::vector<uint8_t> frame;
+        CHECK(!presentation.update(160));
+        CHECK(presentation.draw(&frame));
+        const size_t lit = lit_pixels(frame);
+        if (effect == dc4scene::DcpcMenuExit::TitleLoad) {
+            CHECK(lit == full && frame != title_frame);
+        } else {
+            CHECK(lit > 0 && lit < full);
+        }
+        CHECK(presentation.update(4000));
+        CHECK(presentation.draw(&frame) && lit_pixels(frame) == 0);
+        presentation.finish();
+        scene.draw(-1);
+        CHECK(scene.frame() == story_frame);
+        CHECK(!scene.waiting_for_time() && scene.current_line() == "S");
+    }
+}
+
+void dcpc_petal_regression(const fs::path& root) {
+    write_image(root / "GRP/BG/story.crx", 800, 600);
+    write_image(root / "GRP/SYSTEM/sacra01.crx", 256, 168);
+    write_image(root / "GRP/SYSTEM/sacra02.crx", 256, 168);
+    Script story;
+    story.bytes = {1, 0, 0, 0, 2, 0, 0, 0, 0x63, 0x21};
+    story.string(0x2E, "bg\\story");
+    story.bytes.insert(story.bytes.end(), {0x2B, 1, 5, 0x4C, uint8_t('D' ^ 0xFF), 0});
+    story.bytes.insert(story.bytes.end(), {0x2B, 4, 5, 0x4C, uint8_t('N' ^ 0xFF), 0});
+    story.bytes.insert(story.bytes.end(), {0x2B, 0, 0, 0x4C, uint8_t('C' ^ 0xFF), 0, 0});
+    const auto path = root / "MES/story.mes";
+    write_file(path, story.bytes);
+
+    dc4scene::SceneRunner scene(root.string());
+    scene.set_animation_enabled(true);
+    scene.set_visual_effects_enabled(false);
+    CHECK(scene.load_script(path.string()));
+    for (const auto* line : {"D", "N"}) {
+        CHECK(scene.advance_to_next_text() && scene.current_line() == line);
+        scene.draw(-1);
+        const auto without_petals = scene.frame();
+        scene.update(3600);
+        scene.draw(-1);
+        CHECK(scene.frame() == without_petals);
+
+        scene.set_visual_effects_enabled(true);
+        scene.update(3600);
+        scene.draw(-1);
+        CHECK(scene.frame() != without_petals);
+        const auto with_petals = scene.frame();
+        scene.update(40);
+        scene.draw(-1);
+        CHECK(scene.frame() != with_petals);
+
+        scene.set_visual_effects_enabled(false);
+        scene.draw(-1);
+        CHECK(scene.frame() == without_petals);
+    }
+
+    std::vector<uint8_t> snapshot;
+    CHECK(scene.capture_state(&snapshot));
+    dc4scene::SceneRunner restored(root.string());
+    restored.set_animation_enabled(true);
+    restored.set_visual_effects_enabled(false);
+    CHECK(restored.restore_state(snapshot) && restored.current_line() == "N");
+    restored.draw(-1);
+    const auto restored_background = restored.frame();
+    restored.set_visual_effects_enabled(true);
+    restored.update(3600);
+    restored.draw(-1);
+    CHECK(restored.frame() != restored_background);
+
+    CHECK(restored.advance_to_next_text() && restored.current_line() == "C");
+    restored.draw(-1);
+    CHECK(restored.frame() == restored_background);
+}
+
+void dcpc_config_panel_regression(const fs::path& root) {
+    write_image(root / "GRP/SYSTEM/charsel.crx", 24, 32);
+    write_image(root / "GRP/SYSTEM/config.crx", 12, 12);
+    write_image(root / "GRP/SYSTEM/conchip.crx", 32, 32);
+    write_image(root / "GRP/SYSTEM/advchip.crx", 80, 80);
+    Script sidebar;
+    sidebar.bytes = {1, 0, 0, 0, 2, 0, 0, 0, 0x63, 0x21};
+    sidebar.words(0x53, 496, 0, 0, 0);
+    sidebar.words(0x52, 80, 80, 1, 1);
+    sidebar.words(0x4F, 496, 0, 576, 80);
+    sidebar.string(0x3B, "config");
+    sidebar.bytes.push_back(0);
+    write_file(root / "MES/advmenu.mes", sidebar.bytes);
+
+    Script option;
+    option.bytes = {1, 0, 0, 0, 2, 0, 0, 0, 0x63, 0x21};
+    option.string(0x32, "menu2");
+    option.string(0x2E, "system\\config");
+    option.string(0x2F, "system\\conchip");
+    option.string(0x30, "system\\charsel");
+    option.words(0x4F, 32, 32, 64, 64);
+    option.string(0x3B, "sysvoice");
+    option.words(0x50, 32, 32, 32, 32);
+    option.words(0x52, 24, 8, 1, 99);
+    option.words(0x4F, 400, 64, 520, 96);
+    option.string(0x3B, "menu2");
+    option.words(0x50, 410, 500, 31, 99);
+    option.words(0x52, 7, 0, 0, 5);
+    option.words(0x50, 410, 80, 410, 80);
+    option.words(0x52, 24, 4, 1, 2);
+    option.words(0x50, 410, 76, 410, 76);
+    option.words(0x52, 8, 16, 1, 6);
+    option.bytes.insert(option.bytes.end(), {0x0A, 0, 0});
+    option.string(0x32, "sysvoice");
+    option.words(0x53, 136, 136, 0, 8);
+    option.words(0x52, 24, 32, 2, 1);
+    option.bytes.insert(option.bytes.end(), {0x17, 0, 0});
+    option.words(0x4F, 136, 136, 160, 160);
+    option.string(0x3B, "return");
+    option.string(0x3C, "return");
+    option.bytes.insert(option.bytes.end(), {0x0A, 0, 0});
+    option.string(0x32, "return");
+    option.string(0x3B, "menu2");
+    option.string(0x32, "adv_return");
+    option.string(0x37, "advmenu");
+    option.bytes.push_back(0);
+    const auto path = root / "MES/option.mes";
+    write_file(path, option.bytes);
+
+    dc4scene::SceneRunner scene(root.string());
+    CHECK(scene.load_ui_script(path.string()));
+    CHECK(scene.load_script(path.string()));
+    CHECK(!scene.advance_to_next_text() && scene.waiting_for_time());
+    CHECK(scene.handle_slider_touch(0, 663, 96));
+    CHECK(scene.handle_slider_touch(1, 663, 96));
+    CHECK(scene.variable(99, 7) == 3);
+
+    const auto green = [](int x, int y) { return (y * dc4scene::kScreenW + x) * 4 + 1; };
+    scene.draw(-1);
+    const auto config = scene.frame();
+    CHECK(config[green(208, 42)] == 50);
+    CHECK(config[green(666, 94)] == 50);
+
+    CHECK(scene.jump_to_label("sysvoice"));
+    CHECK(!scene.advance_to_next_text() && scene.waiting_for_time());
+    CHECK(!scene.hit_test(208, 48));
+    CHECK(!scene.handle_slider_touch(0, 693, 96));
+    const auto* choice = scene.hit_test(330, 170);
+    CHECK(choice && *choice == "return");
+
+    scene.draw(-1);
+    CHECK(scene.frame()[green(330, 170)] == 50);
+    CHECK(scene.frame()[green(208, 42)] == config[green(208, 42)]);
+    CHECK(scene.frame()[green(666, 94)] == config[green(666, 94)]);
+    CHECK(scene.handle_dc2pc_back());
+    scene.advance_to_next_text();
+    CHECK(scene.last_error().empty());
+    scene.draw(-1);
+    CHECK(scene.frame() == config);
+
+    write_image(root / "GRP/BG/story.crx", 800, 600);
+    write_image(root / "GRP/BST/character.crx", 64, 96);
+    write_image(root / "GRP/SYSTEM/messwin.crx", 760, 384);
+    Script story;
+    story.bytes = {1, 0, 0, 0, 2, 0, 0, 0, 0x63, 0x21};
+    story.bytes.insert(story.bytes.end(), {0x25, 0, 0});
+    story.string(0x46, "system\\messwin");
+    story.string(0x2E, "bg\\story");
+    story.bytes.insert(story.bytes.end(), {0x4C, uint8_t('A' ^ 0xFF), 0});
+    story.words(0x60, 230, 120, 0, 0);
+    story.string(0x33, "bst\\character");
+    story.bytes.insert(story.bytes.end(), {0x4C, uint8_t('B' ^ 0xFF), 0, 0});
+    const auto story_path = root / "MES/story.mes";
+    write_file(story_path, story.bytes);
+
+    scene.set_animation_enabled(true);
+    CHECK(scene.show_message_window("SYSTEM/messwin.crx"));
+    CHECK(scene.load_script(story_path.string()));
+    scene.set_window_opacity(100);
+    scene.set_variable(9, 0, 2);
+    scene.set_variable(9, 1, 23);
+    scene.set_variable(9, 2, 6);
+    const auto red = [](int x, int y) { return (y * dc4scene::kScreenW + x) * 4; };
+    const auto character = red(496, 192);
+    const auto message = red(300, 500) + 2;
+    const auto date = red(232, 22);
+    CHECK(scene.advance_to_next_text() && scene.current_line() == "A");
+    scene.set_message_visible(false);
+    scene.draw(-1);
+    const auto background = scene.frame();
+    scene.set_message_visible(true);
+    CHECK(scene.advance_to_next_text() && scene.current_line() == "B" && scene.sprite(0).visible);
+    scene.draw(-1);
+    const auto full = scene.frame();
+    CHECK(full[character] != background[character]);
+    CHECK(full[message] != background[message]);
+
+    CHECK(scene.set_sidebar_visible(true));
+    scene.draw(-1);
+    const auto open_sidebar = scene.frame();
+    CHECK(open_sidebar[character] == 3 * background[character] / 4);
+    CHECK(open_sidebar[message] == 3 * background[message] / 4);
+    CHECK(open_sidebar[date] < background[date] && open_sidebar[date] > 40);
+    CHECK(open_sidebar[green(780, 24)] == 50);
+    scene.update(320);
+    scene.draw(-1);
+    CHECK(scene.frame() == open_sidebar);
+    scene.set_variable(99, 10, 0);
+    scene.draw(-1);
+    CHECK(scene.frame()[character] == background[character] && scene.frame()[message] == background[message]);
+    scene.set_variable(99, 10, 1);
+
+    const auto position = scene.script_position();
+    CHECK(scene.set_sidebar_visible(false));
+    scene.draw(-1);
+    CHECK(scene.animating());
+    for (const auto pixel : {character, message})
+        CHECK(scene.frame()[pixel] == (5 * open_sidebar[pixel] + 3 * full[pixel]) / 8);
+    scene.update(320);
+    scene.draw(-1);
+    CHECK(scene.frame() == full && !scene.animating());
+    CHECK(scene.current_line() == "B" && scene.script_position() == position);
+
+    scene.set_visual_effects_enabled(false);
+    CHECK(scene.set_sidebar_visible(true));
+    CHECK(scene.set_sidebar_visible(false));
+    scene.draw(-1);
+    CHECK(scene.frame() == full && !scene.animating());
+    scene.set_visual_effects_enabled(true);
+
+    CHECK(scene.open_dcpc_config());
+    CHECK(!scene.sprite(0).visible);
+    CHECK(!scene.advance_to_next_text() && scene.waiting_for_time());
+    scene.draw(-1);
+    CHECK(scene.frame()[character] == 0);
+    CHECK(scene.jump_to_label("adv_return"));
+    CHECK(scene.advance_to_next_text() && !scene.dcpc_config_active());
+    CHECK(scene.sprite(0).visible && scene.current_line() == "B" && scene.script_position() == position);
+    scene.draw(-1);
+    CHECK(scene.frame() == full);
+}
+
+void dcpc_game_startup(const fs::path& data, const std::string& overlay) {
+    dc4::configure_resources(data.string(), overlay);
+    dc4::set_language(overlay.empty() ? dc4::Language::Japanese : dc4::Language::Indonesian);
+    dc4::VoiceArchive archive;
+    dc4::AudioEngine mixer;
+    mixer.set_user_volume(dc4::AudioGroup::Bgm, 0);
+    mixer.set_user_volume(dc4::AudioGroup::Se, 0);
+    std::string error;
+    if (!archive.open(dc4::resolve_asset((data / "VOICE.DAT").string()), &error))
+        throw std::runtime_error(error);
+
+    dc4scene::SceneRunner scene(data.string());
+    scene.set_audio(&mixer, &archive);
+    scene.set_use_system_menu(false);
+    scene.set_animation_enabled(true);
+    constexpr const char* title_voice = "VOICE\\SYSTEM\\NEM\\SYSTEM01_N02.pcm";
+    int title_voice_requests = 0;
+    scene.set_observer([&](const dc4::MesCommand& raw, const std::string&) {
+        const auto command = dc4::mes_engine_command(raw);
+        if (command.opcode() == dc4::Opcode::VOICE && command.str == title_voice) ++title_voice_requests;
+    });
+    CHECK(scene.load_sheets((data / "MES/start.mes").string()));
+    CHECK(scene.load_ui_script((data / "MES/start.mes").string()));
+    if (!scene.load_script((data / "MES/start.mes").string())) {
+        throw std::runtime_error(scene.last_error());
+    }
+
+    const size_t frames = dc4::AudioEngine::kOutputRate / 4;
+    std::vector<int16_t> output(frames * 2);
+    bool title_voice_mixed = false;
+    auto tick = [&] {
+        const bool mixing_title = mixer.voice_playing() && title_voice_requests > 0;
+        if (mixing_title) CHECK(scene.variable(99, 249) == 0);
+        mixer.render_pcm(output.data(), frames);
+        if (mixing_title && std::any_of(output.begin(), output.end(), [](int16_t sample) { return sample != 0; }))
+            title_voice_mixed = true;
+        scene.update(250);
+        if (!scene.waiting_for_time()) scene.advance_to_next_text();
+        if (!scene.last_error().empty()) throw std::runtime_error(scene.last_error());
+    };
+    for (int i = 0; i < 120 && scene.pending_movie().empty() && !scene.scene_ended(); ++i) {
+        tick();
+    }
+    if (scene.pending_movie() != "op.mpg") {
+        throw std::runtime_error("D.C.P.C. startup did not queue OP.MPG");
+    }
+    CHECK(title_voice_requests == 0);
+    CHECK(scene.current_line().empty());
+    dc4::MoviePlayer opening;
+    if (!opening.open(data.string(), scene.pending_movie(), nullptr, &error)) {
+        throw std::runtime_error(error);
+    }
+    opening.update(250);
+    CHECK(opening.decoded_frames() > 0);
+    if (overlay.empty()) {
+        for (int i = 0; i < 960 && !opening.finished(); ++i) opening.update(250);
+        CHECK(opening.finished());
+    } else {
+        CHECK(!opening.finished());
+    }
+    opening.close();
+    scene.finish_movie();
+    const auto* voice = archive.find(title_voice);
+    CHECK(voice);
+    if (voice) {
+        std::vector<uint8_t> bytes;
+        std::vector<int16_t> samples;
+        uint32_t rate = 0;
+        uint16_t channels = 0;
+        CHECK(archive.read_entry(*voice, &bytes, &error));
+        CHECK(dc4::decode_xpcm_pcm(bytes.data(), bytes.size(), &samples, &rate, &channels));
+        CHECK(!samples.empty() && rate == 44100 && channels == 1);
+    }
+
+    auto has_control = [&](const std::string& action) {
+        for (int y = 0; y < dc4scene::kScreenH; y += 12) {
+            for (int x = 160; x < 1120; x += 12) {
+                const auto* hit = scene.hit_test(x, y);
+                if (hit && *hit == action) return true;
+            }
+        }
+        return false;
+    };
+    for (int i = 0; i < 60 && !has_control("start") && scene.pending_movie().empty(); ++i) tick();
+    CHECK(has_control("start"));
+    CHECK(has_control("load"));
+    CHECK(title_voice_requests == 1);
+    CHECK(title_voice_mixed);
+    CHECK(scene.pending_movie().empty());
+    CHECK(!scene.replay_voice());
+
+    auto open_config = [&] {
+        if (!scene.open_dcpc_config()) throw std::runtime_error("Cannot open D.C.P.C. Config");
+        for (int i = 0; i < 100 && !has_control("return"); ++i) tick();
+        if (!scene.dcpc_config_active() || !has_control("return"))
+            throw std::runtime_error("D.C.P.C. Config did not show its Return control");
+    };
+    open_config();
+    CHECK(scene.variable(99, 7) == 25);
+    CHECK(scene.handle_slider_touch(0, 1028, 96));
+    CHECK(scene.handle_slider_touch(2, 845, 96));
+    CHECK(scene.handle_slider_touch(1, 845, 96));
+    CHECK(scene.variable(99, 7) == 0);
+    CHECK(scene.handle_dc2pc_back());
+    for (int i = 0; i < 100 && !has_control("start"); ++i) tick();
+    CHECK(has_control("start"));
+    CHECK(scene.variable(99, 7) == 0);
+    CHECK(scene.pending_movie().empty());
+
+    if (!scene.jump_to_label("start")) throw std::runtime_error("D.C.P.C. Start label missing");
+    scene.advance_to_next_text();
+    CHECK(scene.last_error().empty());
+    for (int i = 0; i < 100 && scene.current_line().empty(); ++i) tick();
+    CHECK(!scene.current_line().empty());
+    CHECK(dc4::save_lower(scene.script_name()) != "main.mes");
+
+    const auto first_line = scene.current_line();
+    scene.advance_to_next_text();
+    for (int i = 0; i < 100 && scene.current_line().empty(); ++i) tick();
+    const auto latest_line = scene.current_line();
+    const auto latest_pos = scene.script_position();
+    CHECK(!latest_line.empty() && latest_line != first_line);
+    CHECK(scene.browse_dialogue(-1) && scene.reviewing_dialogue());
+    CHECK(scene.displayed_line() == first_line);
+    CHECK(scene.browse_dialogue(1) && !scene.reviewing_dialogue());
+    CHECK(scene.displayed_line() == latest_line);
+    CHECK(scene.set_sidebar_visible(true));
+    CHECK(scene.sidebar_visible() && has_control(":option"));
+    CHECK(has_control(":ds") && has_control(":dl"));
+    CHECK(scene.set_sidebar_visible(false));
+
+    open_config();
+    CHECK(scene.handle_slider_touch(0, 1028, 96));
+    CHECK(scene.handle_slider_touch(1, 1028, 96));
+    CHECK(scene.variable(99, 7) == 30);
+    CHECK(scene.jump_to_label("return"));
+    for (int i = 0; i < 100 && scene.dcpc_config_active(); ++i) tick();
+    CHECK(!scene.dcpc_config_active());
+    CHECK(scene.variable(99, 7) == 30);
+    CHECK(scene.current_line() == latest_line && scene.script_position() == latest_pos);
+    CHECK(scene.browse_dialogue(-1) && scene.displayed_line() == first_line);
+}
+
 int main(int argc, char** argv) {
     try {
         const fs::path root = fs::current_path() / "scene-test-data" /
             std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+        if (argc > 2 && std::string(argv[1]) == "--dcpc-startup") {
+            dcpc_game_startup(argv[2], argc > 3 ? argv[3] : "");
+            std::cout << (failures ? "D.C.P.C. startup FAILED\n" : "D.C.P.C. startup passed\n");
+            return failures ? 1 : 0;
+        }
         if (argc > 2 && std::string(argv[1]) == "--dalsegno-native-save") {
             dalsegno_native_save_regressions(argv[2]);
             std::cout<<(failures?"Dal Segno native saves FAILED\n":"Dal Segno native saves passed\n");
@@ -2583,6 +3797,15 @@ int main(int argc, char** argv) {
         dc4_implicit_sprite_pivot_regressions(root);
         dc4_cutin_visibility_regressions(root);
         dc2dm_scene_regressions(root);
+        dcpc_startup_regressions(root / "dcpc");
+        dcpc_replay_progress_regression(root / "dcpc-replay-progress");
+        dcpc_route_clear_regression(root / "dcpc-route-clear");
+        dcpc_replay_page_regression(root / "dcpc-replay-page");
+        dcpc_native_choice_regression(root / "dcpc-native-choice");
+        dcpc_dialogue_history_regression(root / "dcpc-dialogue-history");
+        dcpc_title_transition_regression(root / "dcpc-title-transition");
+        dcpc_petal_regression(root / "dcpc-petals");
+        dcpc_config_panel_regression(root / "dcpc-config-panel");
         sakuramusubi_text_regressions(root);
         if (const char* data = std::getenv("DC2DM_DATA")) dc2dm_game_regressions(data, root);
         if (argc > 1) game_round_trip(argv[1], root);

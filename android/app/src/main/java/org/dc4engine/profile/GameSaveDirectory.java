@@ -84,6 +84,10 @@ public final class GameSaveDirectory {
 
     public static File resolve(File gameRoot, File gamePath, File advData) {
         GameProfile detected = GameProfileRegistry.resolveProfile(advData != null ? advData : gameRoot, null);
+        if (DcPlusCommunicationProfile.ID.equals(detected.getId())) {
+            File target = dcpcSaveDirectory(advData != null ? advData : gameRoot);
+            return target != null && (target.isDirectory() || target.mkdir() || target.isDirectory()) ? target : null;
+        }
         List<File> candidates = new ArrayList<>();
         // Priority 1: Inside AdvData (e.g. AdvData/SAVEDATA, AdvData/savedata)
         if (advData != null) {
@@ -110,8 +114,18 @@ public final class GameSaveDirectory {
         if (bestDir != null && bestScore > 0) return bestDir;
         if (bestDir != null) return bestDir;
 
-        // Default: Create inside AdvData using the active GameProfile's preferred directory
-        String prefSub = detected.getSaveSubdir();
+        return profileDirectory(gameRoot, advData, detected);
+    }
+
+    public static File dcpcSaveDirectory(File dataDir) {
+        if (dataDir == null) return null;
+        File originalData = GameDataFiles.child(GameDataFiles.gameRoot(dataDir), "AdvData");
+        File base = originalData.isDirectory() ? originalData : dataDir;
+        return GameDataFiles.child(base, GameProfileRegistry.getProfileById(DcPlusCommunicationProfile.ID).getSaveSubdir());
+    }
+
+    private static File profileDirectory(File gameRoot, File advData, GameProfile profile) {
+        String prefSub = profile.getSaveSubdir();
         if (advData != null) {
             File prefInside = new File(advData, prefSub);
             if (prefInside.isDirectory() || prefInside.mkdirs()) return prefInside;

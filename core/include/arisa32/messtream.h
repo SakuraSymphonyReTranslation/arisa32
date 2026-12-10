@@ -16,6 +16,7 @@ struct MesCommand {
     bool dc2dm = false;
     bool ds = false;
     bool dsif = false;
+    bool dcpc = false;
     CmdKind kind = CmdKind::Nop;
     uint32_t pos = 0;      // offset of the opcode byte within `code`
     uint8_t op = 0;
@@ -23,6 +24,7 @@ struct MesCommand {
     uint8_t p1 = 0, p2 = 0;             // Param2 / ParamStr param
     uint16_t words[4] = {};             // Words4
     std::string str;                    // Str / ParamStr / Text (decoded)
+    std::string dcpc_second_sprite;
     size_t size = 0;                    // total bytes consumed incl. opcode
     Opcode opcode() const { return static_cast<Opcode>(op); }
     bool classic_dc2() const { return dc2pc || dc2ty || dc2fl || dc2sc; }

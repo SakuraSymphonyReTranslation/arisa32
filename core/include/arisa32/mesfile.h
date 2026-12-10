@@ -17,6 +17,7 @@ enum class MesDialect {
     ClassicDC2, // DC2PC, DC2SC, DC2TY, DC2FL (4-byte label table, pos=2)
     ClassicDM,  // DC2DM (6-byte label table, version 0x009D72, pos=3)
     Modern,     // DC3, DC4, DC4PH (6-byte label table, pos=3)
+    DCPC,
 };
 
 struct MesFile {

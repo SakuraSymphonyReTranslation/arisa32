@@ -40,7 +40,7 @@ public final class Arisa32Activity {
     private native String dc4BackOrSidemenu(boolean slots,boolean backlog);
     private native void dc4RenderPreview(Bitmap target);
     private native String dc4SlotsOpen(boolean loading,boolean latest,boolean quick);
-    private native void dc4SlotInfo(int index,boolean occupied,String date,String title,Bitmap thumbnail,int icon);
+    private native void dc4SlotInfo(int index,boolean occupied,String date,String title,Bitmap thumbnail,int icon,String dcpcSavePath);
     private native boolean dc4SlotsFrame(Bitmap target);
     private native String dc4SlotsTouch(int action,int x,int y);
     private native String dc4OpenMenu(String name);
@@ -71,7 +71,7 @@ public final class Arisa32Activity {
         String key=SaveMetadata.script(save,false).toLowerCase(Locale.ROOT);
         String title=titles.get(key);check(title!=null,"scenario title: "+key);
         String date=new SimpleDateFormat("yyyy-MM-dd HH:mm",Locale.ROOT).format(new Date(SaveMetadata.timestamp(save)));
-        dc4SlotInfo(index,true,date,title,null,-1);
+        dc4SlotInfo(index,true,date,title,null,-1,null);
     }
     private void clickRow(int x,int y,String expected) {
         dc4SlotsTouch(0,x,y);String action=dc4SlotsTouch(1,x,y);

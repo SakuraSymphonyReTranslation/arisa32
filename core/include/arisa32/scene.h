@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <array>
 #include <deque>
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <set>
@@ -34,8 +35,22 @@
 
 namespace dc4scene {
 
+enum class DcpcMenuExit { TitleLoad, SlotLoad, QuickLoad };
+
 constexpr int kScreenW = 1280;
 constexpr int kScreenH = 720;
+constexpr int kDcpcCanvasW = 800;
+constexpr int kDcpcCanvasH = 600;
+constexpr int kDcpcViewportW = kScreenH * kDcpcCanvasW / kDcpcCanvasH;
+constexpr int kDcpcViewportLeft = (kScreenW - kDcpcViewportW) / 2;
+constexpr int kDcpcSaveIconCount = 18;
+
+struct DcpcSaveMetadata {
+    int character_icon = -1;
+    std::u16string story_date;
+    std::u16string timestamp;
+};
+DcpcSaveMetadata read_dcpc_save_metadata(const std::string& path);
 
 // Decodes a byte string in code page 932 to UTF-16. Windows uses
 // ::MultiByteToWideChar; other platforms install their own decoder through
@@ -258,6 +273,8 @@ struct UiButton {
     bool has_knob = false;
     UiChip knob[2];
     UiChip slider_caption;
+    std::array<int, 4> slider_stops{};
+    std::string system_voice;
 };
 
 // Message-window layout, measured against a 1:1 (1280x720) real screenshot.
@@ -303,8 +320,9 @@ public:
     // Seed the first authored DC2DM transition after load_script, before advance.
     bool seed_dc2dm_presentation(const std::vector<uint8_t>& rgba);
     bool start_dc2ty_title_exit(const std::vector<uint8_t>& outgoing, int parameter = 4);
-    bool update_dc2ty_title_exit(uint32_t elapsed_ms);
-    void draw_dc2ty_title_exit(std::vector<uint8_t>* outgoing);
+    bool start_dcpc_menu_exit(const std::vector<uint8_t>& outgoing, DcpcMenuExit effect);
+    bool update_classic_menu_exit(uint32_t elapsed_ms);
+    void draw_classic_menu_exit(std::vector<uint8_t>* outgoing);
     // After seeding presentation, adopt the title asset the host kept playing on channel 0.
     bool seed_dc2dm_bgm(const std::string& asset);
     bool jump_to_label(std::string label);
@@ -315,7 +333,16 @@ public:
     void set_auto_save_path(std::string path) { auto_save_path_=std::move(path); }
     const std::string& pending_movie() const { return pending_movie_; }
     bool is_effect_movie() const { return pending_movie_is_effect_; }
-    void finish_movie() { pending_movie_.clear(); pending_movie_is_effect_ = false; }
+    void finish_movie();
+    bool open_dcpc_title();
+    bool return_to_dcpc_title();
+    bool dcpc_config_active() const;
+    bool open_dcpc_config();
+    bool dcpc_gallery_active() const { return dcpc_gallery_active_; }
+    uint32_t dcpc_gallery_revision() const { return dcpc_gallery_revision_; }
+    const Image* dcpc_gallery_image();
+    bool load_dcpc_gallery_progress(const std::string& directory, std::string* error = nullptr);
+    void load_dcpc_system_voice(const std::string& directory);
     // Hosts keep updating while a script wait is pending, then advance once
     // script_ready() is true. Input can finish a skippable wait/credit sequence.
     bool waiting_for_time() const {
@@ -350,13 +377,13 @@ public:
 
     const std::string& current_line() const { return current_line_; }
     const std::string& speaker() const { return speaker_; }
-    // DC2PC's textbox history is a presentation cursor; the live VM stays put.
+    // The history cursor does not move the live VM.
     bool browse_dialogue(int direction);
     bool reviewing_dialogue() const { return dialogue_cursor_ >= 0; }
     void return_to_dialogue() { dialogue_cursor_ = -1; }
     const std::string& displayed_line() const;
     const std::string& displayed_speaker() const;
-    bool set_sidebar_visible(bool visible);
+    bool set_sidebar_visible(bool visible, bool animate_close = true);
     bool handle_dc2pc_back();
     bool sidebar_visible() const { return sidebar_visible_; }
     bool scene_ended() const { return scene_end_; }
@@ -434,7 +461,7 @@ public:
     void start_dalsegno_fade_from_black(int frames = 24);
     float camera_scale() const { return camera_scale_; }
     // Native .dat saves for supported games; snapshots for legacy/checkpoints.
-    bool save_state(const std::string& path);
+    bool save_state(const std::string& path, int dcpc_save_icon = -1);
     bool load_state(const std::string& path);
     bool save_load_allowed() const;
     // Restore normal persistence when a supported replay returns to its menu.
@@ -471,6 +498,7 @@ public:
 
     // Returns the action tag of the widget under (x, y), or nullptr.
     const std::string* hit_test(int x, int y) const;
+    void play_dcpc_button_voice(int x, int y);
 
     // Test hooks.
     void dump_sprites() const;
@@ -480,6 +508,7 @@ public:
     bool load_grp_crx(const std::string& rel, Image* out, std::string* err) const;
 
 private:
+    bool capture_state(std::vector<uint8_t>* bytes, std::string* error, int dcpc_save_icon);
     bool mes_exists(const std::string& name) const;
     void load_slot(int slot, const std::string& raw);
     void load_bst(int idx, const std::string& name, int slot);
@@ -492,12 +521,16 @@ private:
     void release_dc2dm_sprite(size_t index);
     bool load_bst_expression(int idx, const std::string& name);
     void load_preload(int slot, const std::string& name);
-    void load_layer(int layer, const std::string& path);
+    bool load_layer(int layer, const std::string& path);
     void load_sheet(int id, const std::string& path);
+    void load_dcpc_sheet(int slot, const std::string& path);
     void set_sprite_transform(uint16_t scale_pct, uint16_t x, uint16_t y,
                               uint16_t mode);
     void draw_message_window(int reveal_chars);
     void load_dc2pc_sidebar();
+    void draw_dcpc_sidebar_date();
+    void load_classic_dialogue_buttons(dc4::MesStream& stream);
+    bool dcpc_dialogue_available() const;
     void reset_dialogue_history();
     void record_dialogue();
     void blit_chip(const UiChip& ch, int alpha);
@@ -505,8 +538,8 @@ private:
     void draw_choices();
     void draw_dalsegno_choices();
     void load_dc2pc_choices(dc4::MesStream& stream);
-    void draw_dc2pc_choices();
-    UiButton dc2pc_choice_button(size_t index) const;
+    void draw_classic_choices();
+    UiButton classic_choice_button(size_t index) const;
     void apply_camera(uint16_t mode, uint16_t scale_pct, uint16_t x, uint16_t y);
     void apply_dalsegno_camera(uint16_t mode, uint16_t scale_pct, uint16_t x, uint16_t y,
                                uint16_t duration_override = 0);
@@ -546,6 +579,10 @@ private:
     void snapshot_for_transition();
     void draw_transition(uint8_t* dst);
     void compose_scene();
+    void prepare_classic_transition(int mode);
+    void begin_classic_transition(int mode);
+    void wait_for_classic_transition();
+    void blend_classic_crossfade();
     void start_dc2pc_transition(int mode);
     void update_dc2pc_transition(uint32_t elapsed_ms);
     void finish_dc2pc_transition();
@@ -608,10 +645,62 @@ private:
     bool restore_dc2pc_pc_save(const std::vector<uint8_t>& bytes, std::string* error,
                                bool ty = false, bool fl = false, bool sc = false);
     bool restore_dc2dm_pc_save(const std::vector<uint8_t>& bytes, std::string* error);
+    bool capture_dcpc_pc_save(std::vector<uint8_t>* bytes, std::string* error,
+                              int icon = -1, const dc4::MesCommand* autosave = nullptr);
+    bool restore_dcpc_pc_save(const std::vector<uint8_t>& bytes, std::string* error);
+    void set_dcpc_story_date(bool use_script_date);
+    void track_dcpc_checkpoint(const dc4::MesCommand& marker);
+    void stage_dcpc_autosave(const dc4::MesCommand& marker);
+    void write_dcpc_autosave();
     bool capture_dalsegno_pc_save(std::vector<uint8_t>* bytes, std::string* error);
     bool restore_dalsegno_pc_save(const std::vector<uint8_t>& bytes, std::string* error);
     void reset_restore_transients();
     bool dispatch_timing_command(const dc4::MesCommand& c);
+    bool dispatch_dcpc_command(const dc4::MesCommand& c);
+    static constexpr std::array<uint16_t, 3> kDcpcReplayRouteIndices{26, 31, 32};
+    static constexpr std::array<uint16_t, 14> kDcpcClearIndices{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 58};
+    struct DcpcGalleryProgress {
+        std::array<uint8_t, 512> cg{};
+        std::array<uint8_t, dc4::kDcpcReplayFlagCount> replay{};
+        std::array<uint8_t, kDcpcReplayRouteIndices.size()> routes{};
+        std::array<uint8_t, kDcpcClearIndices.size()> clears{};
+
+        bool merge(const DcpcGalleryProgress& source);
+    };
+    void reset_dcpc_gallery();
+    void load_dcpc_gallery_catalogue();
+    void load_dcpc_gallery_image(const std::string& reference);
+    int dcpc_cg_id(const std::string& name);
+    void award_dcpc_cg(const std::string& name);
+    int dcpc_replay_id(std::string name);
+    void award_dcpc_replay(const std::string& script);
+    void unlock_dcpc_gallery_flag(uint16_t bank, uint16_t id, uint8_t& flag);
+    void merge_dcpc_replay_routes();
+    bool merge_dcpc_clear_progress();
+    bool persist_dcpc_clear_progress();
+    bool update_dcpc_clear_save(const std::filesystem::path& path);
+    void merge_dcpc_gallery_progress();
+    void clear_dcpc_legacy_gallery_flags(dc4::MesVmSnapshot& vm) const;
+    static DcpcGalleryProgress read_dcpc_gallery_system(const std::string& path);
+    void set_dcpc_petals(int mode, int density);
+    bool dcpc_petals_visible() const;
+    void update_dcpc_petals(uint32_t elapsed_ms);
+    void draw_dcpc_petals();
+    void start_dcpc_sidebar_return(std::vector<uint8_t> outgoing);
+    void start_dcpc_transition(int mode, int parameter);
+    void draw_dcpc_screen_effect();
+    void start_dcpc_pan(const dc4::MesCommand& c);
+    void update_dcpc_pan(uint32_t elapsed_ms);
+    void finish_dcpc_pan();
+    void apply_dcpc_sprite_command(const dc4::MesCommand& c, bool decode = true);
+    bool resume_dcpc_config();
+    void retain_dcpc_config_controls();
+    bool configure_dcpc_slider(UiButton& button, const UiChip& chip, int kind);
+    bool touch_dcpc_slider(int action, int x, int y);
+    const UiButton* dc2pc_button_at(int x, int y) const;
+    void persist_dcpc_system_voice();
+    std::array<UiChip, 2> dcpc_slider_chips(const UiButton& button) const;
+    void sync_dcpc_audio();
     void sync_minigame();
     bool dispatch_flow_command(const dc4::MesCommand& c, size_t& transfers);
     bool dispatch_ui_chip_command(const dc4::MesCommand& c);
@@ -624,6 +713,7 @@ private:
     bool dispatch_sprite_command(const dc4::MesCommand& c);
     bool dispatch_camera_command(const dc4::MesCommand& c);
     bool dispatch_text_command(const dc4::MesCommand& c);
+    std::string expand_dcpc_given_name(std::string text);
     bool replay_action_disabled(const std::string& action) const;
 
     using SakuraParticle = SakuraSystem::Particle;
@@ -679,6 +769,7 @@ private:
     int dialogue_font_size_ = 22;
     bool dc4_replay_profile_ = false;
     static constexpr double kDc2dmVoiceWait = -2;
+    static constexpr double kDcpcGalleryClickWait = -3;
     bool dc2dm_voice_audible() const;
     double script_wait_ms_ = 0;
     std::unique_ptr<Dc2dmMinigame> minigame_;
@@ -790,6 +881,47 @@ private:
     unsigned ds_counter_ticks_ = 0;
     MesWinLayout layout_;
     bool dc2pc_ui_ = false;
+    bool dcpc_ui_ = false;
+    bool dcpc_gallery_script_ = false;
+    bool dcpc_gallery_active_ = false;
+    uint32_t dcpc_gallery_revision_ = 0, dcpc_gallery_image_revision_ = 0;
+    Image dcpc_gallery_image_;
+    DcpcGalleryProgress dcpc_gallery_progress_;
+    DcpcGalleryProgress dcpc_legacy_gallery_flags_;
+    bool dcpc_clear_progress_pending_ = false;
+    std::vector<std::string> dcpc_cg_names_;
+    std::map<std::string, uint16_t> dcpc_cg_ids_;
+    std::map<std::string, uint16_t> dcpc_replay_ids_;
+    std::string dcpc_given_name_;
+    std::array<int16_t, 4> dcpc_sprite_positions_{};
+    std::array<int16_t, 2> dcpc_background_offset_{};
+    struct DcpcPan {
+        Image scaled_background;
+        std::array<int16_t, 2> from{}, to{};
+        int step = 0, blend = 0;
+        uint32_t elapsed_ms = 0, duration_ms = 0;
+    } dcpc_pan_;
+    struct DcpcPetals {
+        struct Particle {
+            int x, y, fall, sway, phase, phase_step;
+            int row, cell = 0, frame_ticks, elapsed_ticks = 0;
+        };
+        int mode = 0, density = 0;
+        uint32_t elapsed_ms = 0;
+        std::array<std::vector<Image>, 6> frames;
+        std::vector<Particle> particles;
+    } dcpc_petals_;
+    bool dcpc_title_hold_ = false;
+    int dcpc_sheet_slot_ = -1;
+    int dcpc_checkpoint_ = -1;
+    std::vector<uint16_t> dcpc_history_;
+    std::vector<uint8_t> dcpc_auto_native_, dcpc_auto_snapshot_;
+    bool dcpc_settings_initialized_ = false;
+    static constexpr uint16_t kDcpcSystemVoiceIndex = 85;
+    static constexpr int kDcpcLastSystemVoice = 18;
+    std::filesystem::path dcpc_system_voice_path_;
+    int dcpc_saved_system_voice_ = 0;
+    std::vector<uint8_t> dcpc_config_return_;
     std::vector<UiButton> dc2pc_scene_buttons_;
     std::string dc2pc_back_label_;
     bool dc2pc_button_wait_ = false;
@@ -798,6 +930,7 @@ private:
     size_t dc2dm_toolbar_count_ = 0;
     bool sidebar_visible_ = false;
     bool sidebar_replay_ = false;
+    std::vector<uint8_t> dcpc_sidebar_background_;
     UiChip sidebar_background_;
     std::vector<UiButton> sidebar_buttons_;
     struct ChoiceUi {
@@ -888,6 +1021,7 @@ private:
     bool dc2pc_present_pending_ = false, dc2pc_black_ = false;
     bool dc2ty_draw_pending_ = false;
     bool dc2pc_transition_active_ = false;
+    bool dcpc_menu_exit_ = false;
     int dc2pc_transition_mode_ = 0, dc2pc_transition_speed_ = 0;
     double dc2pc_transition_elapsed_ms_ = 0, dc2pc_transition_duration_ms_ = 0;
     struct Dc2tyCircleTile {

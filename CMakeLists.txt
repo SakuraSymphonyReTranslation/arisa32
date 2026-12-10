@@ -30,6 +30,7 @@ add_library(arisa32_core STATIC
     core/src/dc2dm_suit.cpp
     core/src/dc2dm_reversi.cpp
     core/src/log_screen.cpp
+    core/src/save_paths.cpp
     core/src/save_screen.cpp
     core/src/resource.cpp
     core/src/system_menu.cpp

@@ -387,6 +387,40 @@ public final class ProfileChecks {
     }
 
     private static void checkSupportedTitles(Path root) throws Exception {
+        Path game = root.resolve("renamed-title/AdvData");
+        mes(game, 0x2163, 3);
+        File data = game.toFile();
+        GameProfile dcpcProfile = GameProfileRegistry.resolveProfile(data, "Renamed title");
+        check("dcpc".equals(dcpcProfile.getId()), "D.C.P.C. script header identifies a renamed game");
+        check(dcpcProfile.matches(game.getParent().toFile(), null), "D.C.P.C. is detected from the game folder");
+        Path translation = Files.createDirectory(game.getParent().resolve("id_Data"));
+        check(dcpcProfile.matches(translation.toFile(), null), "D.C.P.C. overlay inherits the base profile");
+        mes(translation, 0x9969, 3);
+        check(!dcpcProfile.matches(translation.toFile(), "D.C.P.C."),
+                "D.C. II P.C. header takes precedence over a D.C.P.C. path hint");
+        Path original = root.resolve("original-dc/AdvData");
+        mes(original, 0x2063, 3);
+        check(!dcpcProfile.matches(original.toFile(), "D.C.P.C."),
+                "another classic script header does not select D.C.P.C.");
+        GameLibrary.Entry detected = new GameLibrary.Entry();
+        GameLibrary.detectTitle(data, detected);
+        check("dcpc".equals(detected.gameTitle.id), "library title follows the D.C.P.C. header");
+        File defaultSaves = GameSaveDirectory.resolve(game.getParent().toFile(), data, data);
+        check(defaultSaves.equals(game.resolve("SaveData").toFile()) && defaultSaves.isDirectory(),
+                "D.C.P.C. creates SaveData under AdvData");
+        Path originalSaves = game.resolve("sAvEdAtA");
+        Files.move(defaultSaves.toPath(), game.resolve("test-move"));
+        Files.move(game.resolve("test-move"), originalSaves);
+        Files.write(originalSaves.resolve("system.dat"), new byte[]{1});
+        Files.createDirectory(translation.resolve("SaveData"));
+        check(GameSaveDirectory.resolve(game.getParent().toFile(), data, data).equals(originalSaves.toFile()),
+                "D.C.P.C. reuses the original mixed-case SaveData");
+        check(GameSaveDirectory.dcpcSaveDirectory(translation.toFile()).equals(originalSaves.toFile()),
+                "D.C.P.C. language pack reuses AdvData saves");
+        check(Files.readAllBytes(originalSaves.resolve("system.dat"))[0] == 1,
+                "D.C.P.C. directory discovery preserves PC system data");
+        check(!Files.exists(game.resolve("arisa32-saves")), "D.C.P.C. does not create an alternate folder");
+
         String[][] fixtures = {
                 {"dc4", "dc4_start.mes"}, {"dc4ph", "dc4_asu20190506c.mes"},
                 {"dc3", "dc3_fixture.mes"}, {"dc3r", "dc3r_fixture.mes"}, {"dc3pp", "dc3pp_fixture.mes"},
@@ -764,7 +798,7 @@ public final class ProfileChecks {
             check(ds.resolveDefaultFont(outerData.toFile()).equals(outerFont.toFile()),
                     "Dal Segno fallback finds native font in the outer game directory");
             check(GameFonts.resolve(ds,fontData,"",fallbackFont.toFile()).equals(fallbackFont.toString()), "missing native font keeps MS Gothic fallback");
-            check(GameProfileRegistry.getAllProfiles().size() == 10, "all ten profiles registered");
+            check(GameProfileRegistry.getAllProfiles().size() == 11, "all eleven profiles registered");
             check(GameProfileRegistry.getAllStandardScanPaths().contains("Gamehub/DSIF/AdvData"), "DSIF scan path");
             check(GameProfileRegistry.getAllStandardScanPaths().contains("DC2PC/AdvData"), "DC2PC scan path");
             check(GameProfileRegistry.getAllStandardScanPaths().contains("Games/DC2DM/AdvData"), "DC2DM scan path");

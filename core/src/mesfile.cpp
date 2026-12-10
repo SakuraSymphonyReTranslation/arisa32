@@ -50,7 +50,7 @@ bool MesFile::load(const uint8_t* data, size_t size, std::string* err) {
 
     bool is_4byte = false;
     const uint16_t classic_ver = te4 + 2 <= size ? rd_u16(data + te4) : 0;
-    if (classic_ver == 0x9969 || classic_ver == 0x5F69 ||
+    if (classic_ver == kDcpcMesVersion || classic_ver == 0x9969 || classic_ver == 0x5F69 ||
         classic_ver == 0x9C69 || classic_ver == 0x6C69 || classic_ver == 0x3B69) {
         is_4byte = true;
     } else if (count == 0 && te4 + 2 <= size && data[te4] == 0x69) {
@@ -75,7 +75,9 @@ bool MesFile::load(const uint8_t* data, size_t size, std::string* err) {
     version = rd_u16(data + table_end);
     if (!is_4byte) version |= uint32_t(data[table_end + 2]) << 16;
 
-    if (is_4byte) {
+    if (is_4byte && version == kDcpcMesVersion) {
+        dialect = MesDialect::DCPC;
+    } else if (is_4byte) {
         dialect = MesDialect::ClassicDC2;
     } else if (table_end + 3 <= size && data[table_end] == 0x72 && data[table_end + 1] == 0x9D && data[table_end + 2] == 0x00) {
         dialect = MesDialect::ClassicDM;

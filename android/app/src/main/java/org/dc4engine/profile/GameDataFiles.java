@@ -1,6 +1,8 @@
 package org.dc4engine.profile;
 
 import java.io.File;
+import java.io.IOException;
+import java.io.RandomAccessFile;
 import java.util.Locale;
 
 public final class GameDataFiles {
@@ -31,6 +33,19 @@ public final class GameDataFiles {
         File adv = new File(dataRoot, "AdvData");
         if (!adv.isDirectory()) adv = new File(dataRoot, "Advdata");
         return adv.isDirectory() ? new File(adv, "MES") : mes;
+    }
+
+    static boolean hasClassicMesVersion(File script, int version) {
+        if (script == null || !script.isFile()) return false;
+        try (RandomAccessFile in = new RandomAccessFile(script, "r")) {
+            long labelCount = Integer.reverseBytes(in.readInt()) & 0xffff_ffffL;
+            long versionOffset = 4 + labelCount * 4;
+            if (labelCount > 0x100000 || versionOffset + 2 > in.length()) return false;
+            in.seek(versionOffset);
+            return (in.readUnsignedByte() | (in.readUnsignedByte() << 8)) == version;
+        } catch (IOException ignored) {
+            return false;
+        }
     }
 
     static boolean hasAnyFile(File dir, String... names) {

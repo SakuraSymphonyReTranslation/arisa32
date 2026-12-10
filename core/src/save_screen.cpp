@@ -1,4 +1,5 @@
 #include "arisa32/save_screen.h"
+#include "dcpc_menu_canvas.h"
 #include "arisa32/resource.h"
 
 #include <algorithm>
@@ -19,9 +20,37 @@ constexpr int kHeight = dc4scene::kScreenH;
 constexpr size_t kFrameBytes = size_t(kWidth) * kHeight * 4;
 constexpr int kPageSourceX[] = {2, 44, 86, 128, 170, 211, 253, 295, 337, 378};
 constexpr int kPageWidth[] = {41, 41, 41, 41, 40, 41, 41, 41, 40, 39};
+constexpr int kDcpcRows = 5;
+constexpr int kDcpcSpecialRows = 2;
+constexpr int kDcpcSlotX = 472, kDcpcSlotY = 152, kDcpcSlotW = 288;
+constexpr int kDcpcSlotH = 72, kDcpcRowStride = 80;
+constexpr int kDcpcIconX = 64, kDcpcIconY = 328, kDcpcIconSize = 56;
+constexpr int kDcpcIconColumns = 6, kDcpcIconStrideX = 64, kDcpcIconStrideY = 62;
+
+struct DcpcPageButton {
+    int x, width, source_x, step;
+};
+constexpr DcpcPageButton kDcpcPageButtons[] = {
+    {152, 48, 0, -3}, {200, 40, 48, -1}, {248, 40, 96, 1}, {288, 48, 144, 3}
+};
 
 bool contains(int x, int y, int left, int top, int right, int bottom) {
     return x >= left && x < right && y >= top && y < bottom;
+}
+
+int dcpc_row_at(int x, int y) {
+    if (!contains(x, y, kDcpcSlotX, kDcpcSlotY,
+                  kDcpcSlotX + kDcpcSlotW, kDcpcSlotY + kDcpcRows * kDcpcRowStride)) return -1;
+    const int offset = y - kDcpcSlotY;
+    return offset % kDcpcRowStride < kDcpcSlotH ? offset / kDcpcRowStride : -1;
+}
+
+int dcpc_page_button_at(int x, int y) {
+    for (int i = 0; i < int(std::size(kDcpcPageButtons)); ++i) {
+        const auto& button = kDcpcPageButtons[i];
+        if (contains(x, y, button.x, 464, button.x + button.width, 496)) return i;
+    }
+    return -1;
 }
 
 bool same_action(SaveAction a, SaveAction b) {
@@ -213,8 +242,11 @@ std::u16string dc2dm_timestamp(const std::u16string& text) {
 
 bool SaveScreen::load(const std::string& data_dir, std::string* error) {
     cancel_confirm();confirm_enabled_=true;
-    confirm_dialog_.load(data_dir);confirm_dialog_.set_language(language_);
+    const bool dcpc_game = dc4::is_dcpc_game(data_dir);
+    confirm_dialog_.load(data_dir);
+    confirm_dialog_.set_language(language_);
     loaded_ = false;
+    dcpc_ = false;
     save_back_ = {};
     load_back_ = {};
     save_back_later_ = {};
@@ -245,6 +277,17 @@ bool SaveScreen::load(const std::string& data_dir, std::string* error) {
     }
     page_ = std::clamp(page_, 0, page_count() - 1);
     choosing_icon_=false;selected_icon_=-1;
+    if (dcpc_game) {
+        if (!read_crx(data_dir, "save2.CRX", 800, 600, &save_back_, error) ||
+            !read_crx(data_dir, "load2.CRX", 800, 600, &load_back_, error) ||
+            !read_crx(data_dir, "save.CRX", 800, 600, &save_back_later_, error) ||
+            !read_crx(data_dir, "load.CRX", 800, 600, &load_back_later_, error) ||
+            !read_crx(data_dir, "savechip.CRX", 696, 455, &chip_, error) ||
+            !read_crx(data_dir, "saveicon.CRX", 448, 400, &system_goto_, error)) return false;
+        dcpc_ = loaded_ = true;
+        page_ = std::clamp(page_, 0, page_count() - 1);
+        return true;
+    }
     if(dc2pc_) {
         if(!read_crx(data_dir,"save_BG00.CRX",800,600,&save_back,error) ||
            !read_crx(data_dir,"load_BG00.CRX",800,600,&load_back,error) ||
@@ -286,6 +329,16 @@ bool SaveScreen::load(const std::string& data_dir, std::string* error) {
     system_goto_ = std::move(system_goto);
     loaded_ = true;
     return true;
+}
+
+int SaveScreen::page_count() const {
+    if (dcpc_) {
+        const int native_slots = kPageCount * kDcpcRows - kDcpcSpecialRows;
+        for (int index = kSlotCount - 1; index >= native_slots; --index) {
+            if (occupied_[size_t(index)]) return (index + kDcpcSpecialRows) / kDcpcRows + 1;
+        }
+    }
+    return dc2dm_ && (occupied_[97] || occupied_[98] || occupied_[99]) ? 11 : kPageCount;
 }
 
 void SaveScreen::set_mode(SaveMode mode) {
@@ -347,8 +400,18 @@ int SaveScreen::dc2dm_slot_index(int visible) const {
     return index >= 0 && index < slot_count() ? index : -1;
 }
 
+int SaveScreen::dcpc_slot_index(int visible) const {
+    const int index = page_ * kDcpcRows + visible - kDcpcSpecialRows;
+    return visible >= 0 && visible < kDcpcRows && index >= 0 && index < slot_count() ? index : -1;
+}
+
 SaveAction SaveScreen::visible_slot_action(int visible) const {
     if (visible < 0 || visible >= kSlotsPerPage) return {};
+    if (dcpc_ && page_ == 0 && visible < kDcpcSpecialRows) {
+        if (mode_ != SaveMode::Load) return {};
+        if (visible == 0) return automatic_ ? SaveAction{SaveActionType::AutoLoad} : SaveAction{};
+        return latest_ ? SaveAction{SaveActionType::LatestLoad} : SaveAction{};
+    }
     if (dalsegno_ && page_ == 0 && visible < 3) {
         if (visible == 2 && mode_ == SaveMode::Save) return {SaveActionType::QuickSave};
         if (mode_ != SaveMode::Load) return {};
@@ -369,12 +432,14 @@ SaveAction SaveScreen::visible_slot_action(int visible) const {
     }
     if (dc2pc_ && visible >= 5) return {};
     const int index = (dc2dm_ || dalsegno_) ? dc2dm_slot_index(visible)
-        : dc2pc_ ? dc2pc_slot_index(visible) : slot_index(page_, visible);
+        : dc2pc_ ? dc2pc_slot_index(visible)
+        : dcpc_ ? dcpc_slot_index(visible) : slot_index(page_, visible);
     if (index < 0 || (mode_ == SaveMode::Load && !occupied_[size_t(index)])) return {};
     return {SaveActionType::Slot, index};
 }
 
 int SaveScreen::slot_hit(int x, int y) const {
+    if (dcpc_) return dcpc_slot_index(dcpc_row_at(dcpc_canvas::native_x(x), dcpc_canvas::native_y(y)));
     if (dalsegno_) {
         for (int visible = 0; visible < kSlotsPerPage; ++visible) {
             const int left = visible < 5 ? 422 : 800, top = 80 + visible % 5 * 102;
@@ -407,8 +472,18 @@ int SaveScreen::slot_hit(int x, int y) const {
     return -1;
 }
 
+SaveAction SaveScreen::dcpc_hit_test(int x, int y) const {
+    const int nx = dcpc_canvas::native_x(x), ny = dcpc_canvas::native_y(y);
+    if (contains(nx, ny, 280, 520, 400, 552)) return {SaveActionType::Back};
+    const int button = dcpc_page_button_at(nx, ny);
+    if (button < 0) return visible_slot_action(dcpc_row_at(nx, ny));
+    const int count = page_count(), target = page_ + kDcpcPageButtons[button].step;
+    return {SaveActionType::Page, target < 0 ? count - 1 : target >= count ? 0 : target};
+}
+
 SaveAction SaveScreen::hit_test(int x, int y) const {
     if (!contains(x, y, 0, 0, kWidth, kHeight)) return {};
+    if (dcpc_) return dcpc_hit_test(x, y);
     const int slot = slot_hit(x, y);
     if (slot >= 0 && (mode_ == SaveMode::Save || occupied_[size_t(slot)]))
         return {SaveActionType::Slot, slot};
@@ -492,6 +567,7 @@ int SaveScreen::control_id(int x, int y) const {
     if (action.type == SaveActionType::None) return 0;
     if (action.type == SaveActionType::Slot) return 1 + action.index;
     if (action.type == SaveActionType::Page) {
+        if (dcpc_) return 101 + dcpc_page_button_at(dcpc_canvas::native_x(x), dcpc_canvas::native_y(y));
         if (dalsegno_) return x < 190 ? 101 : 102;
         if (dc2dm_) return x < 160 ? 101 : 102;
         if (contains(x, y, 772, 28, 798, 56)) return 101;
@@ -531,7 +607,8 @@ SaveAction SaveScreen::pointer_up(int x, int y) {
         if(accepted) {
             selected_icon_=icon;
             const bool occupied=pending_action_.type==SaveActionType::QuickSave?quick_:occupied_[size_t(pending_action_.index)];
-            if(!confirm_enabled_ || !confirm_dialog_.open(occupied?ConfirmKind::Overwrite:ConfirmKind::Save))
+            const auto kind = occupied && !dcpc_ ? ConfirmKind::Overwrite : ConfirmKind::Save;
+            if(!confirm_enabled_ || !confirm_dialog_.open(kind))
                 return finish_confirmation(true);
         } else if(back) {
             cancel_confirm();
@@ -574,7 +651,8 @@ SaveAction SaveScreen::activate(SaveAction released) {
     if (released.type == SaveActionType::Page) set_page(released.index);
     if (released.type == SaveActionType::Mode)
         set_mode(released.index == 1 ? SaveMode::Load : SaveMode::Save);
-    if(dc2pc_ && mode_==SaveMode::Save && (released.type==SaveActionType::Slot || released.type==SaveActionType::QuickSave)) {
+    if((dc2pc_ || dcpc_) && mode_==SaveMode::Save &&
+       (released.type==SaveActionType::Slot || released.type==SaveActionType::QuickSave)) {
         cancel_pointer();pending_action_=released;choosing_icon_=true;selected_icon_=-1;return {};
     }
 
@@ -606,6 +684,7 @@ void SaveScreen::draw(const std::vector<SaveSlot>& slots, int mouse_x, int mouse
                       bool down, const dc4scene::FontRenderer& font,
                       std::vector<uint8_t>* frame) const {
     if (!frame) return;
+    if (dcpc_) { draw_dcpc(slots, mouse_x, mouse_y, down, font, frame); return; }
     if (dalsegno_) { draw_dalsegno(slots, mouse_x, mouse_y, down, font, frame); return; }
     if (dc2dm_) { draw_dc2dm(slots, mouse_x, mouse_y, down, font, frame); return; }
     if(dc2pc_ && loaded_){draw_dc2pc(slots,mouse_x,mouse_y,down,font,frame);return;}
@@ -922,7 +1001,103 @@ void SaveScreen::draw_dc2dm(const std::vector<SaveSlot>& slots, int mx, int my, 
     if (confirming()) confirm_dialog_.draw(mx, my, down, font, frame);
 }
 
+void SaveScreen::draw_dcpc(const std::vector<SaveSlot>& slots, int mx, int my, bool down,
+                           const dc4scene::FontRenderer& font, std::vector<uint8_t>* frame) const {
+    using dcpc_canvas::frame_x;
+    using dcpc_canvas::frame_y;
+    using dcpc_canvas::blit;
+    frame->resize(kFrameBytes);
+    fill_rect(0, 0, dcpc_canvas::kLeft, kHeight, 0, frame);
+    fill_rect(frame_x(dcpc_canvas::kWidth), 0, dcpc_canvas::kLeft, kHeight, 0, frame);
+    const bool first_page = page_ == 0;
+    const auto& back = mode_ == SaveMode::Save
+        ? (first_page ? save_back_ : save_back_later_)
+        : (first_page ? load_back_ : load_back_later_);
+    blit(back, 0, 0, dcpc_canvas::kWidth, dcpc_canvas::kHeight, 0, 0, frame);
+    const bool modal = confirming() || choosing_icon_;
+    const auto hovered = modal ? SaveAction{} : hit_test(mx, my);
+    const int nx = dcpc_canvas::native_x(mx), ny = dcpc_canvas::native_y(my);
+    const auto text = [&](const std::u16string& value, int x, int y, int width, int size,
+                          uint32_t outline = 0) {
+        draw_text(font, value, frame_x(x), frame_y(y), frame_y(width), size, frame, 0xFFFFFF, outline);
+    };
+    for (int row = 0; row < kDcpcRows; ++row) {
+        const int index = dcpc_slot_index(row), y = kDcpcSlotY + row * kDcpcRowStride;
+        const bool special = first_page && row < kDcpcSpecialRows;
+        const SaveSlot* slot = special ? (row == 0 ? &auto_slot_ : &latest_slot_)
+            : size_t(index) < slots.size() ? &slots[size_t(index)] : nullptr;
+        const auto action = visible_slot_action(row);
+        const bool highlight = action.type != SaveActionType::None &&
+            (same_action(hovered, action) || same_action(pending_action_, action));
+        blit(chip_, 0, highlight ? kDcpcSlotH : 0, kDcpcSlotW, kDcpcSlotH, kDcpcSlotX, y, frame);
+        if (!slot || !slot->occupied) continue;
+        if (special) text(row == 0 ? u"自動" : u"最新", 481, y + 8, 48, 25, 0x14515B);
+        const int icon = slot->character_icon;
+        if (!special && icon >= 0 && icon < dc4scene::kDcpcSaveIconCount)
+            blit(system_goto_, icon % kDcpcIconColumns * kDcpcIconSize,
+                 icon / kDcpcIconColumns * kDcpcIconSize, kDcpcIconSize, kDcpcIconSize,
+                 kDcpcSlotX, y + 8, frame);
+        if (slot->story_date.empty())
+            text(slot->excerpt, 538, y + 9, 211, 22);
+        else
+            text(slot->story_date, 538, y + 5, 211, 28);
+        std::u16string stamp = slot->timestamp;
+        if (stamp.size() >= 16 && stamp[4] == u' ' && stamp[13] == u':') {
+            stamp = stamp.substr(5, 11);
+            if (stamp[0] == u'0') stamp[0] = u' ';
+            if (stamp[3] == u'0') stamp[3] = u' ';
+            stamp = u"【" + stamp + u"】";
+        }
+        text(stamp, 582, y + 40, 157, 22);
+    }
+    const int hovered_button = modal ? -1 : dcpc_page_button_at(nx, ny);
+    for (int i = 0; i < int(std::size(kDcpcPageButtons)); ++i) {
+        const auto& button = kDcpcPageButtons[i];
+        const int state = hovered_button == i ? (down ? 2 : 1) : 0;
+        blit(chip_, button.source_x + state * 192, 423, button.width, 32, button.x, 464, frame);
+    }
+    const bool over_back = !confirming() && contains(nx, ny, 280, 520, 400, 552);
+    blit(chip_, over_back ? (down ? 240 : 120) : 0, 391, 120, 32, 280, 520, frame);
+
+    const auto digits = std::to_string(page_ + 1);
+    int digit_x = 368 - int(digits.size()) * 16;
+    for (const char digit : digits) {
+        blit(chip_, 520 + (digit - '0') * 16, 391, 16, 32, digit_x, 440, frame);
+        digit_x += 16;
+    }
+    blit(chip_, 680, 391, 16, 32, 368, 444, frame);
+    if (page_count() == kPageCount) {
+        blit(chip_, 379, 391, 9, 24, 387, 444, frame);
+        blit(chip_, 362, 391, 12, 24, 402, 444, frame);
+    } else {
+        const auto total = std::to_string(page_count());
+        text(std::u16string(total.begin(), total.end()), 386, 444, 48, 24);
+    }
+
+    if (choosing_icon_) {
+        blit(system_goto_, 0, 168, 448, 232, 0, 280, frame);
+        const int marked = confirming() ? selected_icon_ : icon_hit(mx, my);
+        for (int icon = 0; icon < dc4scene::kDcpcSaveIconCount; ++icon) {
+            const int column = icon % kDcpcIconColumns, row = icon / kDcpcIconColumns;
+            const int x = kDcpcIconX + column * kDcpcIconStrideX, y = kDcpcIconY + row * kDcpcIconStrideY;
+            blit(system_goto_, column * kDcpcIconSize, row * kDcpcIconSize,
+                 kDcpcIconSize, kDcpcIconSize, x, y, frame);
+            if (marked == icon) blit(system_goto_, 392, 0, 56, 62, x, y - 6, frame);
+        }
+    }
+    if (confirming()) confirm_dialog_.draw(mx, my, down, font, frame);
+}
+
 int SaveScreen::icon_hit(int x,int y) const {
+    if (dcpc_) {
+        const int nx = dcpc_canvas::native_x(x), ny = dcpc_canvas::native_y(y);
+        for (int icon = 0; icon < dc4scene::kDcpcSaveIconCount; ++icon) {
+            const int left = kDcpcIconX + icon % kDcpcIconColumns * kDcpcIconStrideX;
+            const int top = kDcpcIconY + icon / kDcpcIconColumns * kDcpcIconStrideY;
+            if (contains(nx, ny, left, top, left + kDcpcIconSize, top + kDcpcIconSize)) return icon;
+        }
+        return -1;
+    }
     const int nx=int(std::floor((x-160)/1.2)),ny=int(std::floor(y/1.2));
     for(int i=0;i<16;++i)if(contains(nx,ny,80+(i%4)*64,191+(i/4)*64,136+(i%4)*64,247+(i/4)*64))return i;
     return -1;

@@ -85,6 +85,7 @@ private:
     int dalsegno_top() const { return kind_ == ConfirmKind::SceneJump ? 164 : 268; }
     bool active_ = false;
     bool loaded_ = false;
+    bool dcpc_ = false;
     bool dc2pc_ = false;
     bool dc2dm_ = false;
     bool dalsegno_ = false;
