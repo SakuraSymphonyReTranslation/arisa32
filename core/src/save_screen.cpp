@@ -264,8 +264,10 @@ bool SaveScreen::load(const std::string& data_dir, std::string* error) {
     dc2fl_ = dc2pc_ && start.version == 0x9C69;
     dc2sc_ = dc2pc_ && start.version == 0x3B69;
     dc4::MesFile main;
-    dc2dm_ = main.load_file(data_dir + "/MES/main.mes") &&
-        main.dialect == dc4::MesDialect::ClassicDM && main.version == 0x009D72;
+    const bool main_ok = main.load_file(data_dir + "/MES/main.mes");
+    dc3pp_ = main_ok && dc4::is_dc3pp_version(main.version);
+    dc3wy_ = main_ok && (dc4::is_dc3wy_version(main.version) || dc4::is_dc3dd_version(main.version));
+    dc2dm_ = main_ok && main.dialect == dc4::MesDialect::ClassicDM && main.version == 0x009D72;
     const auto ds_version = dc4::dalsegno_game_version(data_dir);
     dalsegno_ = ds_version != 0;
     dalsegno_if_ = dc4::is_dalsegno_if_version(ds_version);
@@ -298,18 +300,32 @@ bool SaveScreen::load(const std::string& data_dir, std::string* error) {
         save_back_=std::move(save_back);load_back_=std::move(load_back);
         chip_=std::move(chip);system_goto_=std::move(system_goto);loaded_=true;return true;
     }
-    if (dc2dm_) {
+    if (dc2dm_ || dc3pp_) {
         dc4scene::Image save_back_later, load_back_later;
-        if (!read_crx(data_dir, "SAVE_BACK.CRX", 1024, 576, &save_back, error) ||
-            !read_crx(data_dir, "LOAD_BACK.CRX", 1024, 576, &load_back, error) ||
-            !read_crx(data_dir, "SAVE_BACK02.CRX", 1024, 576, &save_back_later, error) ||
-            !read_crx(data_dir, "LOAD_BACK02.CRX", 1024, 576, &load_back_later, error) ||
-            !read_crx(data_dir, "SL_CHIP.CRX", 1340, 568, &chip, error) ||
-            !read_crx(data_dir, "GOTO.CRX", 598, 150, &system_goto, error)) return false;
+        const int bg_h = dc3pp_ ? 600 : 576;
+        const int chip_w = dc3pp_ ? 1008 : 1340;
+        if (!read_crx(data_dir, "SAVE_BACK.CRX", 1024, bg_h, &save_back, error) ||
+            !read_crx(data_dir, "LOAD_BACK.CRX", 1024, bg_h, &load_back, error) ||
+            !read_crx(data_dir, "SAVE_BACK02.CRX", 1024, bg_h, &save_back_later, error) ||
+            !read_crx(data_dir, "LOAD_BACK02.CRX", 1024, bg_h, &load_back_later, error) ||
+            !read_crx(data_dir, "SL_CHIP.CRX", chip_w, 568, &chip, error) ||
+            (!dc3pp_ && !read_crx(data_dir, "GOTO.CRX", 598, 150, &system_goto, error))) return false;
         save_back_ = std::move(save_back);
         load_back_ = std::move(load_back);
         save_back_later_ = std::move(save_back_later);
         load_back_later_ = std::move(load_back_later);
+        chip_ = std::move(chip);
+        system_goto_ = std::move(system_goto);
+        loaded_ = true;
+        return true;
+    }
+    if (dc3wy_) {
+        if (!read_crx(data_dir, "SAVEBACK.CRX", 1024, 576, &save_back, error) ||
+            !read_crx(data_dir, "LOADBACK.CRX", 1024, 576, &load_back, error) ||
+            !read_crx(data_dir, "SLCHIP.CRX", 960, 650, &chip, error) ||
+            !read_crx(data_dir, "SYSTEMGOTO.CRX", 540, 248, &system_goto, error)) return false;
+        save_back_ = std::move(save_back);
+        load_back_ = std::move(load_back);
         chip_ = std::move(chip);
         system_goto_ = std::move(system_goto);
         loaded_ = true;
@@ -336,6 +352,8 @@ int SaveScreen::page_count() const {
             if (occupied_[size_t(index)]) return (index + kDcpcSpecialRows) / kDcpcRows + 1;
         }
     }
+    if (dc3pp_) return (occupied_[98] || occupied_[99]) ? 11 : kPageCount;
+    if (dc3wy_) return occupied_[99] ? 11 : kPageCount;
     return dc2dm_ && (occupied_[97] || occupied_[98] || occupied_[99]) ? 11 : kPageCount;
 }
 
@@ -392,10 +410,16 @@ int SaveScreen::dc2pc_slot_index(int visible) const {
 }
 
 int SaveScreen::dc2dm_slot_index(int visible) const {
-    // The original first page reserves Quick/Auto/New before manual saves.
-    // An extra page preserves existing host saves beyond the native 97 slots.
-    const int index = page_ * kSlotsPerPage + visible - 3;
+    // DC2DM reserves Quick/Auto/New (3); DC3PP reserves Auto/New (2) on page 1.
+    const int reserved = dc3pp_ ? 2 : 3;
+    const int index = page_ * kSlotsPerPage + visible - reserved;
     return index >= 0 && index < slot_count() ? index : -1;
+}
+
+int SaveScreen::dc3wy_slot_index(int visible) const {
+    // DC3WY/DC3DD reserve page 1 slot 0 for Quick Save Data.
+    const int index = page_ * kSlotsPerPage + visible - 1;
+    return visible >= 0 && visible < kSlotsPerPage && index >= 0 && index < slot_count() ? index : -1;
 }
 
 int SaveScreen::dcpc_slot_index(int visible) const {
@@ -417,6 +441,15 @@ SaveAction SaveScreen::visible_slot_action(int visible) const {
         if (visible == 1) return automatic_ ? SaveAction{SaveActionType::AutoLoad} : SaveAction{};
         return quick_ ? SaveAction{SaveActionType::QuickLoad} : SaveAction{};
     }
+    if (dc3wy_ && page_ == 0 && visible == 0) {
+        if (mode_ == SaveMode::Save) return {SaveActionType::QuickSave};
+        return quick_ ? SaveAction{SaveActionType::QuickLoad} : SaveAction{};
+    }
+    if (dc3pp_ && page_ == 0 && visible < 2) {
+        if (mode_ != SaveMode::Load) return {};
+        if (visible == 0) return automatic_ ? SaveAction{SaveActionType::AutoLoad} : SaveAction{};
+        return latest_ ? SaveAction{SaveActionType::LatestLoad} : SaveAction{};
+    }
     if ((dc2dm_ && page_ == 0 && visible < 3) ||
         (dc2pc_ && (!(dc2ty_ || dc2fl_ || dc2sc_) || page_ == 0) && visible < 2)) {
         if (visible == 0) {
@@ -429,7 +462,8 @@ SaveAction SaveScreen::visible_slot_action(int visible) const {
         return latest_ ? SaveAction{SaveActionType::LatestLoad} : SaveAction{};
     }
     if (dc2pc_ && visible >= 5) return {};
-    const int index = (dc2dm_ || dalsegno_) ? dc2dm_slot_index(visible)
+    const int index = dc3wy_ ? dc3wy_slot_index(visible)
+        : (dc2dm_ || dc3pp_ || dalsegno_) ? dc2dm_slot_index(visible)
         : dc2pc_ ? dc2pc_slot_index(visible)
         : dcpc_ ? dcpc_slot_index(visible) : slot_index(page_, visible);
     if (index < 0 || (mode_ == SaveMode::Load && !occupied_[size_t(index)])) return {};
@@ -445,12 +479,24 @@ int SaveScreen::slot_hit(int x, int y) const {
         }
         return -1;
     }
-    if (dc2dm_) {
+    if (dc3wy_) {
         if (!contains(x, y, 0, 0, kWidth, kHeight)) return -1;
         const int nx = x * 4 / 5, ny = y * 4 / 5;
         for (int visible = 0; visible < kSlotsPerPage; ++visible) {
             const int left = visible < 5 ? 248 : 584;
-            const int top = 80 + visible % 5 * 84;
+            const int top = 60 + (visible % 5) * 84;
+            if (contains(nx, ny, left, top, left + 332, top + 75))
+                return dc3wy_slot_index(visible);
+        }
+        return -1;
+    }
+    if (dc2dm_ || dc3pp_) {
+        if (!contains(x, y, 0, 0, kWidth, kHeight)) return -1;
+        const int nx = x * 4 / 5, ny = y * 4 / 5;
+        const int top_y = dc3pp_ ? 96 : 80;
+        for (int visible = 0; visible < kSlotsPerPage; ++visible) {
+            const int left = visible < 5 ? 248 : 584;
+            const int top = top_y + visible % 5 * 84;
             if (contains(nx, ny, left, top, left + 336, top + 84))
                 return dc2dm_slot_index(visible);
         }
@@ -479,12 +525,39 @@ SaveAction SaveScreen::dcpc_hit_test(int x, int y) const {
     return {SaveActionType::Page, target < 0 ? count - 1 : target >= count ? 0 : target};
 }
 
+SaveAction SaveScreen::dc3wy_hit_test(int x, int y) const {
+    const int nx = x * 4 / 5, ny = y * 4 / 5;
+    if (page_ == 0 && contains(nx, ny, 248, 60, 580, 135)) {
+        if (mode_ == SaveMode::Save) return {SaveActionType::QuickSave};
+        return quick_ ? SaveAction{SaveActionType::QuickLoad} : SaveAction{};
+    }
+    if (mode_ == SaveMode::Load) {
+        if (latest_ && contains(nx, ny, 52, 128, 126, 164)) return {SaveActionType::LatestLoad};
+        if (automatic_ && contains(nx, ny, 140, 128, 214, 164)) return {SaveActionType::AutoLoad};
+    }
+    if (contains(nx, ny, 52, 460, 131, 504))
+        return {SaveActionType::Page, (page_ + page_count() - 1) % page_count()};
+    if (contains(nx, ny, 160, 460, 239, 504))
+        return {SaveActionType::Page, (page_ + 1) % page_count()};
+    if (contains(nx, ny, 912, 518, 1022, 574)) return {SaveActionType::Back};
+    for (int i = 0; i < 5; ++i) {
+        if (!contains(nx, ny, 308 + i * 108, 524, 416 + i * 108, 572)) continue;
+        if (i == 0) return mode_ != SaveMode::Save ? SaveAction{SaveActionType::Mode, 0} : SaveAction{};
+        if (i == 1) return mode_ != SaveMode::Load ? SaveAction{SaveActionType::Mode, 1} : SaveAction{};
+        if (i == 2 && config_) return {SaveActionType::Config};
+        if (i == 3 && title_) return {SaveActionType::Title};
+        if (i == 4 && quit_) return {SaveActionType::Quit};
+    }
+    return {};
+}
+
 SaveAction SaveScreen::hit_test(int x, int y) const {
     if (!contains(x, y, 0, 0, kWidth, kHeight)) return {};
     if (dcpc_) return dcpc_hit_test(x, y);
     const int slot = slot_hit(x, y);
     if (slot >= 0 && (mode_ == SaveMode::Save || occupied_[size_t(slot)]))
         return {SaveActionType::Slot, slot};
+    if (dc3wy_) return dc3wy_hit_test(x, y);
     if (dalsegno_) {
         if (page_ == 0) {
             for (int row = 0; row < 3; ++row)
@@ -502,20 +575,29 @@ SaveAction SaveScreen::hit_test(int x, int y) const {
         }
         return {};
     }
-    if (dc2dm_) {
+    if (dc2dm_ || dc3pp_) {
         const int nx = x * 4 / 5, ny = y * 4 / 5;
-        if (page_ == 0 && contains(nx, ny, 248, 80, 584, 164) &&
-            (mode_ == SaveMode::Save || quick_))
-            return {mode_ == SaveMode::Save ? SaveActionType::QuickSave : SaveActionType::QuickLoad};
-        if (page_ == 0 && mode_ == SaveMode::Load) {
-            if (automatic_ && contains(nx, ny, 248, 164, 584, 248)) return {SaveActionType::AutoLoad};
-            if (latest_ && contains(nx, ny, 248, 248, 584, 332)) return {SaveActionType::LatestLoad};
+        if (dc3pp_) {
+            if (page_ == 0 && mode_ == SaveMode::Load) {
+                if (automatic_ && contains(nx, ny, 248, 96, 584, 180)) return {SaveActionType::AutoLoad};
+                if (latest_ && contains(nx, ny, 248, 180, 584, 264)) return {SaveActionType::LatestLoad};
+            }
+        } else {
+            if (page_ == 0 && contains(nx, ny, 248, 80, 584, 164) &&
+                (mode_ == SaveMode::Save || quick_))
+                return {mode_ == SaveMode::Save ? SaveActionType::QuickSave : SaveActionType::QuickLoad};
+            if (page_ == 0 && mode_ == SaveMode::Load) {
+                if (automatic_ && contains(nx, ny, 248, 164, 584, 248)) return {SaveActionType::AutoLoad};
+                if (latest_ && contains(nx, ny, 248, 248, 584, 332)) return {SaveActionType::LatestLoad};
+            }
         }
         if (contains(nx, ny, 52, 460, 128, 504))
             return {SaveActionType::Page, (page_ + page_count() - 1) % page_count()};
         if (contains(nx, ny, 160, 460, 236, 504))
             return {SaveActionType::Page, (page_ + 1) % page_count()};
-        if (contains(nx, ny, 924, 448, 1008, 516)) return {SaveActionType::Back};
+        const int back_y = dc3pp_ ? 492 : 448;
+        if (contains(nx, ny, 924, back_y, 1008, back_y + 68)) return {SaveActionType::Back};
+        if (dc3pp_) return {};
         if (mode_ != SaveMode::Save && contains(nx, ny, 352, 522, 472, 572))
             return {SaveActionType::Mode, 0};
         if (mode_ != SaveMode::Load && contains(nx, ny, 474, 522, 594, 572))
@@ -567,7 +649,7 @@ int SaveScreen::control_id(int x, int y) const {
     if (action.type == SaveActionType::Page) {
         if (dcpc_) return 101 + dcpc_page_button_at(dcpc_canvas::native_x(x), dcpc_canvas::native_y(y));
         if (dalsegno_) return x < 190 ? 101 : 102;
-        if (dc2dm_) return x < 160 ? 101 : 102;
+        if (dc2dm_ || dc3pp_) return x < 160 ? 101 : 102;
         if (contains(x, y, 772, 28, 798, 56)) return 101;
         if (contains(x, y, 1234, 28, 1260, 56)) return 102;
         return 110 + action.index;
@@ -684,7 +766,8 @@ void SaveScreen::draw(const std::vector<SaveSlot>& slots, int mouse_x, int mouse
     if (!frame) return;
     if (dcpc_) { draw_dcpc(slots, mouse_x, mouse_y, down, font, frame); return; }
     if (dalsegno_) { draw_dalsegno(slots, mouse_x, mouse_y, down, font, frame); return; }
-    if (dc2dm_) { draw_dc2dm(slots, mouse_x, mouse_y, down, font, frame); return; }
+    if (dc3wy_) { draw_dc3wy(slots, mouse_x, mouse_y, down, font, frame); return; }
+    if (dc2dm_ || dc3pp_) { draw_dc2dm(slots, mouse_x, mouse_y, down, font, frame); return; }
     if(dc2pc_ && loaded_){draw_dc2pc(slots,mouse_x,mouse_y,down,font,frame);return;}
     if (frame->size() != kFrameBytes || !loaded_) {
         frame->resize(kFrameBytes);
@@ -916,34 +999,43 @@ void SaveScreen::draw_dc2dm(const std::vector<SaveSlot>& slots, int mx, int my, 
         return down && (!pointer_held_ || (same_action(pressed_, action) &&
             pressed_control_ == control_id(mx, my))) ? 2 : 1;
     };
+    const int special_count = dc3pp_ ? 2 : 3;
+    const int top_y = dc3pp_ ? 96 : 80;
     for (int visible = 0; visible < kSlotsPerPage; ++visible) {
-        const bool special = page_ == 0 && visible < 3;
+        const bool special = page_ == 0 && visible < special_count;
         const int index = dc2dm_slot_index(visible);
         if (!special && index < 0) continue;
-        const int x = visible < 5 ? 248 : 584, y = 80 + visible % 5 * 84;
-        const SaveSlot* slot = special ? (visible == 0 ? &quick_slot_ : visible == 2 ? &latest_slot_ : &auto_slot_)
+        const int x = visible < 5 ? 248 : 584, y = top_y + visible % 5 * 84;
+        const SaveSlot* slot = special
+            ? (dc3pp_ ? (visible == 0 ? &auto_slot_ : &latest_slot_)
+                      : (visible == 0 ? &quick_slot_ : visible == 2 ? &latest_slot_ : &auto_slot_))
             : size_t(index) < slots.size() ? &slots[size_t(index)] : nullptr;
         const bool occupied = slot && slot->occupied;
         const SaveAction action = !special ? SaveAction{SaveActionType::Slot, index}
+            : dc3pp_ ? SaveAction{visible == 0 ? SaveActionType::AutoLoad : SaveActionType::LatestLoad}
             : visible == 0 ? SaveAction{mode_ == SaveMode::Save ? SaveActionType::QuickSave : SaveActionType::QuickLoad}
             : SaveAction{visible == 1 ? SaveActionType::AutoLoad : SaveActionType::LatestLoad};
         const bool row_hover = !confirming() && contains(mx, my, scale(x), scale(y),
-            scale(x + 336), scale(y + 84)) && (!special || visible == 0 || mode_ == SaveMode::Load);
+            scale(x + 336), scale(y + 84)) && (!special || (!dc3pp_ && visible == 0) || mode_ == SaveMode::Load);
         const int current = row_hover ? std::max(1, state(action)) : 0;
         if (loaded_) {
-            if (special && visible == 0)
+            if (!dc3pp_ && special && visible == 0)
                 native_blit(chip_, 1008, current * 84, 332, 84, x, y);
             else {
-                const int row = special ? visible - 1 : 2;
-                native_blit(chip_, current * 336, row * 84, 336, 84, x, y);
+                const int row = special ? (dc3pp_ ? visible : visible - 1) : 2;
+                const int sy = (dc3pp_ && mode_ == SaveMode::Load && current > 0 ? row + 3 : row) * 84;
+                native_blit(chip_, current * 336, sy, 336, 84, x, y);
             }
         } else {
             fill_rect(scale(x + 8), scale(y + 6), scale(320), scale(72),
                       current ? 0xFFB2C8 : 0xFFFFFF, frame);
         }
         if (!special) {
-            const auto number = (index < 9 ? "0" : "") + std::to_string(index + 1);
-            const int left = x + 68 - int(number.size()) * 8;
+            const std::string raw_num = std::to_string(index + 1);
+            const std::string number = dc3pp_
+                ? std::string(raw_num.size() < 3 ? 3 - raw_num.size() : 0, '0') + raw_num
+                : (index < 9 ? "0" : "") + raw_num;
+            const int left = x + (dc3pp_ ? 72 : 68) - int(number.size()) * 8;
             if (loaded_) {
                 for (size_t digit = 0; digit < number.size(); ++digit)
                     native_blit(chip_, 336 + (number[digit] - '0') * 16, 504, 16, 28,
@@ -951,7 +1043,7 @@ void SaveScreen::draw_dc2dm(const std::vector<SaveSlot>& slots, int mx, int my, 
             } else label(std::u16string(number.begin(), number.end()), left, y + 27, 48, 24);
         } else if (!loaded_) {
             const char16_t* names[] = {u"Quick", u"Auto", u"New"};
-            label(names[visible], x + 24, y + 27, 78, 18);
+            label(names[dc3pp_ ? visible + 1 : visible], x + 24, y + 27, 78, 18);
         }
         draw_text(font, occupied && !slot->timestamp.empty() ? dc2dm_timestamp(slot->timestamp)
                   : u"---- --/-- --:--", scale(x + 112), scale(y + 9), scale(206), scale(14), frame);
@@ -965,10 +1057,11 @@ void SaveScreen::draw_dc2dm(const std::vector<SaveSlot>& slots, int mx, int my, 
     const int previous = state({SaveActionType::Page, (page_ + page_count() - 1) % page_count()});
     const int next = state({SaveActionType::Page, (page_ + 1) % page_count()});
     const int back = state({SaveActionType::Back});
+    const int back_y = dc3pp_ ? 492 : 448;
     if (loaded_) {
         native_blit(chip_, 0, 364 + previous * 44, 76, 44, 52, 460);
         native_blit(chip_, 76, 364 + next * 44, 76, 44, 160, 460);
-        native_blit(chip_, 152, 364 + back * 68, 84, 68, 924, 448);
+        native_blit(chip_, 152, 364 + back * 68, 84, 68, 924, back_y);
         native_blit(chip_, ((page_ + 1) / 10) * 32, 252, 32, 64, 92, 336);
         native_blit(chip_, ((page_ + 1) % 10) * 32, 252, 32, 64, 124, 336);
         native_blit(chip_, (page_count() / 10) * 24, 316, 24, 48, 136, 416);
@@ -980,20 +1073,22 @@ void SaveScreen::draw_dc2dm(const std::vector<SaveSlot>& slots, int mx, int my, 
         const auto pages = std::to_string(page_ + 1) + "/" + std::to_string(page_count());
         label(std::u16string(pages.begin(), pages.end()), 96, 356, 120, 28);
     }
-    const SaveAction actions[] = {{SaveActionType::Mode, 0}, {SaveActionType::Mode, 1},
-        {SaveActionType::Config}, {SaveActionType::Title}, {SaveActionType::Quit}};
-    const bool enabled[] = {true, true, config_, title_, quit_};
-    const char16_t* names[] = {u"SAVE", u"LOAD", u"CONFIG", u"TITLE", u"END"};
-    for (int i = 0; i < 5; ++i) {
-        const int x = 352 + i * 122;
-        const bool selected = i == (mode_ == SaveMode::Save ? 0 : 1);
-        const int current = !enabled[i] || selected ? 2 : state(actions[i]);
-        if (loaded_)
-            native_blit(system_goto_, i * 120, current * 50, i == 4 ? 118 : 119, 50, x, 522);
-        else {
-            fill_rect(scale(x), scale(522), scale(119), scale(50),
-                      !enabled[i] ? 0xE7CAD3 : current ? 0xFFB2C8 : 0xFFFFFF, frame);
-            label(dc4::translate_ui(names[i]), x + 10, 537, 102, 18);
+    if (!dc3pp_) {
+        const SaveAction actions[] = {{SaveActionType::Mode, 0}, {SaveActionType::Mode, 1},
+            {SaveActionType::Config}, {SaveActionType::Title}, {SaveActionType::Quit}};
+        const bool enabled[] = {true, true, config_, title_, quit_};
+        const char16_t* names[] = {u"SAVE", u"LOAD", u"CONFIG", u"TITLE", u"END"};
+        for (int i = 0; i < 5; ++i) {
+            const int x = 352 + i * 122;
+            const bool selected = i == (mode_ == SaveMode::Save ? 0 : 1);
+            const int current = !enabled[i] || selected ? 2 : state(actions[i]);
+            if (loaded_)
+                native_blit(system_goto_, i * 120, current * 50, i == 4 ? 118 : 119, 50, x, 522);
+            else {
+                fill_rect(scale(x), scale(522), scale(119), scale(50),
+                          !enabled[i] ? 0xE7CAD3 : current ? 0xFFB2C8 : 0xFFFFFF, frame);
+                label(dc4::translate_ui(names[i]), x + 10, 537, 102, 18);
+            }
         }
     }
     if (confirming()) confirm_dialog_.draw(mx, my, down, font, frame);
@@ -1153,6 +1248,124 @@ void SaveScreen::draw_dc2pc(const std::vector<SaveSlot>& slots,int mx,int my,boo
         for(int i=0;i<16;++i)native_blit(system_goto_,i*56,312+(i==hovered?(down?112:56):0),56,56,80+(i%4)*64,191+(i/4)*64);
     }
     if(confirming())confirm_dialog_.draw(mx,my,down,font,frame);
+}
+
+void SaveScreen::draw_dc3wy(const std::vector<SaveSlot>& slots, int mx, int my, bool down,
+                            const dc4scene::FontRenderer& font, std::vector<uint8_t>* frame) const {
+    if (frame->size() != kFrameBytes || !loaded_) {
+        frame->resize(kFrameBytes);
+        fill_rect(0, 0, kWidth, kHeight, 0x052E83, frame);
+    }
+    const auto scale = [](int v) { return (v * 5 + 2) / 4; };
+    const auto native_blit = [&](const dc4scene::Image& image, int sx, int sy,
+                                 int w, int h, int x, int y) {
+        if (!valid_image(image)) return;
+        const int dx = scale(x), dy = scale(y);
+        const int dw = scale(w), dh = scale(h);
+        for (int py = 0; py < dh; ++py) {
+            const int iy = sy + py * 4 / 5;
+            if (iy < 0 || iy >= image.h || dy + py < 0 || dy + py >= kHeight) continue;
+            for (int px = 0; px < dw; ++px) {
+                const int ix = sx + px * 4 / 5;
+                if (ix < 0 || ix >= image.w || dx + px < 0 || dx + px >= kWidth) continue;
+                blend(image.rgba.data() + (size_t(iy) * image.w + ix) * 4,
+                      frame->data() + (size_t(dy + py) * kWidth + dx + px) * 4);
+            }
+        }
+    };
+    const auto& bg = mode_ == SaveMode::Save ? save_back_ : load_back_;
+    if (loaded_) native_blit(bg, 0, 0, 1024, 576, 0, 0);
+
+    const SaveAction hovered = confirming() ? SaveAction{} : hit_test(mx, my);
+    const auto state = [&](SaveAction action) {
+        if (action.type == SaveActionType::None || !same_action(action, hovered)) return 0;
+        return down && (!pointer_held_ || same_action(pressed_, action)) ? 2 : 1;
+    };
+
+    const bool dd_atlas = chip_.w < 1000;
+    // 2x5 = 10 slots matching LOAD.mes / SAVE.mes exact coordinates.
+    for (int visible = 0; visible < kSlotsPerPage; ++visible) {
+        const int nx = visible < 5 ? 248 : 584;
+        const int ny = 60 + (visible % 5) * 84;
+        const bool is_quick = page_ == 0 && visible == 0;
+        const int index = dc3wy_slot_index(visible);
+        const SaveSlot* slot = is_quick ? &quick_slot_
+            : (index >= 0 && size_t(index) < slots.size() ? &slots[size_t(index)] : nullptr);
+        const bool occupied = slot && slot->occupied;
+        const SaveAction action = visible_slot_action(visible);
+        const int st = state(action);
+        const int col = st == 2 ? 2 : st == 1 ? 1 : 0;
+        const int row_y = is_quick ? 4 : 88;
+        if (loaded_) {
+            if (dd_atlas) native_blit(chip_, mode_ == SaveMode::Save ? 336 : 0, 4 + col * 84, 332, 75, nx, ny);
+            else native_blit(chip_, col * 336, row_y, 332, 75, nx, ny);
+        }
+        const std::u16string ts = occupied && !slot->timestamp.empty()
+            ? dc2dm_timestamp(slot->timestamp) : u"---- --/-- --:--:--";
+        const std::u16string excerpt = occupied
+            ? (slot->excerpt.empty() ? dc4::translate_ui(u"Saved data") : slot->excerpt)
+            : dc4::translate_ui(u"No Data");
+        const int tx = scale(nx + (dd_atlas ? 76 : 42));
+        const int tw = scale(dd_atlas ? 246 : 280);
+        draw_text(font, ts, tx, scale(ny + 17), tw, 18, frame,
+                  occupied ? 0xFFFFFF : 0x6E89B4, occupied ? 0x0A1C3A : 0x000000);
+        draw_text(font, excerpt, tx, scale(ny + 49), tw,
+                  occupied ? occupied_excerpt_size(excerpt) : 18, frame, 0xFFFFFF, 0x0A1C3A);
+    }
+
+    // Left column: NEW / AUTO shortcuts (LOAD mode only, disabled chips in SAVE mode).
+    const bool new_en = mode_ == SaveMode::Load && latest_;
+    const bool auto_en = mode_ == SaveMode::Load && automatic_;
+    const int new_st = new_en ? state({SaveActionType::LatestLoad}) : -1;
+    const int auto_st = auto_en ? state({SaveActionType::AutoLoad}) : -1;
+    if (loaded_) {
+        if (dd_atlas) {
+            native_blit(chip_, (new_en ? new_st : 3) * 164, 252, 128, 50, 28, 122);
+            native_blit(chip_, (auto_en ? auto_st : 3) * 164, 324, 128, 50, 28, 178);
+            const int cur_page = std::clamp(page_ + 1, 1, 10);
+            const int digit_w = cur_page == 10 ? 64 : 56;
+            native_blit(chip_, cur_page * 62, 684, digit_w, 60, 92, 340);
+            native_blit(chip_, 620, 684, 68, 60, 128, 404);
+            const int prev_st = state({SaveActionType::Page, (page_ + page_count() - 1) % page_count()});
+            const int next_st = state({SaveActionType::Page, (page_ + 1) % page_count()});
+            native_blit(chip_, 658 + prev_st * 79, 252, 78, 44, 52, 460);
+            native_blit(chip_, 658 + next_st * 79, 296, 78, 44, 160, 460);
+        } else {
+            if (new_en) native_blit(chip_, 492 + new_st * 74, 540, 73, 35, 52, 128);
+            else native_blit(chip_, 492, 468, 73, 35, 52, 128);
+            if (auto_en) native_blit(chip_, 492 + auto_st * 74, 504, 73, 35, 140, 128);
+            else native_blit(chip_, 566, 468, 73, 35, 140, 128);
+
+            // Page indicator digits: current (page_+1) at (92, 340), total 10 at (128, 404).
+            const int cur_page = std::clamp(page_ + 1, 1, 10);
+            const int digit_w = cur_page == 10 ? 58 : 55;
+            native_blit(chip_, cur_page * 56, 592, digit_w, 56, 92, 340);
+            native_blit(chip_, 560, 592, 58, 56, 128, 404);
+
+            // Page Prev / Next buttons.
+            const int prev_st = state({SaveActionType::Page, (page_ + page_count() - 1) % page_count()});
+            const int next_st = state({SaveActionType::Page, (page_ + 1) % page_count()});
+            native_blit(chip_, 714 + prev_st * 80, 504, 79, 44, 52, 460);
+            native_blit(chip_, 714 + next_st * 80, 548, 79, 44, 160, 460);
+        }
+
+        // Bottom SYSTEMGOTO bar: SAVE, LOAD, CONFIG, TITLE, END + Back.
+        const SaveAction footer[] = {
+            {SaveActionType::Mode, 0}, {SaveActionType::Mode, 1},
+            {SaveActionType::Config}, {SaveActionType::Title}, {SaveActionType::Quit}
+        };
+        const bool enabled[] = {true, true, config_, title_, quit_};
+        for (int i = 0; i < 5; ++i) {
+            const bool selected = i == (mode_ == SaveMode::Save ? 0 : 1);
+            const int st = state(footer[i]);
+            const int sy = !enabled[i] ? 144 : selected ? 96 : st * 48;
+            native_blit(system_goto_, i * 108, sy, 108, 48, 308 + i * 108, 524);
+        }
+        const int back_st = state({SaveActionType::Back});
+        native_blit(system_goto_, back_st * 114, 192, 114, 56, 912, 518);
+    }
+
+    if (confirming()) confirm_dialog_.draw(mx, my, down, font, frame);
 }
 
 }  // namespace dc4ui

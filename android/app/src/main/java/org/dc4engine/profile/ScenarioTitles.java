@@ -21,7 +21,7 @@ public final class ScenarioTitles {
         if (key.endsWith(".mes")) key = key.substring(0, key.length() - 4);
         String title = titles == null ? null : titles.get(key);
         if (title == null || title.isEmpty()) return script;
-        if (!"id".equalsIgnoreCase(language) || translations == null) return title;
+        if ("jp".equalsIgnoreCase(language) || translations == null) return title;
         String translation = translations.get(title);
         return translation != null && !translation.isEmpty() ? translation : title;
     }
@@ -59,12 +59,13 @@ public final class ScenarioTitles {
         // Most executable bytes (especially zero padding) cannot start a name.
         // Filter them before allocating strings or running any text decoder.
         switch (b[p] | 32) {
-            case 'd': return prefix(b,p,"dc4_") || prefix(b,p,"ds_");
+            case 'd': return prefix(b,p,"dc4_") || prefix(b,p,"dc3pp_") || prefix(b,p,"ds_") || prefix(b,p,"dd_");
             case 'm': return prefix(b,p,"mar_");
             case 'f': return prefix(b,p,"fst_") || prefix(b,p,"fd_");
             case 's': return prefix(b,p,"snd_") || prefix(b,p,"sin_") || prefix(b,p,"suc") || prefix(b,p,"set_");
             case 't': return prefix(b,p,"trd_") || prefix(b,p,"ty_");
             case 'h': return prefix(b,p,"hyd_");
+            case 'w': return prefix(b,p,"wy_");
             case '1': case '2': case '3': return prefix(b,p+1,"ind_");
             default: return false;
         }
@@ -102,7 +103,7 @@ public final class ScenarioTitles {
             if (i > 0 && b[i-1] != 0) continue;
             if (!scriptStart(b,i)) continue;
             String name = string(b, i, 64, StandardCharsets.US_ASCII).toLowerCase(Locale.ROOT);
-            if (!name.matches("(?:(?:dc4|ds|fd)_[a-z0-9_]+|(?:mar|sin)_[0-9]{4}_[a-z][0-9]+|suc[0-9]{2}_[0-9]{4}_[a-z0-9_]+|(?:fst|snd|trd|[123]ind|hyd|set|ty)_[a-z0-9_]+)")) continue;
+            if (!name.matches("(?:(?:dc4|dc3pp|ds|fd|wy|dd)_[a-z0-9_]+|(?:mar|sin)_[0-9]{4}_[a-z][0-9]+|suc[0-9]{2}_[0-9]{4}_[a-z0-9_]+|(?:fst|snd|trd|[123]ind|hyd|set|ty)_[a-z0-9_]+)")) continue;
             for (int s = 0; s < count; ++s) {
                 int off = sections+s*40, raw = u32(b, off+20), bytes = u32(b, off+16);
                 if (raw >= 0 && bytes >= 0 && i >= raw && (long)i < (long)raw + bytes)
@@ -110,7 +111,7 @@ public final class ScenarioTitles {
             }
             // Classic inline records include a four-byte field after the name.
             String title = string(b, i+260, 256, sjis);
-            if (!name.startsWith("ds_") && !name.startsWith("fd_") && !dmScript(name) && (!tyScript(name) || inlineNamePadding(b, i, name.length()))
+            if (!name.startsWith("ds_") && !name.startsWith("fd_") && !name.startsWith("dc3pp_") && !name.startsWith("wy_") && !name.startsWith("dd_") && !dmScript(name) && (!tyScript(name) || inlineNamePadding(b, i, name.length()))
                     && japanese(title)) titles.put(name, title);
         }
         if (scripts.isEmpty()) return titles;
@@ -126,7 +127,8 @@ public final class ScenarioTitles {
                 if (raw >= b.length) continue;
                 String title = string(b, (int)raw, 256, sjis);
                 if (japanese(title) || name.startsWith("dc4_") && title.matches("[Ａ-Ｚａ-ｚ][Ａ-Ｚａ-ｚ０-９．　]*")
-                        || (dmScript(name) || name.startsWith("ds_")) && title.matches("[A-Za-z][A-Za-z0-9 ,.!?'#():/\\-]{2,150}"))
+                        || (dmScript(name) || name.startsWith("ds_") || name.startsWith("dc3pp_"))
+                                && title.matches("[A-Za-z][A-Za-z0-9 ,.!?'#():/\\-]{2,150}"))
                     titles.put(name, title);
             }
         }

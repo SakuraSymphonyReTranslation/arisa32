@@ -19,12 +19,17 @@ final class SurfaceFrameRenderer implements AutoCloseable {
     private Canvas overlayCanvas;
     private boolean useGles, recovered;
     private boolean hardwareCanvas = Build.VERSION.SDK_INT >= 26;
+    private String lastBackend = "NONE";
+    private final RectF lastDest = new RectF();
+    private String lastDiagSummary = "";
 
     SurfaceFrameRenderer(SurfaceHolder holder, boolean useGles, Overlays overlays) {
         this.holder = holder; this.useGles = useGles; this.overlays = overlays;
     }
 
     boolean usesGles() { return useGles; }
+    String lastBackend() { return lastBackend; }
+    RectF lastDestination() { return lastDest; }
 
     int draw(Bitmap frame, boolean movie, boolean stretch, int mode, boolean showOverlays,
              boolean fitGallery, boolean stillGallery) {
@@ -40,6 +45,7 @@ final class SurfaceFrameRenderer implements AutoCloseable {
                     catch (RuntimeException retryFailure) { releaseGles(); }
                 }
                 Log.w("arisa32", "GLES presentation unavailable; using Canvas", failure);
+                DiagTrailLog.log("renderer fallback GLES->Canvas: " + failure);
                 // lockCanvas pins a Surface to the CPU producer until that Surface is recreated.
                 useGles = false;
             }
@@ -48,7 +54,10 @@ final class SurfaceFrameRenderer implements AutoCloseable {
         try {
             if (Build.VERSION.SDK_INT >= 26 && hardwareCanvas) {
                 try { canvas = holder.lockHardwareCanvas(); }
-                catch (RuntimeException unavailable) { hardwareCanvas = false; }
+                catch (RuntimeException unavailable) {
+                    hardwareCanvas = false;
+                    DiagTrailLog.log("renderer fallback HW_CANVAS->SW_CANVAS: " + unavailable);
+                }
             }
             if (canvas == null) canvas = holder.lockCanvas();
             if (canvas == null) return -1;
@@ -58,6 +67,8 @@ final class SurfaceFrameRenderer implements AutoCloseable {
                     ? ScreenViewport.movie(vp, frame.getWidth(), frame.getHeight(), stretch && !fitGallery) : vp;
             int applied = canvasFilter.draw(canvas, frame, dest, mode);
             if (showOverlays) overlays.draw(canvas, vp, dest, movie || fitGallery);
+            recordDiag(canvas.isHardwareAccelerated() ? "HW_CANVAS" : "SW_CANVAS",
+                    canvas.getWidth(), canvas.getHeight(), frame, dest, mode, applied);
             return applied;
         } finally {
             if (canvas != null) holder.unlockCanvasAndPost(canvas);
@@ -83,7 +94,20 @@ final class SurfaceFrameRenderer implements AutoCloseable {
             gl.overlay(overlayBitmap, vp);
         }
         gl.present();
+        recordDiag("GLES", gl.width(), gl.height(), frame, dest, mode, applied);
         return applied;
+    }
+
+    private void recordDiag(String backend, int surfW, int surfH, Bitmap frame, RectF dest, int requested, int applied) {
+        lastBackend = backend;
+        lastDest.set(dest);
+        if (!DiagTrailLog.enabled()) return;
+        String summary = backend + " surf=" + surfW + "x" + surfH + " bmp=" + frame.getWidth() + "x" + frame.getHeight()
+                + " req=" + requested + " applied=" + applied;
+        if (!summary.equals(lastDiagSummary)) {
+            lastDiagSummary = summary;
+            DiagTrailLog.log("renderer " + summary);
+        }
     }
 
     private void releaseGles() {

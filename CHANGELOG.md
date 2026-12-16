@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.3 - 2026-12-16
+
+[Bahasa Indonesia](docs/releases/v0.8.3/id.md) | [English](docs/releases/v0.8.3/en.md)
+
+- **D.C. III P.P. ～Da Capo III Platinum Partner～ (`dc3pp`, `0xA09A`)**: dukungan profil khusus mencakup judul utama, Config, Save/Load berformat PC (`DC3PP*.dat` + `.dat.arisa` + `system.dat`) dengan judul skenario sesuai bahasa/patch, pilihan rute, Backlog dengan facelog & audio replay, Extra (CG, Music, Scenario, dan P.P. Mode), serta efek transisi, getar layar, dan kelopak sakura.
+- **D.C. III With You ～Da Capo III With You～ (`dc3wy`, `0xA09F`)** & **D.C. III Dream Days ～Da Capo III Dream Days～ (`dc3dd`, `0xA0A3`)**: dukungan video pembuka `gop.mpg`, intro langit layar judul, pemilih skenario, tanggal & sprite/facelog, Backlog dengan scene jump & pratinjau adegan, Extra (CG, Scenario, Music Mode), kesinambungan loop BGM, save PC lintas-patch (`DC3WY*.dat`/`DC3DD*.dat` + `system.dat`), dan tombol padam toolbar saat Scenario Mode Replay.
+- **Efek visual Da Capo II & Da Capo III + optimasi spek rendah**: menambahkan partikel sakura, salju, campuran sakura+salju, bola cahaya putih (`EFFYUKI`), hujan berintensitas, dan transisi putih untuk seri Da Capo II (`dc2pc`, `dc2ty`, `dc2sc`, `dc2fl`, `dc2dm`) & Da Capo III; caching `scene_frame_` + renderer integer penuh + pilihan intensitas `Visual effect` (**Tinggi / Normal (Optimal) / Rendah (Ringan) / Mati**) ramah perangkat spek rendah.
+
 ## 0.8.2 - 2026-12-11
 
 [Bahasa Indonesia](docs/releases/v0.8.2/id.md) | [English](docs/releases/v0.8.2/en.md)

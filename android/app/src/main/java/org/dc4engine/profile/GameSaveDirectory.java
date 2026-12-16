@@ -124,7 +124,8 @@ public final class GameSaveDirectory {
         File data = DalSegnoProfile.originalDataDir(gamePath);
         if (data == null) return null;
         if ("id".equals(language)) {
-            if (overlay == null || !DalSegnoProfile.isOverlayCompatible(data, overlay)) return null;
+            if (overlay == null || !DalSegnoProfile.isOverlayCompatible(data, overlay)
+                    || !Dc3Profile.isOverlayCompatible(data, overlay)) return null;
             File parent = overlay.getAbsoluteFile().getParentFile();
             if (!GameDataFiles.gameRoot(data.getAbsoluteFile()).equals(parent) &&
                     !data.getAbsoluteFile().equals(parent)) return null;

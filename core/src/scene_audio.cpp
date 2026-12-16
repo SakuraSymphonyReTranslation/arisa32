@@ -56,13 +56,13 @@ uint32_t ticks_ms(unsigned ticks) {
     return uint32_t((uint64_t(ticks) * 1000 + 30) / 60);
 }
 AudioPlayback bgm_options(const std::string& name, int mode, bool alternate,
-                          bool legacy = false, bool dsif = false) {
+                          bool legacy = false, bool dsif = false, bool dc3 = false) {
     int start = 0, end = 0;
     std::string normal = lower(name);
     const std::string base = normal.substr(normal.find_last_of('/') + 1);
     if (dsif) bgm_loop_for_dsif(base, &start, &end);
-    else if (!legacy) bgm_loop_for(base, &start, &end);
-    const bool loop = dsif ? (mode < 2) : (alternate ? mode == 0 : mode < 2);
+    else if (!legacy && !dc3) bgm_loop_for(base, &start, &end);
+    const bool loop = (dsif || dc3) ? (mode < 2) : (alternate ? mode == 0 : mode < 2);
     return {loop, size_t(std::max(start, 0)), size_t(std::max(end, 0))};
 }
 int se_channel(const std::string& name, bool loop, int free_channel) {
@@ -90,7 +90,7 @@ void volume_state(SceneAudioGroupSnapshot* group, int percent, uint32_t millisec
 }  // namespace
 
 SceneAudio::SceneAudio(const std::string& data_dir)
-    : data_(data_dir), dsif_(is_dalsegno_in_future_game(data_dir)) {}
+    : data_(data_dir), dc3_(is_dc3_game(data_dir)), dsif_(is_dalsegno_in_future_game(data_dir)) {}
 void SceneAudio::set_character_volume(size_t id, int percent, bool muted) {
     if (id >= character_volume_.size()) return;
     character_volume_[id] = muted ? 0 : std::clamp(percent, 0, 100);
@@ -141,7 +141,32 @@ void SceneAudio::apply_character_volume(const std::string& name) {
         if (actor == "asu") actor = "asa";
         if (actor == "hiy") actor = "hyr";
     }
-    if (voice_character_ >= 15 && !actor.empty()) {
+    if (dc3pp_) {
+        static const char* dc3pp_actors[] = {"rcc", "srr", "hmn", "sra", "aoi", "tmj", "smm", "yuk"};
+        voice_character_ = 8;
+        if (!actor.empty()) {
+            for (size_t i = 0; i < 8; ++i) {
+                if (actor == dc3pp_actors[i]) {
+                    voice_character_ = i;
+                    break;
+                }
+            }
+        }
+    } else if (dc3wy_) {
+        static const char* dc3wy_actors[] = {
+            "rcc", "srr", "hmn", "sra", "aoi", "ski", "mkt", "smm",
+            "hms", "wts", "odt", "gil", "skr", "sgn", "ksk", "ian", "eto"
+        };
+        voice_character_ = 50;
+        if (!actor.empty()) {
+            for (size_t i = 0; i < std::size(dc3wy_actors); ++i) {
+                if (actor == dc3wy_actors[i]) {
+                    voice_character_ = i;
+                    break;
+                }
+            }
+        }
+    } else if (voice_character_ >= 15 && !actor.empty()) {
         const auto actors = dc2sc_ ? sc_actors : dc2fl_ ? fl_actors : dc2ty_ ? ty_actors : modern_actors;
         const size_t actor_count = (dc2sc_ || dc2fl_ || dc2ty_) ? 16 : 12;
         for (size_t i = 0; i < actor_count; ++i) if (actor == actors[i]) voice_character_ = i;
@@ -229,14 +254,14 @@ bool SceneAudio::play_bgm(int id, int mode, bool alternate) {
         state_.bgm_position_frames = 0;
         return true;
     }
-    const bool effective_alternate = dsif_ ? false : alternate;
+    const bool effective_alternate = (dsif_ || dc3_) ? false : alternate;
     if (!effective_alternate && mode == 1 && id == state_.bgm_id &&
         (!audio_ || audio_->channel_playing(0))) return true;
     if (bgm_names_.empty() && !load_names()) { fail(last_error_); return false; }
     if (id < 0 || size_t(id) >= bgm_names_.size()) { fail("BGM index out of range"); return false; }
     std::string name = audio_name(bgm_names_[size_t(id)]);
     if (audio_) {
-        AudioPlayback options = bgm_options(name, mode, effective_alternate, legacy_names_, dsif_);
+        AudioPlayback options = bgm_options(name, mode, effective_alternate, legacy_names_, dsif_, dc3_);
         audio_->fade_out_bgm();
         if (!audio_->play_file(0, resolve(data_, name), options)) {
             fail("cannot decode BGM " + name);
@@ -415,7 +440,7 @@ bool SceneAudio::restore_snapshot(const SceneAudioSnapshot& snapshot, bool repla
     if (snapshot.bgm_id >= 0) {
         if (size_t(snapshot.bgm_id) >= bgm_names_.size()) return invalid("BGM index out of range");
         const auto& name = bgm_names_[size_t(snapshot.bgm_id)];
-        if (!prepare(name, 0, bgm_options(name, snapshot.bgm_mode, dsif_ ? false : snapshot.bgm_alternate, legacy_names_, dsif_),
+        if (!prepare(name, 0, bgm_options(name, snapshot.bgm_mode, (dsif_ || dc3_) ? false : snapshot.bgm_alternate, legacy_names_, dsif_, dc3_),
                      snapshot.bgm_position_frames, snapshot.bgm_playing)) return false;
     }
     std::array<bool, 12> seen{};
@@ -464,7 +489,7 @@ bool SceneAudio::dispatch(const MesCommand& c) {
         if (extension) return true;
     }
     if (c.kind == CmdKind::Param2 &&
-        (((c.dc2dm || c.ds) && c.raw_op == 0x06) || (!c.dc2dm && !c.ds && !c.classic_dc2() && c.op == 0x06))) {
+        (((c.dc2dm || c.ds || c.dc3()) && c.raw_op == 0x06) || (!c.dc2dm && !c.ds && !c.dc3() && !c.classic_dc2() && c.op == 0x06))) {
         // The runner consumes this wait when advancing past the voiced line.
         state_.last_voice_name.clear();
         last_voice_.clear();
@@ -492,11 +517,14 @@ bool SceneAudio::dispatch(const MesCommand& c) {
                 return true;
             }
         }
-        // DC2DM 0x37 only preloads; our play_voice decodes synchronously.
+        // DC2DM 0x37 and DC3WY/DC3DD VOICE_EXTRA only preload; our play_voice decodes synchronously.
         if (c.dc2dm && c.raw_op == 0x37) return true;
+        if ((c.dc3wy || c.dc3dd) && c.opcode() == dc4::Opcode::VOICE_EXTRA) return true;
         dc2ty_ = c.dc2ty;
         if (c.dc2fl) dc2fl_ = true;
         if (c.dc2sc) dc2sc_ = true;
+        if (c.dc3pp) dc3pp_ = true;
+        if (c.dc3wy || c.dc3dd) dc3wy_ = true;
         play_voice(c.str);
         return true;
     }
@@ -525,7 +553,8 @@ bool SceneAudio::dispatch(const MesCommand& c) {
     if (c.kind != CmdKind::Words4) return false;
     if (c.opcode() == dc4::Opcode::PLAY_BGM || c.opcode() == dc4::Opcode::PLAY_BGM_ONCE) {
         if (c.dsif) dsif_ = true;
-        play_bgm(int16_t(c.words[0]), int16_t(c.words[1]), !dsif_ && c.opcode() == dc4::Opcode::PLAY_BGM);
+        if (c.dc3()) dc3_ = true;
+        play_bgm(int16_t(c.words[0]), int16_t(c.words[1]), !dsif_ && !dc3_ && c.opcode() == dc4::Opcode::PLAY_BGM);
         return true;
     }
     if (c.opcode() == dc4::Opcode::PLAY_SE) {

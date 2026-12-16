@@ -172,11 +172,14 @@ bool ConfirmDialog::load(const std::string& data_dir, std::string* error) {
     dalsegno_if_ = dc4::is_dalsegno_in_future_game(data_dir);
     dalsegno_ = dc4::is_dalsegno_game(data_dir) || dalsegno_if_;
     dc4::MesFile main;
-    dc2dm_ = main.load_file(data_dir + "/MES/main.mes") &&
-        dc4::mes_opcode_profile(main.dialect, main.version).id == dc4::MesProfileId::ClassicDM;
+    const bool dc3_game = dc4::is_dc3_game(data_dir);
+    dc3pp_ = dc4::is_dc3pp_game(data_dir);
+    dc3wy_ = dc4::is_dc3wy_game(data_dir) || dc4::is_dc3dd_game(data_dir);
+    dc2dm_ = dc3_game || (main.load_file(data_dir + "/MES/main.mes") &&
+        dc4::mes_opcode_profile(main.dialect, main.version).id == dc4::MesProfileId::ClassicDM);
     const std::string name = dcpc_game ? "Messwin.CRX" : dc2sc_yn ? "yn_chip00.crx" :
         dc2pc_ ? "common_load_chip00.crx" :
-        dc2dm_ ? "ADVMENU_CHIP.CRX" : "ADVMENUCHIP.CRX";
+        (dc2dm_ && (!dc3_game || dc3pp_)) ? "ADVMENU_CHIP.CRX" : "ADVMENUCHIP.CRX";
     const std::string resolved = dc4::find_file_ci(dir, name);
     const std::string path = dc4::resolve_asset(dir + "/" + (resolved.empty() ? name : resolved));
     std::ifstream in(path, std::ios::binary);
@@ -206,6 +209,8 @@ void ConfirmDialog::set_chip(const dc4scene::Image& chip) {
     dcpc_=false;
     dc2pc_=false;
     dc2dm_=false;
+    dc3pp_=false;
+    dc3wy_=false;
     dalsegno_=false;
     dalsegno_if_=false;
     chip_ = chip;
@@ -299,6 +304,7 @@ void ConfirmDialog::close() {
 bool ConfirmDialog::hit_yes(int x, int y) const {
     if (dcpc_) return dcpc_button_hit(kind_, x, y, kDcpcYesOffset);
     if(dalsegno_)return x>=480 && x<600 && y>=dalsegno_top()+80 && y<dalsegno_top()+144;
+    if (dc3wy_) return x >= 435 && x < 620 && y >= 335 && y < 415;
     if(dc2dm_)return x>=435 && x<620 && y>=355 && y<435;
     if(dc2pc_)return x>=515 && x<640 && y>=378 && y<416;
     const int bx = kBoxX + kYesRelX;
@@ -310,6 +316,7 @@ bool ConfirmDialog::hit_yes(int x, int y) const {
 bool ConfirmDialog::hit_no(int x, int y) const {
     if (dcpc_) return dcpc_button_hit(kind_, x, y, kDcpcNoOffset);
     if(dalsegno_)return x>=666 && x<786 && y>=dalsegno_top()+80 && y<dalsegno_top()+144;
+    if (dc3wy_) return x >= 670 && x < 855 && y >= 335 && y < 415;
     if(dc2dm_)return x>=670 && x<855 && y>=355 && y<435;
     if(dc2pc_)return x>=640 && x<765 && y>=378 && y<416;
     const int bx = kBoxX + kNoRelX;
@@ -319,6 +326,10 @@ bool ConfirmDialog::hit_no(int x, int y) const {
 }
 
 bool ConfirmDialog::hit_checkbox(int x, int y) const {
+    if (dc3wy_) {
+        if (kind_ == ConfirmKind::Count) return false;
+        return x >= 558 && x < 724 && y >= 422 && y < 472;
+    }
     if (dalsegno_if_) {
         if (kind_ == ConfirmKind::Count) return false;
         const int top = dalsegno_top();
@@ -432,6 +443,51 @@ void ConfirmDialog::draw(int mouse_x, int mouse_y, bool down,
         }
         return;
     }
+    if (dc3wy_) {
+        auto native_blit = [&](int sx, int sy, int w, int h, int x, int y) {
+            dc4scene::Image scaled;
+            scaled.w = w * 5 / 4; scaled.h = h * 5 / 4;
+            scaled.rgba.resize(size_t(scaled.w) * scaled.h * 4);
+            for (int py = 0; py < scaled.h; ++py) for (int px = 0; px < scaled.w; ++px) {
+                const int ix = sx + px * 4 / 5, iy = sy + py * 4 / 5;
+                if (ix >= 0 && ix < chip_.w && iy >= 0 && iy < chip_.h)
+                    std::copy_n(chip_.rgba.data() + (size_t(iy) * chip_.w + ix) * 4, 4,
+                                scaled.rgba.data() + (size_t(py) * scaled.w + px) * 4);
+            }
+            blit_subimage(scaled, 0, 0, scaled.w, scaled.h, x * 5 / 4, y * 5 / 4, frame);
+        };
+        constexpr int bx = 292, by = 176;
+        native_blit(0, 0, 440, 224, bx, by);
+        const bool yes = hit_yes(mouse_x, mouse_y), no = hit_no(mouse_x, mouse_y);
+        const bool yes_down = yes && (down || pressed_yes_);
+        const bool no_down = no && (down || pressed_no_);
+        native_blit(440, yes ? (yes_down ? 128 : 64) : 0, 148, 64, bx + 56, by + 92);
+        native_blit(738, 10, 37, 48, bx + 202, by + 98);
+        native_blit(588, no ? (no_down ? 128 : 64) : 0, 148, 64, bx + 244, by + 92);
+        if (kind_ != ConfirmKind::Count && chip_.w >= 1010) {
+            native_blit(dont_confirm_ ? 880 : 740, 71, 130, 38, bx + 155, by + 162);
+        }
+        int mx = 736, my = 874;
+        switch (kind_) {
+        case ConfirmKind::Quit: mx = 0; my = 224; break;
+        case ConfirmKind::Title: mx = 368; my = 288; break;
+        case ConfirmKind::Load: case ConfirmKind::QuickLoad: mx = 736; my = 352; break;
+        case ConfirmKind::Save: case ConfirmKind::Overwrite: case ConfirmKind::QuickSave: mx = 368; my = 352; break;
+        case ConfirmKind::ResetSettings: mx = 0; my = 416; break;
+        case ConfirmKind::SceneJump: mx = 368; my = 224; break;
+        case ConfirmKind::ReplayExit: mx = 0; my = 352; break;
+        default: break;
+        }
+        if (chip_.w >= mx + 368 && chip_.h >= my + 64) {
+            native_blit(mx, my, 368, 64, bx + 36, by + 30);
+        } else {
+            const auto& prompt = message_.empty() ? title_ : message_;
+            int size = 26;
+            while (size > 12 && font.text_width(prompt, float(size)) > 450) --size;
+            draw_text(font, prompt, 640 - font.text_width(prompt, float(size)) / 2, 268, size, 0xFFFFFF, frame, 0x183860u);
+        }
+        return;
+    }
     if(dc2dm_) {
         // start.mes defines this 440x224 dialog in the 1024x576 canvas.
         auto native_blit=[&](int sx,int sy,int w,int h,int x,int y) {
@@ -452,6 +508,20 @@ void ConfirmDialog::draw(int mouse_x, int mouse_y, bool down,
         const bool no_down=no && (down || pressed_no_);
         native_blit(442,yes ? (yes_down ? 128 : 64) : 0,155,yes_down ? 68 : 64,348,284);
         native_blit(598,no ? (no_down ? 128 : 64) : 0,no ? 150 : 130,no_down ? 68 : 64,536,284);
+        if (dc3pp_ && chip_.h >= 860 && kind_ != ConfirmKind::Count) {
+            int sx = 368, sy = 352;
+            switch (kind_) {
+            case ConfirmKind::Save: case ConfirmKind::Overwrite: case ConfirmKind::QuickSave: sy = 288; break;
+            case ConfirmKind::Load: case ConfirmKind::QuickLoad: sy = 224; break;
+            case ConfirmKind::ResetSettings: sy = 416; break;
+            case ConfirmKind::Title: sx = 0; sy = 416; break;
+            case ConfirmKind::Quit: sx = 0; sy = 224; break;
+            case ConfirmKind::ReplayExit: sx = 164; sy = 796; break;
+            default: break;
+            }
+            native_blit(sx, sy, 368, 64, 328, 196);
+            return;
+        }
         if(chip_.h>=631 && kind_!=ConfirmKind::Count) {
             int sx=373,sy=365;
             switch(kind_) {

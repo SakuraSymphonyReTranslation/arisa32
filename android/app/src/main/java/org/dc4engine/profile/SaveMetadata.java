@@ -16,8 +16,10 @@ public final class SaveMetadata {
             boolean dm = in.length() == 0x3FE0 && header == 0x3FE1;
             boolean ty = in.length() == 0x2944 && header == 1;
             boolean ds = in.length() == 0x11AF8;
-            if (dm || ty || ds) {
-                in.seek(ds ? 0x4566 : ty ? 0x1389 : 0x28D9);
+            boolean wy = in.length() == 0x12C40;
+            boolean dd = in.length() == 0x1531C;
+            if (dm || ty || ds || wy || dd) {
+                in.seek(dd ? 0x479E : wy ? 0x45C6 : ds ? 0x4566 : ty ? 0x1389 : 0x28D9);
                 int month = in.readUnsignedByte(), day = in.readUnsignedByte();
                 int hour = in.readUnsignedByte(), minute = in.readUnsignedByte();
                 int year = in.readUnsignedByte(), second = ty ? 0 : in.readUnsignedByte();

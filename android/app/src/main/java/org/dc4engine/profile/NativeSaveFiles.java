@@ -10,8 +10,10 @@ final class NativeSaveFiles {
     private static final int DCPC_LAST_MANUAL_SAVE = 49;
 
     private NativeSaveFiles() {}
-    private static boolean isDalSegno(String prefix) {
-        return prefix.equalsIgnoreCase("DSAO") || prefix.equalsIgnoreCase("DST") || prefix.equalsIgnoreCase("DSIF");
+    private static boolean usesZeroZeroLatest(String prefix) {
+        return prefix.equalsIgnoreCase("DSAO") || prefix.equalsIgnoreCase("DST")
+                || prefix.equalsIgnoreCase("DSIF")
+                || prefix.equalsIgnoreCase("DC3WY") || prefix.equalsIgnoreCase("DC3DD");
     }
 
     private static boolean isClassicDc2(String prefix) {
@@ -20,8 +22,11 @@ final class NativeSaveFiles {
                 || prefix.equalsIgnoreCase("DC2TY")
                 || prefix.equalsIgnoreCase("DC2FL");
     }
+    private static boolean usesDmNumbering(String prefix) {
+        return prefix.equalsIgnoreCase("DC2DM") || prefix.equalsIgnoreCase("DC3PP");
+    }
     private static int physical(String prefix, int first, int logical) {
-        if (prefix.equalsIgnoreCase("DC2DM") && logical == 0) return 1;
+        if (usesDmNumbering(prefix) && logical == 0) return 1;
         if (!isClassicDc2(prefix)) return logical+first-1;
         if (logical==0) return 0;
         return logical<=3 ? logical+1 : 8+((logical-4)/5)*8+(logical-4)%5;
@@ -41,7 +46,7 @@ final class NativeSaveFiles {
             return lower.length() == stem.length() + 6 && physical >= 1 && physical <= DCPC_LAST_MANUAL_SAVE
                     ? physical - 1 : -1;
         }
-        if (prefix.equalsIgnoreCase("DC2DM")) {
+        if (usesDmNumbering(prefix)) {
             if (physical == 1) return 0;
             return physical >= 4 && physical <= 103 ? physical-3 : -1;
         }
@@ -86,7 +91,7 @@ final class NativeSaveFiles {
         return dir == null ? null : resolve(dir, lookup(dir), prefix, first, logical);
     }
     static File latestCopy(File dir, String prefix) {
-        return lookup(dir).get((prefix+(prefix.equalsIgnoreCase("DC2DM") ? "03.dat" : isDalSegno(prefix) ? "00.dat" : "01.dat")).toLowerCase(Locale.ROOT));
+        return lookup(dir).get((prefix+(usesDmNumbering(prefix) ? "03.dat" : usesZeroZeroLatest(prefix) ? "00.dat" : "01.dat")).toLowerCase(Locale.ROOT));
     }
     static File[] resolveAll(File dir, String prefix, int first, int count) {
         File[] saves = new File[count+1];
@@ -100,7 +105,7 @@ final class NativeSaveFiles {
         String lower = name.toLowerCase(Locale.ROOT);
         String stem = prefix.toLowerCase(Locale.ROOT);
         return lower.matches(stem+"[0-9]{2,3}\\.(?:dat(?:\\.(?:arisa|png|txt|icon))?|png)")
-                || isDalSegno(prefix) && lower.matches(stem+"[0-9]{2,3}\\.arisa\\.dat")
+                || (usesZeroZeroLatest(prefix) || prefix.equalsIgnoreCase("DC3PP")) && lower.matches(stem+"[0-9]{2,3}\\.arisa\\.dat")
                 || lower.matches("(?:slot[0-9]+|quicksave|autosave)\\.dc4sav(?:\\.(?:png|txt|icon))?")
                 || lower.equals("system.dat") || lower.equals("system-profile.dat") || lower.equals("read-lines.txt");
     }

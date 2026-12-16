@@ -6,6 +6,7 @@ import java.security.MessageDigest;
 import java.util.*;
 
 import org.dc4engine.profile.DalSegnoProfile;
+import org.dc4engine.profile.Dc3Profile;
 import org.dc4engine.profile.Dc4Profile;
 import org.dc4engine.profile.GameDataFiles;
 import org.dc4engine.profile.GameProfile;
@@ -33,6 +34,7 @@ final class GameLibrary {
         String id, title, path, language = "jp", font = "";
         int fontSize = 22;
         boolean visualEffectsEnabled = true;
+        int visualEffectLevel = 2; // 0=Off, 1=Low, 2=Normal, 3=High
         boolean stretchToScreen;
         boolean fullscreen;
         boolean cursorEnabled;
@@ -94,6 +96,14 @@ final class GameLibrary {
             catch (NumberFormatException ignored) { e.fontSize = 22; }
             e.visualEffectsEnabled = !"false".equals(p.getProperty(id + ".visualEffectsEnabled",
                     p.getProperty(id + ".sakuraEnabled", "true")));
+            String storedLevel = p.getProperty(id + ".visualEffectLevel");
+            if (storedLevel != null) {
+                try { e.visualEffectLevel = Math.max(0, Math.min(3, Integer.parseInt(storedLevel.trim()))); }
+                catch (NumberFormatException ignored) { e.visualEffectLevel = e.visualEffectsEnabled ? 2 : 0; }
+                e.visualEffectsEnabled = e.visualEffectLevel > 0;
+            } else {
+                e.visualEffectLevel = e.visualEffectsEnabled ? 2 : 0;
+            }
             e.stretchToScreen = "true".equals(p.getProperty(id + ".stretchToScreen", "false"));
             e.fullscreen = "true".equals(p.getProperty(id + ".fullscreen", "false"));
             e.cursorEnabled = "true".equals(p.getProperty(id + ".cursorEnabled", "false"));
@@ -176,7 +186,8 @@ final class GameLibrary {
             p.setProperty(e.id + ".titleId", e.gameTitle != null ? e.gameTitle.id : "");
             p.setProperty(e.id + ".language", e.language); p.setProperty(e.id + ".font", e.font);
             p.setProperty(e.id + ".fontSize", Integer.toString(e.fontSize));
-            p.setProperty(e.id + ".visualEffectsEnabled", Boolean.toString(e.visualEffectsEnabled));
+            p.setProperty(e.id + ".visualEffectsEnabled", Boolean.toString(e.visualEffectLevel > 0));
+            p.setProperty(e.id + ".visualEffectLevel", Integer.toString(e.visualEffectLevel));
             p.setProperty(e.id + ".stretchToScreen", Boolean.toString(e.stretchToScreen));
             p.setProperty(e.id + ".fullscreen", Boolean.toString(e.fullscreen));
             p.setProperty(e.id + ".cursorEnabled", Boolean.toString(e.cursorEnabled));
@@ -238,14 +249,17 @@ final class GameLibrary {
     private static File storedOverlay(File dataDir, String path) {
         if (path.isEmpty()) return null;
         File overlay = new File(path);
-        return overlay.isDirectory() && DalSegnoProfile.isOverlayCompatible(dataDir, overlay) ? overlay : null;
+        return overlay.isDirectory() && DalSegnoProfile.isOverlayCompatible(dataDir, overlay)
+                && Dc3Profile.isOverlayCompatible(dataDir, overlay) ? overlay : null;
     }
 
     private static File findOverlay(File root, File dataDir, String[] names, boolean dalSegno) {
         for (String name : names) {
             File candidate = new File(root, name);
             if (!candidate.isDirectory() && !root.equals(dataDir)) candidate = new File(dataDir, name);
-            if (candidate.isDirectory() && (!dalSegno || DalSegnoProfile.isOverlayCompatible(dataDir, candidate)) &&
+            if (candidate.isDirectory()
+                    && (!dalSegno || DalSegnoProfile.isOverlayCompatible(dataDir, candidate))
+                    && Dc3Profile.isOverlayCompatible(dataDir, candidate) &&
                     (hasMesScripts(candidate, true) ||
                     new File(candidate, "MOVIE").isDirectory() || new File(candidate, "Movie").isDirectory() ||
                     new File(candidate, "MOVIES").isDirectory())) {

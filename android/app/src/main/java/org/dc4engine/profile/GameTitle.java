@@ -43,17 +43,17 @@ public final class GameTitle {
                     "D.C.III P.P. \uff5e\u30c0\u30fb\u30ab\u30fc\u30ddIII\uff5e \u30d7\u30e9\u30c1\u30ca\u30d1\u30fc\u30c8\u30ca\u30fc",
                     "DC3PP.exe", "dc3pp",
                     "dc3pp|platinum partner|d.c.iii p.p.|d.c. iii p.p.|\u30d7\u30e9\u30c1\u30ca\u30d1\u30fc\u30c8\u30ca\u30fc",
-                    "Games/DC3PP/AdvData"),
+                    "Gamehub/DC3PP/AdvData", "DC3PP/AdvData", "Games/DC3PP/AdvData"),
             new GameTitle("dc3wy", "D.C. III With You ~Da Capo III With You~",
                     "D.C.III With You \uff5e\u30c0\u30fb\u30ab\u30fc\u30ddIII\uff5e \u30a6\u30a3\u30ba\u30e6\u30fc",
                     "DC3WY.exe", "dc3wy",
                     "dc3wy|with you|\u30a6\u30a3\u30ba\u30e6\u30fc",
-                    "Games/DC3WY/AdvData"),
+                    "Gamehub/DC3WY/AdvData", "DC3WY/AdvData", "Games/DC3WY/AdvData"),
             new GameTitle("dc3dd", "D.C. III Dream Days ~Da Capo III Dream Days~",
                     "D.C.III DreamDays \uff5e\u30c0\u30fb\u30ab\u30fc\u30ddIII\uff5e \u30c9\u30ea\u30fc\u30e0\u30c7\u30a4\u30ba",
                     "DC3DD.exe", "dc3dd",
                     "dc3dd|dream days|dreamdays|\u30c9\u30ea\u30fc\u30e0\u30c7\u30a4\u30ba",
-                    "Games/DC3DD/AdvData"),
+                    "Gamehub/DC3DD/AdvData", "DC3DD/AdvData", "Games/DC3DD/AdvData"),
             new GameTitle("dc3r", "D.C. III R ~Da Capo III R~",
                     "D.C.III R \uff5e\u30c0\u30fb\u30ab\u30fc\u30ddIII\u30a2\u30fc\u30eb\uff5e",
                     "DC3R.exe|DC3RX.exe", "dc3r",
@@ -254,6 +254,8 @@ public final class GameTitle {
     private static GameTitle detect(File dataRoot, boolean presetSearch) {
         String edition = DalSegnoProfile.detectedEditionId(dataRoot);
         if (edition != null) return byId(edition);
+        String dc3Edition = Dc3Profile.detectedEditionId(dataRoot);
+        if (dc3Edition != null) return byId(dc3Edition);
         File source = dataRoot;
         if (!new File(source, "MES").isDirectory()) {
             File advData = GameDataFiles.child(source, "AdvData");

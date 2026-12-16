@@ -208,8 +208,9 @@ bool configure_resources(const std::string& base, const std::string& overlay,
     std::lock_guard<std::mutex> lock(resource_mutex);
     base_root = base.empty() ? fs::path() : absolute_path(base);
     overlay_root = overlay.empty() ? fs::path() : absolute_path(overlay);
-    const auto version = overlay.empty() ? 0 : dalsegno_game_version(base);
-    overlay_dalsegno_version = is_dalsegno_base_version(version) ? version : 0;
+    const auto ds_ver = overlay.empty() ? 0 : dalsegno_game_version(base);
+    const auto dc3_ver = overlay.empty() || ds_ver ? 0 : dc3_game_version(base);
+    overlay_dalsegno_version = is_dalsegno_base_version(ds_ver) ? ds_ver : dc3_ver;
     const bool compatible = dalsegno_overlay_matches(overlay_root, overlay_dalsegno_version);
     if (!compatible) overlay_root.clear();
     utf8_text = compatible && (folded(encoding) == "utf-8" || folded(encoding) == "utf8");
@@ -561,6 +562,59 @@ bool is_dalsegno_in_future_game(const std::string& data_dir) {
 
 bool is_dalsegno_game(const std::string& data_dir) {
     return is_dalsegno_base_version(dalsegno_game_version(data_dir));
+}
+
+static bool has_prefixed_file(const fs::path& dir, const char* prefix, const char* expected_ext) {
+    std::error_code ec;
+    const size_t prefix_len = std::strlen(prefix);
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        const auto name = folded(it->path().filename().u8string());
+        if (name.size() < prefix_len || name.compare(0, prefix_len, prefix) != 0) continue;
+        const auto ext = folded(it->path().extension().u8string());
+        std::error_code status_error;
+        if (ext == expected_ext && it->is_regular_file(status_error)) return true;
+    }
+    return false;
+}
+
+uint32_t dc3_game_version(const std::string& data_dir) {
+    if (data_dir.empty()) return 0;
+    const auto root = absolute_path(data_dir);
+    const auto mes = case_path(root, "MES");
+    const auto main = mes.empty() ? 0 : modern_mes_version(case_path(mes, "main.mes"));
+    if (is_dc3_version(main)) return main;
+    const fs::path parent = folded(root.filename().u8string()) == "advdata" ? root.parent_path() : root;
+    if (has_prefixed_file(mes, "dc3pp_", ".mes") || has_prefixed_file(parent, "dc3pp", ".exe"))
+        return kDc3PpMesVersion;
+    if (has_prefixed_file(mes, "wy_", ".mes") || has_prefixed_file(parent, "dc3wy", ".exe"))
+        return kDc3WyMesVersion;
+    if (has_prefixed_file(mes, "dd_", ".mes") || has_prefixed_file(parent, "dc3dd", ".exe"))
+        return kDc3DdMesVersion;
+    const auto path = folded(root.u8string());
+    if (path.find("dc3pp") != std::string::npos || path.find("platinum partner") != std::string::npos)
+        return kDc3PpMesVersion;
+    if (path.find("dc3wy") != std::string::npos || path.find("with you") != std::string::npos)
+        return kDc3WyMesVersion;
+    if (path.find("dc3dd") != std::string::npos || path.find("dream days") != std::string::npos ||
+        path.find("dreamdays") != std::string::npos)
+        return kDc3DdMesVersion;
+    return 0;
+}
+
+bool is_dc3pp_game(const std::string& data_dir) {
+    return dc3_game_version(data_dir) == kDc3PpMesVersion;
+}
+
+bool is_dc3wy_game(const std::string& data_dir) {
+    return dc3_game_version(data_dir) == kDc3WyMesVersion;
+}
+
+bool is_dc3dd_game(const std::string& data_dir) {
+    return dc3_game_version(data_dir) == kDc3DdMesVersion;
+}
+
+bool is_dc3_game(const std::string& data_dir) {
+    return dc3_game_version(data_dir) != 0;
 }
 
 bool is_kotori_song_movie(const std::string& asset) {

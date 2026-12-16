@@ -28,12 +28,12 @@ void BstSprite::finish_motion() {
 }
 
 bool SceneRunner::animating() const {
-    if (ds_break_.active() || ds_shake_.active()) return true;
+    if (ds_break_.active() || ds_shake_.active() || dc3_bg_pan_.active) return true;
     return !dialogue_actions_.empty() || !camera_motion_.empty() || !ds_background_motion_.empty() || dc2pc_transition_active_ || dc2dm_transition_.active ||
         std::any_of(scene_chips_.begin(), scene_chips_.end(), [](const UiChip& ch) { return ch.anim_duration_ms > 0 && ch.anim_elapsed_ms < ch.anim_duration_ms; }) ||
         std::any_of(ds_camera_layers_.begin(), ds_camera_layers_.end(), [](const auto& item) { return item.second.motion.duration_ms > 0; }) ||
         std::any_of(sprites_.begin(), sprites_.end(), [](const BstSprite& s) { return s.moving() || s.fade.active(); }) ||
-        !screen_effect_.empty() || ((is_dc4_or_dc4ph_ || is_dalsegno_if_profile_) && transition_active_) ||
+        !screen_effect_.empty() || ((is_dc4_or_dc4ph_ || is_dalsegno_if_profile_ || is_dc3_profile_) && transition_active_) ||
         (is_dalsegno_if_profile_ && effect_pck_.active);
 }
 

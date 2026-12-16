@@ -103,6 +103,7 @@ const auto marriage = [] {
                    {0x1B, Opcode::SYSTEM_SERVICE},
                    {0x1D, Opcode::SCOPE},
                    {0x21, Opcode::CLEAR_LAYOUT},
+                   {0x26, Opcode::EFFECT_SETUP},
                    {0x2B, Opcode::LOAD_SLOT},
                    {0x2C, Opcode::LOAD_SHEET},
                    {0x2E, Opcode::CHARACTER_LAYER},
@@ -159,6 +160,7 @@ const auto dc2pc = [] {
                    {0x12, Opcode::WAIT},
                    {0x1E, Opcode::SCOPE},
                    {0x21, Opcode::CLEAR_LAYOUT},
+                   {0x26, Opcode::EFFECT_SETUP},
                    {0x17, Opcode::END_CONTROL},
                    {0x2E, Opcode::TRANSFER},
                    {0x2A, Opcode::LOAD_SHEET},
@@ -396,6 +398,233 @@ const auto dalsegno_if = [] {
         p.opcodes[alias.raw].operation = alias.operation;
     return p;
 }();
+
+const auto dc3wy = [] {
+    auto p = make_profile(MesProfileId::DC3WY, "dc3wy", 3, 0x39, 0x42, 0x60, 0x64);
+    for (auto& op : p.opcodes)
+        op.operation = Opcode::UNKNOWN;
+    const struct {
+        uint8_t raw;
+        Opcode operation;
+    } aliases[] = {
+        {0x00, Opcode::END},
+        {0x02, Opcode::SCOPE_MARKER},
+        {0x05, Opcode::BGM_VOLUME},
+        {0x08, Opcode::CLEAR_CHOICES},
+        {0x09, Opcode::WAIT_INPUT},
+        {0x0A, Opcode::WAIT_INPUT},
+        {0x0B, Opcode::WAIT_INPUT},
+        {0x0E, Opcode::TRANSITION},
+        {0x12, Opcode::STOP_BGM},
+        {0x13, Opcode::WAIT},
+        {0x18, Opcode::END_CONTROL},
+        {0x1A, Opcode::CHECKPOINT},
+        {0x1C, Opcode::SYSTEM_SERVICE},
+        {0x1E, Opcode::SCOPE},
+        {0x22, Opcode::CLEAR_LAYOUT},
+        {0x27, Opcode::EFFECT_SETUP},
+        {0x36, Opcode::RESET_TRANSITION},
+
+        {0x3A, Opcode::LOAD_SLOT},
+        {0x3B, Opcode::LOAD_SHEET},
+        {0x3D, Opcode::CHARACTER_LAYER},
+        {0x3F, Opcode::FACE_LAYER},
+
+        {0x43, Opcode::BACKGROUND},
+        {0x44, Opcode::LABEL},
+        {0x45, Opcode::VOICE},
+        {0x46, Opcode::VOICE_ALT},
+        {0x47, Opcode::VOICE_EXTRA},
+        {0x48, Opcode::TRANSFER},
+        {0x49, Opcode::TRANSFER_ALT},
+        {0x4A, Opcode::ENTRY},
+        {0x4B, Opcode::MOVIE},
+        {0x4D, Opcode::JUMP},
+        {0x51, Opcode::ENTRY},
+        {0x54, Opcode::CHOICE},
+        {0x55, Opcode::CAPTION},
+
+        {0x61, Opcode::SPEAKER},
+        {0x62, Opcode::DIALOGUE},
+        {0x63, Opcode::TEXT},
+
+        {0x67, Opcode::PLAY_BGM},
+        {0x68, Opcode::PLAY_SE},
+        {0x69, Opcode::CONTROL},
+        {0x6A, Opcode::BUTTON_POSITION},
+        {0x6C, Opcode::CONTROL_CAPTION},
+        {0x6D, Opcode::CHIP},
+        {0x70, Opcode::CHIP_POSITION},
+        {0x74, Opcode::LIST_RECT},
+        {0x75, Opcode::LIST_ID},
+        {0x76, Opcode::LIST_TAG},
+        {0x78, Opcode::ASSIGN},
+        {0x79, Opcode::COPY},
+        {0x7A, Opcode::SUM},
+        {0x7B, Opcode::ADD},
+        {0x7C, Opcode::COMPARE},
+        {0x7D, Opcode::CONTROL_CAPTION},
+        {0x7E, Opcode::CHIP_ORIGIN},
+        {0x81, Opcode::SPRITE_TRANSFORM},
+        {0x83, Opcode::SPRITE_EFFECT},
+        {0x84, Opcode::SPRITE_SLIDE},
+        {0x93, Opcode::CAMERA},
+        {0x94, Opcode::CAMERA_DURATION},
+    };
+    for (const auto& alias : aliases)
+        p.opcodes[alias.raw].operation = alias.operation;
+    return p;
+}();
+
+const auto dc3dd = [] {
+    auto p = make_profile(MesProfileId::DC3DD, "dc3dd", 3, 0x39, 0x44, 0x63, 0x68);
+    for (auto& op : p.opcodes)
+        op.operation = Opcode::UNKNOWN;
+    const struct {
+        uint8_t raw;
+        Opcode operation;
+    } aliases[] = {
+        {0x00, Opcode::END},
+        {0x02, Opcode::SCOPE_MARKER},
+        {0x05, Opcode::BGM_VOLUME},
+        {0x09, Opcode::CLEAR_CHOICES},
+        {0x0A, Opcode::WAIT_INPUT},
+        {0x0B, Opcode::WAIT_INPUT},
+        {0x0C, Opcode::WAIT_INPUT},
+        {0x0F, Opcode::TRANSITION},
+        {0x13, Opcode::STOP_BGM},
+        {0x14, Opcode::WAIT},
+        {0x19, Opcode::END_CONTROL},
+        {0x1B, Opcode::CHECKPOINT},
+        {0x1D, Opcode::SYSTEM_SERVICE},
+        {0x1F, Opcode::SCOPE},
+        {0x23, Opcode::CLEAR_LAYOUT},
+        {0x27, Opcode::EFFECT_SETUP},
+        {0x36, Opcode::RESET_TRANSITION},
+
+        {0x3A, Opcode::LOAD_SLOT},
+        {0x3B, Opcode::LOAD_SHEET},
+        {0x3D, Opcode::CHARACTER_LAYER},
+        {0x3F, Opcode::FACE_LAYER},
+
+        {0x45, Opcode::BACKGROUND},
+        {0x47, Opcode::LABEL},
+        {0x48, Opcode::VOICE},
+        {0x49, Opcode::VOICE_ALT},
+        {0x4A, Opcode::VOICE_EXTRA},
+        {0x4B, Opcode::TRANSFER},
+        {0x4C, Opcode::TRANSFER_ALT},
+        {0x4D, Opcode::ENTRY},
+        {0x4E, Opcode::MOVIE},
+        {0x50, Opcode::JUMP},
+        {0x54, Opcode::ENTRY},
+        {0x57, Opcode::CHOICE},
+        {0x58, Opcode::CAPTION},
+
+        {0x64, Opcode::SPEAKER},
+        {0x65, Opcode::DIALOGUE},
+        {0x66, Opcode::TEXT},
+
+        {0x6A, Opcode::PLAY_BGM},
+        {0x6B, Opcode::PLAY_SE},
+        {0x6C, Opcode::CONTROL},
+        {0x6D, Opcode::BUTTON_POSITION},
+        {0x70, Opcode::CONTROL_CAPTION},
+        {0x71, Opcode::CHIP},
+        {0x74, Opcode::CHIP_POSITION},
+        {0x78, Opcode::LIST_RECT},
+        {0x79, Opcode::LIST_ID},
+        {0x7A, Opcode::LIST_TAG},
+        {0x7C, Opcode::ASSIGN},
+        {0x7D, Opcode::COPY},
+        {0x7E, Opcode::SUM},
+        {0x7F, Opcode::ADD},
+        {0x80, Opcode::COMPARE},
+        {0x81, Opcode::CONTROL_CAPTION},
+        {0x82, Opcode::CHIP_ORIGIN},
+        {0x85, Opcode::SPRITE_TRANSFORM},
+        {0x87, Opcode::SPRITE_EFFECT},
+        {0x88, Opcode::SPRITE_SLIDE},
+        {0x97, Opcode::CAMERA},
+        {0x98, Opcode::CAMERA_DURATION},
+    };
+    for (const auto& alias : aliases)
+        p.opcodes[alias.raw].operation = alias.operation;
+    return p;
+}();
+const auto dc3pp = [] {
+    auto p = make_profile(MesProfileId::DC3PP, "dc3pp", 3, 0x2C, 0x34, 0x4E, 0x52);
+    for (auto& op : p.opcodes)
+        op.operation = Opcode::UNKNOWN;
+    const struct {
+        uint8_t raw;
+        Opcode operation;
+    } aliases[] = {
+        {0x00, Opcode::END},
+        {0x02, Opcode::SCOPE_MARKER},
+        {0x05, Opcode::PLAY_BGM_ONCE},
+        {0x08, Opcode::CLEAR_CHOICES},
+        {0x09, Opcode::WAIT_INPUT},
+        {0x0A, Opcode::WAIT_INPUT},
+        {0x0B, Opcode::WAIT_INPUT_ALT},
+        {0x0E, Opcode::TRANSITION},
+        {0x12, Opcode::STOP_BGM},
+        {0x13, Opcode::WAIT},
+        {0x18, Opcode::END_CONTROL},
+        {0x1A, Opcode::CHECKPOINT},
+        {0x1C, Opcode::SYSTEM_SERVICE},
+        {0x1E, Opcode::SCOPE},
+        {0x22, Opcode::CLEAR_LAYOUT},
+        {0x27, Opcode::EFFECT_SETUP},
+
+        {0x2C, Opcode::LOAD_SLOT},
+        {0x2D, Opcode::LOAD_SHEET},
+        {0x2F, Opcode::CHARACTER_LAYER},
+        {0x30, Opcode::FACE_LAYER},
+
+        {0x34, Opcode::BACKGROUND},
+        {0x35, Opcode::LABEL},
+        {0x36, Opcode::VOICE},
+        {0x37, Opcode::VOICE},
+        {0x39, Opcode::TRANSFER},
+        {0x3A, Opcode::TRANSFER_ALT},
+        {0x3B, Opcode::ENTRY},
+        {0x3C, Opcode::MOVIE},
+        {0x3E, Opcode::JUMP},
+        {0x3F, Opcode::VOICE},
+        {0x42, Opcode::ENTRY},
+        {0x44, Opcode::CHOICE},
+        {0x45, Opcode::CAPTION},
+
+        {0x4F, Opcode::SPEAKER},
+        {0x50, Opcode::DIALOGUE},
+        {0x51, Opcode::TEXT},
+
+        {0x53, Opcode::PLAY_SE},
+        {0x54, Opcode::CONTROL},
+        {0x55, Opcode::BUTTON_POSITION},
+        {0x56, Opcode::CONTROL_CAPTION},
+        {0x57, Opcode::CHIP},
+        {0x5A, Opcode::CHIP_POSITION},
+        {0x5E, Opcode::LIST_RECT},
+        {0x5F, Opcode::LIST_ID},
+        {0x60, Opcode::LIST_TAG},
+        {0x62, Opcode::ASSIGN},
+        {0x63, Opcode::COPY},
+        {0x64, Opcode::SUM},
+        {0x65, Opcode::ADD},
+        {0x66, Opcode::COMPARE},
+        {0x67, Opcode::CAPTION},
+        {0x68, Opcode::CHIP_ORIGIN},
+        {0x6B, Opcode::SPRITE_TRANSFORM},
+        {0x6D, Opcode::SPRITE_SLIDE},
+    };
+    for (const auto& alias : aliases)
+        p.opcodes[alias.raw].operation = alias.operation;
+    p.opcodes[0x05].engine_kind = CmdKind::Words4;
+    p.opcodes[0x05].transform = OperandTransform::ByteAudio;
+    return p;
+}();
 } // namespace
 
 const MesOpcodeProfile& mes_opcode_profile(MesDialect dialect, uint32_t version) {
@@ -415,6 +644,9 @@ const MesOpcodeProfile& mes_opcode_profile(MesDialect dialect, uint32_t version)
         if ((version & 0xFFFF) == kDalSegnoMesVersion) return dalsegno;
         if ((version & 0xFFFF) == kDalSegnoAllAgeMesVersion) return dalsegno_all_age;
         if (is_dalsegno_if_version(version)) return dalsegno_if;
+        if (is_dc3pp_version(version)) return dc3pp;
+        if (is_dc3wy_version(version)) return dc3wy;
+        if (is_dc3dd_version(version)) return dc3dd;
         return modern;
     }
 }

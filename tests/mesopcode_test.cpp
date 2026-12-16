@@ -10,7 +10,7 @@ void check(bool value, int line) {
     }
 }
 #define CHECK(x) check(bool(x), __LINE__)
-dc4::CmdKind expected(dc4::MesDialect dialect, unsigned op) {
+dc4::CmdKind expected(dc4::MesDialect dialect, uint32_t version, unsigned op) {
     using K = dc4::CmdKind;
     if (!op)
         return K::Nop;
@@ -28,6 +28,27 @@ dc4::CmdKind expected(dc4::MesDialect dialect, unsigned op) {
                : op < 0x51 ? K::Text
                            : K::Words4;
     default:
+        if (dc4::is_dc3pp_version(version)) {
+            return op < 0x2C   ? K::Param2
+                   : op < 0x34 ? K::ParamStr
+                   : op < 0x4E ? K::Str
+                   : op < 0x52 ? K::Text
+                               : K::Words4;
+        }
+        if (dc4::is_dc3wy_version(version)) {
+            return op < 0x39   ? K::Param2
+                   : op < 0x42 ? K::ParamStr
+                   : op < 0x60 ? K::Str
+                   : op < 0x64 ? K::Text
+                               : K::Words4;
+        }
+        if (dc4::is_dc3dd_version(version)) {
+            return op < 0x39   ? K::Param2
+                   : op < 0x44 ? K::ParamStr
+                   : op < 0x63 ? K::Str
+                   : op < 0x68 ? K::Text
+                               : K::Words4;
+        }
         if (op == 0x2E)
             return K::ParamStr;
         return op < 0x3B   ? K::Param2
@@ -46,7 +67,7 @@ void decode_all(dc4::MesDialect dialect, uint32_t version) {
         file.version = version;
         file.code.resize(header, 0);
         file.code.push_back(uint8_t(op));
-        const auto kind = expected(dialect, op);
+        const auto kind = expected(dialect, version, op);
         switch (kind) {
         case K::Nop:
             break;
@@ -417,8 +438,101 @@ void dal_segno_in_future_profile() {
     CHECK(dc4::mes_engine_command(raw).opcode() == dc4::Opcode::LENS_PARAMETERS);
 }
 
+void dc3_profiles() {
+    const auto& wy = dc4::mes_opcode_profile(dc4::MesDialect::Modern, dc4::kDc3WyMesVersion);
+    CHECK(wy.id == dc4::MesProfileId::DC3WY);
+    CHECK(wy.header_size == 3);
+    CHECK(wy.opcodes[0x00].kind == dc4::CmdKind::Nop);
+    CHECK(wy.opcodes[0x38].kind == dc4::CmdKind::Param2);
+    CHECK(wy.opcodes[0x39].kind == dc4::CmdKind::ParamStr);
+    CHECK(wy.opcodes[0x41].kind == dc4::CmdKind::ParamStr);
+    CHECK(wy.opcodes[0x42].kind == dc4::CmdKind::Str);
+    CHECK(wy.opcodes[0x5F].kind == dc4::CmdKind::Str);
+    CHECK(wy.opcodes[0x60].kind == dc4::CmdKind::Text);
+    CHECK(wy.opcodes[0x63].kind == dc4::CmdKind::Text);
+    CHECK(wy.opcodes[0x64].kind == dc4::CmdKind::Words4);
+
+    dc4::MesCommand raw;
+    raw.dc3wy = true;
+    raw.kind = dc4::CmdKind::Text;
+    raw.op = 0x61; CHECK(dc4::mes_engine_command(raw).opcode() == dc4::Opcode::SPEAKER);
+    raw.op = 0x62; CHECK(dc4::mes_engine_command(raw).opcode() == dc4::Opcode::DIALOGUE);
+    raw.kind = dc4::CmdKind::Str;
+    raw.op = 0x43; CHECK(dc4::mes_engine_command(raw).opcode() == dc4::Opcode::BACKGROUND);
+    raw.op = 0x4B; CHECK(dc4::mes_engine_command(raw).opcode() == dc4::Opcode::MOVIE);
+    raw.kind = dc4::CmdKind::Param2;
+    raw.op = 0x0E;
+    auto wy_trans = dc4::mes_engine_command(raw);
+    CHECK(wy_trans.opcode() == dc4::Opcode::TRANSITION);
+    CHECK(wy_trans.raw_op == 0xFF);
+    raw.op = 0x0F;
+    CHECK(dc4::mes_engine_command(raw).raw_op == 0x0F);
+
+    const auto& dd = dc4::mes_opcode_profile(dc4::MesDialect::Modern, dc4::kDc3DdMesVersion);
+    CHECK(dd.id == dc4::MesProfileId::DC3DD);
+    CHECK(dd.header_size == 3);
+    CHECK(dd.opcodes[0x38].kind == dc4::CmdKind::Param2);
+    CHECK(dd.opcodes[0x39].kind == dc4::CmdKind::ParamStr);
+    CHECK(dd.opcodes[0x43].kind == dc4::CmdKind::ParamStr);
+    CHECK(dd.opcodes[0x44].kind == dc4::CmdKind::Str);
+    CHECK(dd.opcodes[0x62].kind == dc4::CmdKind::Str);
+    CHECK(dd.opcodes[0x63].kind == dc4::CmdKind::Text);
+    CHECK(dd.opcodes[0x67].kind == dc4::CmdKind::Text);
+    CHECK(dd.opcodes[0x68].kind == dc4::CmdKind::Words4);
+
+    dc4::MesCommand ddraw;
+    ddraw.dc3dd = true;
+    ddraw.kind = dc4::CmdKind::Text;
+    ddraw.op = 0x64; CHECK(dc4::mes_engine_command(ddraw).opcode() == dc4::Opcode::SPEAKER);
+    ddraw.op = 0x65; CHECK(dc4::mes_engine_command(ddraw).opcode() == dc4::Opcode::DIALOGUE);
+    ddraw.kind = dc4::CmdKind::Str;
+    ddraw.op = 0x45; CHECK(dc4::mes_engine_command(ddraw).opcode() == dc4::Opcode::BACKGROUND);
+    ddraw.op = 0x4E; CHECK(dc4::mes_engine_command(ddraw).opcode() == dc4::Opcode::MOVIE);
+    ddraw.kind = dc4::CmdKind::Param2;
+    ddraw.op = 0x0F;
+    auto dd_trans = dc4::mes_engine_command(ddraw);
+    CHECK(dd_trans.opcode() == dc4::Opcode::TRANSITION);
+    CHECK(dd_trans.raw_op == 0xFF);
+    ddraw.op = 0x10;
+    CHECK(dc4::mes_engine_command(ddraw).raw_op == 0x0F);
+
+    const auto& pp = dc4::mes_opcode_profile(dc4::MesDialect::Modern, dc4::kDc3PpMesVersion);
+    CHECK(pp.id == dc4::MesProfileId::DC3PP && pp.header_size == 3);
+    CHECK(pp.opcodes[0x2C].operation == dc4::Opcode::LOAD_SLOT);
+    CHECK(pp.opcodes[0x2D].operation == dc4::Opcode::LOAD_SHEET);
+    CHECK(pp.opcodes[0x05].operation == dc4::Opcode::PLAY_BGM_ONCE);
+    CHECK(pp.opcodes[0x53].operation == dc4::Opcode::PLAY_SE);
+    CHECK(pp.opcodes[0x4F].operation == dc4::Opcode::SPEAKER);
+    CHECK(pp.opcodes[0x50].operation == dc4::Opcode::DIALOGUE);
+    CHECK(pp.opcodes[0x51].kind == dc4::CmdKind::Text);
+    CHECK(pp.opcodes[0x66].operation == dc4::Opcode::COMPARE);
+    dc4::MesCommand ppraw;
+    ppraw.dc3pp = true;
+    ppraw.kind = dc4::CmdKind::Param2;
+    ppraw.op = 0x05;
+    ppraw.p1 = 7; ppraw.p2 = 1;
+    const auto ppbgm = dc4::mes_engine_command(ppraw);
+    CHECK(ppbgm.opcode() == dc4::Opcode::PLAY_BGM_ONCE && ppbgm.kind == dc4::CmdKind::Words4 && ppbgm.words[0] == 7);
+    ppraw.op = 0x0F;
+    CHECK(dc4::mes_engine_command(ppraw).raw_op == 0x0F);
+
+    CHECK(dc4::dc3_script_matches(dc4::kDc3PpMesVersion, dc4::kDc3PpMesVersion));
+    CHECK(!dc4::dc3_script_matches(dc4::kDc3PpMesVersion, dc4::kDc3WyMesVersion));
+    CHECK(!dc4::dc3_script_matches(dc4::kDc3PpMesVersion, dc4::kDc3DdMesVersion));
+    CHECK(!dc4::dc3_script_matches(0, dc4::kDc3PpMesVersion));
+    CHECK(dc4::dc3_script_matches(dc4::kDc3WyMesVersion, dc4::kDc3WyMesVersion));
+    CHECK(!dc4::dc3_script_matches(dc4::kDc3WyMesVersion, dc4::kDc3DdMesVersion));
+    CHECK(!dc4::dc3_script_matches(dc4::kDc3DdMesVersion, dc4::kDc3WyMesVersion));
+    CHECK(!dc4::dc3_script_matches(0, dc4::kDc3WyMesVersion));
+    CHECK(!dc4::dc3_script_matches(0, dc4::kDc3DdMesVersion));
+    CHECK(dc4::dc3_script_matches(0, 0xAAB6));
+}
+
 int main() {
     decode_all(dc4::MesDialect::Modern, 0xAAB6);
+    decode_all(dc4::MesDialect::Modern, dc4::kDc3PpMesVersion);
+    decode_all(dc4::MesDialect::Modern, dc4::kDc3WyMesVersion);
+    decode_all(dc4::MesDialect::Modern, dc4::kDc3DdMesVersion);
     decode_all(dc4::MesDialect::ClassicDC2, 0x9869);
     decode_all(dc4::MesDialect::ClassicDC2, 0x9969);
     decode_all(dc4::MesDialect::ClassicDC2, 0x5F69);
@@ -427,6 +541,7 @@ int main() {
     dc2dm_menu_and_story();
     dal_segno_profile();
     dal_segno_in_future_profile();
+    dc3_profiles();
     dc4::MesCommand raw;
     raw.dc2pc = true;
     raw.kind = dc4::CmdKind::Text;

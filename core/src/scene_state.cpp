@@ -300,10 +300,54 @@ std::u16string dcpc_save_timestamp(const std::vector<uint8_t>& bytes) {
     return std::u16string(stamp, stamp + length);
 }
 
+struct NativeSystemLayout {
+    size_t size = 0;
+    size_t bank100 = 0, bank96 = 0, bank97 = 0, bank98 = 0;
+    size_t bank93 = 0, bank95 = 0;
+    bool include_197_199 = false;
+};
+
+NativeSystemLayout native_system_layout(uint32_t version) {
+    if (dc4::is_dalsegno_base_version(version))
+        return {0x4D18, 0xB8, 0x160, 0x2F0, 0x7A0, 0x44C8, 0x4520, true};
+    if (dc4::is_dc3wy_version(version))
+        return {0x4D20, 0xC0, 0x168, 0x2F8, 0x7A8, 0x44D0, 0x4528, false};
+    if (dc4::is_dc3dd_version(version))
+        return {0x536C, 0xCC, 0x174, 0x304, 0x7B4, 0x4B1C, 0x4B74, false};
+    return {};
+}
+
+struct NativeSlotLayout {
+    size_t size = 0;
+    size_t checkpoint = 0, banks = 0, date = 0;
+    size_t records = 0, record_count = 0, record_stride = 0;
+    size_t priority_off = 0, active_flag_off = 0;
+    int screen_w = 1280, screen_h = 720;
+    size_t bgm = 0, se = 0, se_flag = 0;
+    size_t preview = 0, speaker = 0, preview2 = 0;
+    size_t given = 0, family = 0, tail_flag = 0;
+};
+
+NativeSlotLayout native_slot_layout(uint32_t version) {
+    if (dc4::is_dalsegno_base_version(version)) {
+        return {0x11AF8, 0x83C, 0x4318, 0x4566, 0x4C4C, 120, 0x1B0, 0x1A8, 0x1AC,
+                1280, 720, 0x780, 0x7A8, 0x828, 0x117F8, 0x118FC, 0x119F4, 0x116E0, 0x116F4, 0x1173C};
+    }
+    if (dc4::is_dc3wy_version(version)) {
+        return {0x12C40, 0x89C, 0x4378, 0x45C6, 0x4CC0, 120, 0x1D4, 0x1B8, 0x1BC,
+                1024, 576, 0x7E0, 0x808, 0x888, 0x1293C, 0x12A40, 0x12B3C, 0, 0, 0};
+    }
+    if (dc4::is_dc3dd_version(version)) {
+        return {0x1531C, 0xA74, 0x4550, 0x479E, 0x4E98, 130, 0x1EC, 0x1D0, 0x1D4,
+                1024, 576, 0x9B8, 0x9E0, 0xA60, 0x1498C, 0x14A90, 0x14B90, 0, 0, 0};
+    }
+    return {};
+}
+
 struct DsCheckpoint {
     uint32_t resume, id, index, pc;
-    explicit DsCheckpoint(const std::vector<uint8_t>& bytes) {
-        Reader in{bytes, 0x83C};
+    explicit DsCheckpoint(const std::vector<uint8_t>& bytes, size_t offset = 0x83C) {
+        Reader in{bytes, offset};
         resume = in.u32(); id = in.u32(); index = in.u32(); pc = in.u32();
     }
 };
@@ -315,14 +359,20 @@ bool dalsegno_save_position(const dc4::MesFile& mes, const DsCheckpoint& positio
     if (resume < pc || resume > mes.code.size()) return false;
     bool automatic = false, text_boundary = false, in_checkpoint = false;
     while (scan.pos() < resume && scan.next(&command)) {
+        const auto engine_op = dc4::mes_engine_command(command).opcode();
         if (command.op == 3) {
-            in_checkpoint = index < mes.labels.size() && mes.labels[index].id == id &&
-                (unsigned(command.p1) | unsigned(command.p2) << 8) == index && mes.labels[index].offset == scan.pos();
-            text_boundary = in_checkpoint && pc == scan.pos();
+            const bool offset_ok = index < mes.labels.size() &&
+                (mes.labels[index].offset == scan.pos() ||
+                 ((dc4::is_dc3wy_version(mes.version) || dc4::is_dc3dd_version(mes.version)) &&
+                  mes.labels[index].offset == command.pos));
+            in_checkpoint = offset_ok && mes.labels[index].id == id &&
+                (unsigned(command.p1) | unsigned(command.p2) << 8) == index;
+            text_boundary = in_checkpoint && (pc == scan.pos() || pc == command.pos);
         }
-        if (command.pos == pc && command.kind == dc4::CmdKind::Text && command.op != 0x60 && in_checkpoint)
+        if (command.pos == pc && command.kind == dc4::CmdKind::Text &&
+            engine_op != dc4::Opcode::SPEAKER && in_checkpoint)
             text_boundary = true;
-        if (command.op == 0x1A && command.pos + command.size == resume) automatic = true;
+        if (engine_op == dc4::Opcode::CHECKPOINT && command.pos + command.size == resume) automatic = true;
     }
     // Native automatic saves retain the previous dialogue's table fields.
     automatic = automatic && empty_dialogue && pc == resume;
@@ -442,6 +492,30 @@ bool resolve_ds_checkpoint(const std::string& data, const std::string& script, c
             auto folder = dc4::resolve_original_asset(root.u8string(), patch);
             if (!folder.empty() && load_ds_script(folder, script, active.version, &source) && translate(source)) return true;
         }
+    // Cross-patch DC3WY/DC3DD saves can shift byte offsets while preserving label (index, id).
+    if ((dc4::is_dc3wy_version(active.version) || dc4::is_dc3dd_version(active.version)) &&
+        checkpoint->index < active.labels.size() && active.labels[checkpoint->index].id == checkpoint->id) {
+        DsCheckpoint mapped = *checkpoint;
+        const uint32_t label_off = active.labels[checkpoint->index].offset;
+        dc4::MesStream scan(active);
+        scan.seek(label_off);
+        dc4::MesCommand cmd;
+        while (scan.next(&cmd)) {
+            const auto op = dc4::mes_engine_command(cmd).opcode();
+            if (cmd.op == 3 && cmd.pos > label_off) break;
+            if (empty && op == dc4::Opcode::CHECKPOINT) {
+                mapped.pc = mapped.resume = scan.pos();
+                if (dalsegno_save_position(active, mapped, empty, automatic)) { *checkpoint = mapped; return true; }
+                break;
+            }
+            if (cmd.kind == dc4::CmdKind::Text && op != dc4::Opcode::SPEAKER) {
+                mapped.pc = cmd.pos;
+                mapped.resume = scan.pos();
+                if (dalsegno_save_position(active, mapped, empty, automatic)) { *checkpoint = mapped; return true; }
+                break;
+            }
+        }
+    }
     return false;
 }
 void write_vm(Writer& out, const dc4::MesVmSnapshot& vm) {
@@ -543,7 +617,12 @@ bool SceneRunner::capture_state(std::vector<uint8_t>* bytes, std::string* captur
         }
         const bool ds = dc4::is_dalsegno_version(mes_.version);
         const bool dcpc = mes_.dialect == dc4::MesDialect::DCPC;
+        const bool dc2_fx = (mes_.dialect == dc4::MesDialect::ClassicDM ||
+                             dc4::mes_uses_classic_dc2(mes_.dialect, mes_.version)) &&
+                            (sakura_.active || rain_.active);
         const bool save_effects = ds ? (fairy_lights_.active || mask_.valid() || !ds_petals_.name.empty()) :
+            is_dc3_profile_ ? (mask_.valid() || sakura_.active || rain_.active || fairy_lights_.active) :
+            dc2_fx ? true :
             is_dc4_or_dc4ph_ && (mes_.version == 0xAAB6 || mes_.version == 0xABB6) &&
             (mask_.valid() || screen_effect_atlas_.valid() || sakura_.active || fairy_lights_.active || sheets_.count(28));
         const bool save_priority = std::any_of(sprites_.begin(), sprites_.end(),
@@ -565,10 +644,12 @@ bool SceneRunner::capture_state(std::vector<uint8_t>* bytes, std::string* captur
             const auto pending = sheets_.find(28);
             out.str(pending == sheets_.end() ? "" : pending->second.name);
             out.u32(effect_random_state_);
-            out.flag(sakura_.active); out.u32(sakura_.type); out.u32(sakura_.parameter);
-            out.number(sakura_.tick_remainder);
-            out.u32(uint32_t(sakura_.particles.size()));
-            for (const auto& p : sakura_.particles) {
+            out.flag(sakura_.active || rain_.active);
+            out.u32(rain_.active ? 2u : uint32_t(sakura_.type));
+            out.u32(rain_.active ? uint32_t(rain_.density) : uint32_t(sakura_.parameter));
+            out.number(rain_.active ? 0.0 : sakura_.tick_remainder);
+            out.u32(rain_.active ? 0u : uint32_t(sakura_.particles.size()));
+            if (!rain_.active) for (const auto& p : sakura_.particles) {
                 out.number(p.x); out.number(p.y); out.number(p.vy); out.number(p.scale);
                 out.number(p.phase); out.number(p.amplitude);
                 out.u32(p.row); out.u32(p.cell); out.u32(p.cell_ticks); out.u32(p.alpha);
@@ -817,12 +898,15 @@ void SceneRunner::write_dcpc_autosave() {
 
 bool SceneRunner::capture_pc_save(std::vector<uint8_t>* destination, std::string* capture_error) {
     if (mes_.dialect == dc4::MesDialect::DCPC) return capture_dcpc_pc_save(destination, capture_error);
-    if (dc4::is_dalsegno_base_version(mes_.version)) return capture_dalsegno_pc_save(destination, capture_error);
+    if (dc4::is_dalsegno_base_version(mes_.version) ||
+        dc4::is_dc3wy_version(mes_.version) || dc4::is_dc3dd_version(mes_.version))
+        return capture_dalsegno_pc_save(destination, capture_error);
     try {
         if (!destination) throw std::runtime_error("missing native save destination");
         const bool ty = mes_.version == 0x5F69 || mes_.version == 0x9C69 || mes_.version == 0x3B69;
         const bool classic = ty || mes_.version == 0x9969;
-        const bool dm = mes_.version == 0x9D72;
+        const bool pp = dc4::is_dc3pp_version(mes_.version);
+        const bool dm = mes_.version == 0x9D72 || pp;
         if (!classic && !dm && mes_.version != 0xAAB6 && mes_.version != 0xABB6)
             throw std::runtime_error("native saves are not supported for this game format");
         if ((!dm && current_line_.empty()) || scene_end_ || comu_visible_ || !pending_movie_.empty() || script_wait_pending_)
@@ -835,7 +919,8 @@ bool SceneRunner::capture_pc_save(std::vector<uint8_t>* destination, std::string
             if (c.op == 3 || ((dm || vm_.waiting_for_choice()) && c.op == 4)) target = commands.size();
             commands.push_back(c);
         }
-        const bool automatic=dm && commands.size()>=2 && commands[commands.size()-2].op==0x19;
+        const uint8_t auto_op = pp ? 0x1A : 0x19;
+        const bool automatic = dm && commands.size() >= 2 && commands[commands.size() - 2].op == auto_op;
         if(current_line_.empty() && !automatic)throw std::runtime_error("save at a dialogue or choice");
         if (target == size_t(-1)) throw std::runtime_error("no native scenario checkpoint at this position");
         const auto& marker = commands[target];
@@ -853,20 +938,21 @@ bool SceneRunner::capture_pc_save(std::vector<uint8_t>* destination, std::string
         uint32_t pc = 0; size_t matches = 0;
         while (pc_stream.next(&c)) if (c.op == marker.op && uint16_t(c.p1 | uint16_t(c.p2) << 8) == id) { pc = c.pos; ++matches; }
         if (matches != 1) throw std::runtime_error("native checkpoint is missing or ambiguous in the PC scenario");
-        const uint32_t table_pc = pc + (ty ? uint32_t(marker.size) : 0);
-        if ((ty || dm) && (id>=original.labels.size() || original.labels[id].offset!=table_pc))
+        const uint32_t table_pc = pc + ((ty || pp) ? uint32_t(marker.size) : 0);
+        if ((ty || dm) && (id >= original.labels.size() || original.labels[id].offset != table_pc))
             throw std::runtime_error("native checkpoint table does not match the scenario");
         uint32_t resume_pc = pc;
-        if (ty) {
+        if (ty || pp) {
             pc_stream.seek(table_pc);
             bool found_wait = false;
+            const uint8_t wait_op = automatic ? auto_op : vm_.waiting_for_choice() ? 9 : 7;
             while (pc_stream.next(&c)) {
                 if (c.op == 3 || c.op == 4) break;
-                if (c.op == (vm_.waiting_for_choice() ? 9 : 7)) {
+                if (c.op == wait_op) {
                     resume_pc = c.pos + uint32_t(c.size); found_wait = true; break;
                 }
             }
-            if (!found_wait) throw std::runtime_error("native DC2TY pause instruction is unavailable");
+            if (!found_wait) throw std::runtime_error("native pause instruction is unavailable");
         }
         std::vector<uint8_t> out(ty ? 0x2944 : classic ? 0x2B20 : dm ? 0x3FE0 : 0x56FE4, 0);
         auto u32 = [&](size_t at, uint32_t value) { for(int i=0;i<4;++i) out.at(at+i)=uint8_t(value>>(8*i)); };
@@ -955,8 +1041,8 @@ bool SceneRunner::capture_pc_save(std::vector<uint8_t>* destination, std::string
             out[0x1389]=uint8_t(local.tm_mon+1);out[0x138A]=uint8_t(local.tm_mday);
             out[0x138B]=uint8_t(local.tm_hour);out[0x138C]=uint8_t(local.tm_min);out[0x138D]=uint8_t((local.tm_year+1900)%100);
         } else if (dm) {
-            u32(0,0x3FE1); u32(0x5C8,pc); u32(0x5D0,id);
-            u32(0x5D4,automatic?uint32_t(-1):vm_.waiting_for_choice()?0x1B:6);
+            u32(0, 0x3FE1); u32(0x5C8, pp ? resume_pc : pc); u32(0x5D0, id);
+            u32(0x5D4, automatic ? uint32_t(-1) : vm_.waiting_for_choice() ? (pp ? 9u : 0x1Bu) : (pp ? 7u : 6u));
             // The PC rebuilds the current line from its marker. A sentinel
             // starts a fresh backlog instead of referring to another chapter.
             u16(0x5DC,0xFFFF);
@@ -1143,47 +1229,74 @@ void SceneRunner::clear_dcpc_legacy_gallery_flags(dc4::MesVmSnapshot& vm) const 
 
 bool SceneRunner::load_dalsegno_system(const std::string& path, std::string* error) {
     try {
-        if (!dc4::is_dalsegno_base_version(mes_.version)) throw std::runtime_error("not a Dal Segno PC profile");
+        if (dc4::is_dc3pp_version(mes_.version)) {
+            std::vector<uint8_t> bytes;
+            if (!read_bytes(path, &bytes) || bytes.size() != 0x3C8C)
+                throw std::runtime_error("unsupported D.C. III P.P. system data");
+            for (int i = 0; i < 100; ++i) {
+                const int value = bytes[0x0088 + i];
+                if (value > variable(100, i)) set_variable(100, i, value);
+            }
+            const auto merge_bits = [&](int bank, size_t offset, int count) {
+                for (int i = 0; i < count; ++i) {
+                    if ((bytes[offset + size_t(i / 8)] >> (i % 8)) & 1) set_variable(bank, i, 1);
+                }
+            };
+            merge_bits(96, 0x00EC, 210);
+            merge_bits(97, 0x0107, 591);
+            merge_bits(98, 0x019D, 307);
+            ds_system_template_ = std::move(bytes);
+            if (error) error->clear();
+            return true;
+        }
+        const auto layout = native_system_layout(mes_.version);
+        if (!layout.size) throw std::runtime_error("not a supported PC profile");
         std::vector<uint8_t> bytes;
-        if (!read_bytes(path,&bytes) || bytes.size()!=0x4D18) throw std::runtime_error("unsupported Dal Segno system data");
+        if (!read_bytes(path, &bytes) || bytes.size() != layout.size)
+            throw std::runtime_error("unsupported native system data");
         std::map<std::pair<int,int>,int> values;
         auto integer=[&](size_t at) { Reader in{bytes,at}; return in.integer(); };
         for (const auto& item:kDalSegnoNativeSettings) {
+            if (!layout.include_197_199 && (item.first == 197 || item.first == 198 || item.first == 199)) continue;
             int value=integer(item.second);
             if (item.first==11) value=99-value;
-            if (value<0 || value>1000) throw std::runtime_error("invalid Dal Segno system setting");
+            if (value<0 || value>1000) throw std::runtime_error("invalid native system setting");
             values[{99,item.first}]=value;
         }
-        for (const auto& item: {std::pair<int,size_t>{96,0x160},{97,0x2F0},{98,0x7A0},{100,0xB8}})
+        for (const auto& item: {std::pair<int,size_t>{96,layout.bank96},{97,layout.bank97},{98,layout.bank98},{100,layout.bank100}})
             for (int i=0;i<dalsegno_profile_bank_size(item.first);++i) values[{item.first,i}]=bytes[item.second+i];
-        for (int i=0;i<20;++i) values[{93,i}]=integer(0x44C8+i*4);
+        for (int i=0;i<20;++i) values[{93,i}]=integer(layout.bank93+i*4);
         for (int i=0;i<=50;++i) {
-            const auto enabled=integer(0x4520+i*40), volume=integer(0x4524+i*40);
-            if (enabled<0 || enabled>1 || volume<0 || volume>100) throw std::runtime_error("invalid Dal Segno character volume");
+            const auto enabled=integer(layout.bank95+i*40), volume=integer(layout.bank95+4+i*40);
+            if (enabled<0 || enabled>1 || volume<0 || volume>100) throw std::runtime_error("invalid character volume");
             values[{95,i}]=enabled; values[{94,i}]=volume;
         }
         for (const auto& [key, value] : values) {
             const auto [bank, index] = key;
-            if ((bank == 97 || bank == 98) && variable(bank, index)) continue;
+            const bool unlock_flag = bank == 96 || bank == 97 || bank == 98 ||
+                (is_dc3_profile_ && bank == 100 && index < 48);
+            if (unlock_flag && variable(bank, index)) continue;
             set_variable(bank, index, value);
         }
         ds_system_template_=std::move(bytes);
+        if (is_dc3_profile_) sync_dalsegno_audio();
         if (error) error->clear(); return true;
     } catch (const std::exception& e) { if (error) *error=e.what(); return false; }
 }
 
 bool SceneRunner::load_dalsegno_profile(const std::string& path, std::string* error) {
     try {
-        if (!dc4::is_dalsegno_version(mes_.version)) throw std::runtime_error("not a Dal Segno profile");
+        if (!dc4::is_dalsegno_version(mes_.version) && !dc4::is_dc3_version(mes_.version))
+            throw std::runtime_error("not a Dal Segno or D.C. III profile");
         std::vector<uint8_t> bytes;
         if (!read_bytes(path,&bytes) || bytes.size()<12 || !std::equal(bytes.begin(),bytes.begin()+8,kDalSegnoProfileMagic))
             throw std::runtime_error("unsupported Dal Segno emulator profile");
         Reader in{bytes,8};
         const auto format = in.u32();
         if (format == 2) {
-            if (in.u32() != mes_.version) throw std::runtime_error("The profile belongs to a different Dal Segno edition");
-        } else if (format != 1 || mes_.version == dc4::kDalSegnoAllAgeMesVersion) {
-            throw std::runtime_error("unsupported Dal Segno profile version");
+            if (in.u32() != mes_.version) throw std::runtime_error("The profile belongs to a different edition");
+        } else if (format != 1 || mes_.version == dc4::kDalSegnoAllAgeMesVersion || dc4::is_dc3_version(mes_.version)) {
+            throw std::runtime_error("unsupported profile version");
         }
         const auto family=in.str(19), given=in.str(19);
         dc4::MesVm validator; if (!validator.set_personal_names(family,given)) throw std::runtime_error("invalid Dal Segno profile name");
@@ -1203,23 +1316,30 @@ bool SceneRunner::load_dalsegno_profile(const std::string& path, std::string* er
         if (in.at!=bytes.size()) throw std::runtime_error("unexpected Dal Segno profile data");
         for (const auto& [key, value] : values) {
             const auto [bank, index] = key;
-            if ((bank == 97 || bank == 98) && variable(bank, index)) continue;
+            const bool dc3pp_unlock = is_dc3pp_profile_ &&
+                (bank == 96 || (bank == 100 && index < 49));
+            if ((bank == 97 || bank == 98 || dc3pp_unlock) && variable(bank, index)) continue;
             set_variable(bank, index, value);
         }
         vm_.set_personal_names(family,given); ds_family_name_=family; ds_given_name_=given;
-        ds_music_track_=track; ds_music_scroll_=scroll; ds_music_repeat_=repeat; ds_music_checks_=checks;
+        ds_music_track_=track; ds_music_scroll_=scroll; ds_music_repeat_=repeat;
+        ds_music_checks_.fill(false);
+        std::copy_n(checks.begin(), 42, ds_music_checks_.begin());
         set_variable(7,98,track); set_variable(9,60,scroll); set_variable(9,30,repeat); set_variable(3,29,playlist);
+        if (is_dc3_profile_) sync_dalsegno_audio();
         if (error) error->clear(); return true;
     } catch (const std::exception& e) { if (error) *error=e.what(); return false; }
 }
 
 bool SceneRunner::save_dalsegno_profile(const std::string& directory, std::string* error) {
     try {
-        if (!dc4::is_dalsegno_version(mes_.version) || directory.empty()) throw std::runtime_error("missing Dal Segno profile directory");
+        const bool is_dc3 = dc4::is_dc3_version(mes_.version);
+        if ((!dc4::is_dalsegno_version(mes_.version) && !is_dc3) || directory.empty())
+            throw std::runtime_error("missing profile directory");
         Writer out; out.bytes.insert(out.bytes.end(),kDalSegnoProfileMagic,kDalSegnoProfileMagic+8);
-        const bool all_age = mes_.version == dc4::kDalSegnoAllAgeMesVersion;
-        out.u32(all_age ? 2 : 1);
-        if (all_age) out.u32(mes_.version);
+        const bool versioned = is_dc3 || mes_.version == dc4::kDalSegnoAllAgeMesVersion;
+        out.u32(versioned ? 2 : 1);
+        if (versioned) out.u32(mes_.version);
         if (vm_.family_name().size()>19 || vm_.given_name().size()>19) throw std::runtime_error("Dal Segno names exceed the native save limit");
         out.str(vm_.family_name()); out.str(vm_.given_name());
         std::map<std::pair<int,int>,int> values;
@@ -1228,24 +1348,54 @@ bool SceneRunner::save_dalsegno_profile(const std::string& directory, std::strin
         out.u32(uint32_t(values.size()));
         for (const auto& value:values) { out.u32(value.first.first); out.u32(value.first.second); out.u32(uint32_t(value.second)); }
         out.u32(std::clamp(variable(7,98),0,41)); out.u32(std::clamp(variable(9,60),0,36)); out.u32(std::clamp(variable(9,30),0,2));
-        out.flag(variable(3,29)!=0); for (bool checked:ds_music_checks_) out.flag(checked);
+        out.flag(variable(3,29)!=0); for (size_t i=0;i<42;++i) out.flag(ds_music_checks_[i]);
         atomic_write(std::filesystem::path(directory)/"system-profile.dat",out.bytes);
-        if (ds_system_template_.size()==0x4D18) {
-            auto native=ds_system_template_;
-            auto integer=[&](size_t at,int value) { for (int i=0;i<4;++i) native[at+i]=uint8_t(uint32_t(value)>>(8*i)); };
-            for (const auto& item:kDalSegnoNativeSettings) integer(item.second,item.first==11?99-variable(99,11):variable(99,item.first));
-            for (const auto& item: {std::pair<int,size_t>{96,0x160},{97,0x2F0},{98,0x7A0},{100,0xB8}})
-                for (int i=0;i<dalsegno_profile_bank_size(item.first);++i) native[item.second+i]=uint8_t(variable(item.first,i));
-            for (int i=0;i<20;++i) integer(0x44C8+i*4,variable(93,i));
-            for (int i=0;i<=50;++i) { integer(0x4520+i*40,variable(95,i)); integer(0x4524+i*40,variable(94,i)); }
-            atomic_write(std::filesystem::path(directory)/"system.dat",native);
+        if (dc4::is_dc3pp_version(mes_.version)) {
+            auto native = ds_system_template_.size() == 0x3C8C
+                ? ds_system_template_
+                : std::vector<uint8_t>(0x3C8C, 0);
+            for (int i = 0; i < 100; ++i) {
+                const uint8_t value = uint8_t(std::clamp(variable(100, i), 0, 255));
+                native[0x0088 + i] = i < 49 ? std::max(native[0x0088 + i], value) : value;
+            }
+            const auto pack_bits = [&](int bank, size_t offset, int count) {
+                for (int i = 0; i < count; ++i) {
+                    if (variable(bank, i) != 0)
+                        native[offset + size_t(i / 8)] |= uint8_t(1u << (i % 8));
+                }
+            };
+            pack_bits(96, 0x00EC, 210);
+            pack_bits(97, 0x0107, 591);
+            pack_bits(98, 0x019D, 307);
+            atomic_write(std::filesystem::path(directory) / "system.dat", native);
+        } else {
+            const auto layout = native_system_layout(mes_.version);
+            const bool write_dc3_sys = (dc4::is_dc3wy_version(mes_.version) || dc4::is_dc3dd_version(mes_.version)) && layout.size > 0;
+            if (layout.size > 0 && (ds_system_template_.size() == layout.size || write_dc3_sys)) {
+                auto native = ds_system_template_.size() == layout.size
+                    ? ds_system_template_ : std::vector<uint8_t>(layout.size, 0);
+                auto integer=[&](size_t at,int value) { for (int i=0;i<4;++i) native[at+i]=uint8_t(uint32_t(value)>>(8*i)); };
+                for (const auto& item:kDalSegnoNativeSettings) {
+                    if (!layout.include_197_199 && (item.first == 197 || item.first == 198 || item.first == 199)) continue;
+                    integer(item.second,item.first==11?99-variable(99,11):variable(99,item.first));
+                }
+                for (const auto& item: {std::pair<int,size_t>{96,layout.bank96},{97,layout.bank97},{98,layout.bank98},{100,layout.bank100}})
+                    for (int i=0;i<dalsegno_profile_bank_size(item.first);++i) {
+                        const uint8_t value = uint8_t(std::clamp(variable(item.first,i), 0, 255));
+                        const bool preserve_unlock = item.first != 100 || (is_dc3_profile_ && i < 48);
+                        native[item.second+i] = preserve_unlock ? std::max(native[item.second+i], value) : value;
+                    }
+                for (int i=0;i<20;++i) integer(layout.bank93+i*4,variable(93,i));
+                for (int i=0;i<=50;++i) { integer(layout.bank95+i*40,variable(95,i)); integer(layout.bank95+4+i*40,variable(94,i)); }
+                atomic_write(std::filesystem::path(directory)/"system.dat",native);
+            }
         }
         if (error) error->clear(); return true;
     } catch (const std::exception& e) { if (error) *error=e.what(); return false; }
 }
 
 void SceneRunner::recover_dalsegno_progress(const std::set<std::string>& read_lines, const std::string& save_dir) {
-    if (!is_dalsegno_profile_) return;
+    if (!is_dalsegno_profile_ && !is_dc3_profile_) return;
     load_dalsegno_catalogue();
     std::map<std::string, std::set<uint32_t>> positions;
     const auto scenario_key = [](const std::string& name) {
@@ -1263,9 +1413,10 @@ void SceneRunner::recover_dalsegno_progress(const std::set<std::string>& read_li
         const auto result = std::from_chars(line.data() + separator + 1, end, position);
         if (result.ec == std::errc{} && result.ptr == end) positions[script].insert(position);
     }
+    const uint32_t expected_version = is_dc3_profile_ ? dc3_game_version_ : dalsegno_game_version_;
     const auto load_scenario = [&](const std::string& script, dc4::MesFile* mes) {
         return mes->load_file(dc4::resolve_asset(data_ + "/MES/" + script + ".mes")) &&
-            mes->version == dalsegno_game_version_;
+            mes->version == expected_version;
     };
     for (const auto& [script, seen] : positions) {
         dc4::MesFile mes;
@@ -1290,16 +1441,36 @@ void SceneRunner::recover_dalsegno_progress(const std::set<std::string>& read_li
             backgrounds.clear();
         }
     }
-    if (save_dir.empty() || !dc4::is_dalsegno_base_version(dalsegno_game_version_)) return;
-    const auto prefix = dc4::save_lower(dc4::native_save_prefix(dalsegno_game_version_));
+    if (is_dc3pp_profile_) {
+        static constexpr struct { const char* script; int flag; } kEndings[] = {
+            {"dc3pp_4_1500_a1_rcc", 1},
+            {"dc3pp_4_1224_f3_srr", 2},
+            {"dc3pp_4_1231_f2_hmn", 3},
+            {"dc3pp_4_9999_a1_sra", 4},
+            {"dc3pp_4_1311_b2_aoi", 5},
+        };
+        for (const auto& ending : kEndings) {
+            const auto it = ds_scene_ids_.find(ending.script);
+            if (it != ds_scene_ids_.end() && variable(98, it->second) != 0) {
+                if (!variable(100, ending.flag)) set_variable(100, ending.flag, 1);
+                if (!variable(100, 0)) set_variable(100, 0, 1);
+                if (!variable(100, 28)) set_variable(100, 28, 1);
+            }
+        }
+        return;
+    }
+    const auto slot_layout = native_slot_layout(expected_version);
+    if (save_dir.empty() || !slot_layout.size) return;
+    const auto prefix = dc4::save_lower(dc4::native_save_prefix(expected_version));
     std::error_code ec;
     for (std::filesystem::directory_iterator file(save_dir, ec), end; !ec && file != end; file.increment(ec)) {
         const auto filename = dc4::save_lower(file->path().filename().string());
         if (filename.rfind(prefix, 0) != 0) continue;
         if (filename != prefix + "00.dat" && filename != prefix + "01.dat" &&
-            dc4::save_slot_number(filename, dalsegno_game_version_) < 0) continue;
+            dc4::save_slot_number(filename, expected_version) < 0) continue;
         std::vector<uint8_t> bytes;
-        if (!read_bytes(file->path().string(), &bytes) || bytes.size() != 0x11AF8 || bytes[0x4318 + 9 * 100 + 7])
+        if (!read_bytes(file->path().string(), &bytes) || bytes.size() != slot_layout.size ||
+            bytes[slot_layout.banks + 9 * 100 + 7])
             continue;
         const auto field = [&](size_t offset, size_t size) {
             const auto* begin = reinterpret_cast<const char*>(bytes.data() + offset);
@@ -1307,10 +1478,10 @@ void SceneRunner::recover_dalsegno_progress(const std::set<std::string>& read_li
             return end == begin + size ? std::string{} : std::string(begin, end);
         };
         const auto script = scenario_key(field(8, 160));
-        DsCheckpoint checkpoint(bytes);
+        DsCheckpoint checkpoint(bytes, slot_layout.checkpoint);
         dc4::MesFile mes;
         if (!ds_scene_ids_.count(script) || !load_scenario(script, &mes) ||
-            !resolve_ds_checkpoint(data_, script + ".mes", mes, &checkpoint, bytes[0x117F8] == 0, nullptr)) continue;
+            !resolve_ds_checkpoint(data_, script + ".mes", mes, &checkpoint, bytes[slot_layout.preview] == 0, nullptr)) continue;
         award_dalsegno_scene(script);
         award_dalsegno_cg(field(0xD8, 48));
     }
@@ -1319,62 +1490,76 @@ void SceneRunner::recover_dalsegno_progress(const std::set<std::string>& read_li
 bool SceneRunner::capture_dalsegno_pc_save(std::vector<uint8_t>* destination, std::string* capture_error) {
     try {
         if (!destination) throw std::runtime_error("missing native save destination");
+        const auto layout = native_slot_layout(mes_.version);
+        if (!layout.size) throw std::runtime_error("unsupported native PC save edition");
         if (scene_end_ || !pending_movie_.empty() || script_wait_pending_)
             throw std::runtime_error("save at a dialogue after the current sequence finishes");
         dc4::MesCommand marker, c;
         bool found = false;
         dc4::MesStream scan(mes_);
         while (scan.next(&c) && c.pos < vm_.pos()) {
-            if (c.op == 3 || c.op==0x1A) { marker = c; found = true; }
+            const auto op = dc4::mes_engine_command(c).opcode();
+            if (c.op == 3 || op == dc4::Opcode::CHECKPOINT) { marker = c; found = true; }
         }
-        if (!found) throw std::runtime_error("no Dal Segno checkpoint at this position");
-        const bool automatic=current_line_.empty() && marker.op==0x1A && vm_.pos()==marker.pos+marker.size;
+        if (!found) throw std::runtime_error("no native checkpoint at this position");
+        const bool marker_is_checkpoint = dc4::mes_engine_command(marker).opcode() == dc4::Opcode::CHECKPOINT;
+        const bool automatic = current_line_.empty() && marker_is_checkpoint && vm_.pos() == marker.pos + marker.size;
         if (current_line_.empty() && !automatic && !vm_.waiting_for_choice())
             throw std::runtime_error("save at a dialogue or choice");
         const unsigned index = unsigned(marker.p1) | unsigned(marker.p2) << 8;
         dc4::MesFile original;
         if (!load_ds_script(data_, script_name_, mes_.version, &original))
-            throw std::runtime_error("original Dal Segno scenario is unavailable");
+            throw std::runtime_error("original scenario is unavailable");
+        const bool dc3_patch_off = (is_dc3wy_profile_ || is_dc3dd_profile_) &&
+            index < mes_.labels.size() && mes_.labels[index].offset == marker.pos;
         if (!automatic && (index >= original.labels.size() || index >= mes_.labels.size() ||
-            mes_.labels[index].id != original.labels[index].id || mes_.labels[index].offset != marker.pos + marker.size))
-            throw std::runtime_error("invalid Dal Segno checkpoint index");
-        uint32_t marker_pc = 0, resume = 0, text_pc=0;
-        if (!map_dalsegno_offset(mes_, original, marker.pos + uint32_t(marker.size), &marker_pc) ||
-            marker_pc < marker.size)
-            throw std::runtime_error("Dal Segno checkpoint does not match the original scenario");
+            mes_.labels[index].id != original.labels[index].id ||
+            (mes_.labels[index].offset != marker.pos + marker.size && !dc3_patch_off)))
+            throw std::runtime_error("invalid native checkpoint index");
+        uint32_t marker_pc = 0, resume = 0, text_pc = 0;
+        if (!map_dalsegno_offset(mes_, original, marker.pos + uint32_t(marker.size), &marker_pc)) {
+            if (!automatic && (is_dc3wy_profile_ || is_dc3dd_profile_))
+                marker_pc = original.labels[index].offset;
+            else
+                throw std::runtime_error("native checkpoint does not match the original scenario");
+        }
+        if (marker_pc < marker.size)
+            throw std::runtime_error("native checkpoint does not match the original scenario");
         dc4::MesStream native(original);
         native.seek(marker_pc - uint32_t(marker.size));
         if (!native.next(&c) || c.op != marker.op || c.p1 != marker.p1 || c.p2 != marker.p2 ||
             native.pos() != marker_pc || (!automatic && original.labels[index].offset != marker_pc))
-            throw std::runtime_error("Dal Segno checkpoint does not match the original scenario");
-        if (automatic) resume=text_pc=marker_pc;
+            throw std::runtime_error("native checkpoint does not match the original scenario");
+        if (automatic) resume = text_pc = marker_pc;
         std::string native_line, native_speaker;
         while (!automatic && native.next(&c)) {
-            if (c.op == 3 || c.op == 0x1A) break;
+            const auto op = dc4::mes_engine_command(c).opcode();
+            if (c.op == 3 || op == dc4::Opcode::CHECKPOINT) break;
             if (!text_pc && c.kind == dc4::CmdKind::Text) {
-                if (c.op == 0x60) native_speaker = dalsegno_text(c.str);
+                if (op == dc4::Opcode::SPEAKER) native_speaker = dalsegno_text(c.str);
                 else { text_pc = c.pos; native_line = dalsegno_text(c.str); }
             }
-            if (c.op == 6 || c.op == 8) { resume = c.pos + uint32_t(c.size); break; }
+            if (c.op == 6 || op == dc4::Opcode::CLEAR_CHOICES) { resume = c.pos + uint32_t(c.size); break; }
         }
-        if (!resume) throw std::runtime_error("native Dal Segno dialogue pause is unavailable");
-        std::vector<uint8_t> out(0x11AF8, 0);
+        if (!resume) throw std::runtime_error("native dialogue pause is unavailable");
+        std::vector<uint8_t> out(layout.size, 0);
         auto u32 = [&](size_t at, uint32_t value) { for (int i=0;i<4;++i) out.at(at+i)=uint8_t(value>>(i*8)); };
         auto number = [&](size_t at, float value) { uint32_t bits; std::memcpy(&bits,&value,4); u32(at,bits); };
         auto text = [&](size_t at, size_t capacity, const std::string& value) {
             if (value.size() >= capacity || value.find('\0') != std::string::npos)
-                throw std::runtime_error("text cannot fit the native Dal Segno save");
+                throw std::runtime_error("text cannot fit the native save");
             std::copy(value.begin(), value.end(), out.begin()+at);
         };
         auto name = [&](size_t at, size_t capacity, std::string value) {
-            if (!value.empty() && !resource_name(value)) throw std::runtime_error("invalid Dal Segno resource");
+            if (!value.empty() && !resource_name(value)) throw std::runtime_error("invalid native resource");
             std::replace(value.begin(),value.end(),'/','\\'); text(at,capacity,value);
         };
         auto script = script_name_;
         if (dc4::save_lower(script).size()>4 && dc4::save_lower(script).substr(script.size()-4)==".mes") script.resize(script.size()-4);
         name(8,160,script);
-        u32(0x83C,resume); u32(0x840,automatic?0:original.labels[index].id); u32(0x844,automatic?0:index); u32(0x848,text_pc?text_pc:marker_pc);
-        for (int bank=0;bank<=10;++bank) for (int i=0;i<100;++i) out[0x4318+bank*100+i]=uint8_t(variable(bank,i));
+        u32(layout.checkpoint,resume); u32(layout.checkpoint+4,automatic?0:original.labels[index].id);
+        u32(layout.checkpoint+8,automatic?0:index); u32(layout.checkpoint+12,text_pc?text_pc:marker_pc);
+        for (int bank=0;bank<=10;++bank) for (int i=0;i<100;++i) out[layout.banks+bank*100+i]=uint8_t(variable(bank,i));
         const auto now=std::time(nullptr); std::tm local{};
 #ifdef _WIN32
         localtime_s(&local,&now);
@@ -1382,46 +1567,52 @@ bool SceneRunner::capture_dalsegno_pc_save(std::vector<uint8_t>* destination, st
         localtime_r(&now,&local);
 #endif
         const int fields[]={local.tm_mon+1,local.tm_mday,local.tm_hour,local.tm_min,(local.tm_year+1900)%100,local.tm_sec};
-        for (size_t i=0;i<6;++i) out[0x4566+i]=uint8_t(fields[i]);
-        text(0x116E0,20,vm_.given_name()); text(0x116F4,20,vm_.family_name());
+        for (size_t i=0;i<6;++i) out[layout.date+i]=uint8_t(fields[i]);
+        if (layout.given && layout.family) {
+            text(layout.given,20,vm_.given_name()); text(layout.family,20,vm_.family_name());
+        }
         // PC preview fields are fixed width. The checkpoint retains the full translated line.
         const auto& preview = current_line_.size() < 260 ? current_line_ : native_line;
-        text(0x117F8,260,preview); text(0x118FC,128,speaker_.size() < 128 ? speaker_ : native_speaker);
-        text(0x119F4,260,preview);
-        for (int i=0;i<120;++i) {
-            const size_t at=0x4C4C+i*0x1B0;
+        text(layout.preview,260,preview);
+        text(layout.speaker,128,speaker_.size() < 128 ? speaker_ : native_speaker);
+        text(layout.preview2,260,preview);
+        for (size_t i=0;i<layout.record_count;++i) {
+            const size_t at=layout.records+i*layout.record_stride;
             number(at+0x50,1); number(at+0x54,100); number(at+0x58,100);
-            u32(at+0x38,1280); u32(at+0x3C,720);
-            number(at+0x68,1280); number(at+0x6C,720);
-            u32(at+0x80,1); u32(at+0x1A8,i==0?0:50);
+            u32(at+0x38,uint32_t(layout.screen_w)); u32(at+0x3C,uint32_t(layout.screen_h));
+            number(at+0x68,float(layout.screen_w)); number(at+0x6C,float(layout.screen_h));
+            u32(at+0x80,1); u32(at+layout.priority_off,i==0?0:50);
         }
         auto renderer = [&](int record,const Image& image,float x,float y,float scale,int alpha,int priority,float pivot_x,float pivot_y) {
-            const size_t at=0x4C4C+record*0x1B0;
+            const size_t at=layout.records+size_t(record)*layout.record_stride;
             number(at,x); number(at+4,y); number(at+0x18,x); number(at+0x1C,y);
             int texture=1; while (texture<std::max(image.w,image.h)) texture*=2;
             for (size_t field : {0x20u,0x24u,0x70u,0x74u,0x78u,0x7Cu}) number(at+field,float(texture));
             number(at+0x28,float(image.w)); number(at+0x2C,float(image.h));
             number(at+0x48,float(image.w)); number(at+0x4C,float(image.h));
             number(at+0x50,alpha/255.f); number(at+0x54,scale*100); number(at+0x58,scale*100);
-            number(at+0x60,pivot_x); number(at+0x64,pivot_y); u32(at+0x1A8,uint32_t(priority));
+            number(at+0x60,pivot_x); number(at+0x64,pivot_y); u32(at+layout.priority_off,uint32_t(priority));
             number(at+0xB8,x); number(at+0xBC,y); number(at+0xC0,scale*100);
         };
-        if (mask_.valid()) name(0xA8 + 16 * 48, 48, mask_.name);
+        if (mask_.valid()) name(0xA8 + (is_dc3dd_profile_ ? 21 : 16) * 48, 48, mask_.name);
         if (!ds_petals_.name.empty()) name(0xA8 + 17 * 48, 48, ds_petals_.name);
         for (const auto& item : layers_) {
             const int slot = item.first;
-            if (slot != 1 && (slot < 16 || slot > 18)) throw std::runtime_error("unsupported Dal Segno background layer");
+            if (slot != 1 && (slot < 16 || slot > 18)) {
+                if (is_dc3_profile_) continue;
+                throw std::runtime_error("unsupported background layer");
+            }
             const int record = slot == 1 ? 0 : slot - 13;
-            const size_t at = 0x4C4C + record * 0x1B0;
+            const size_t at = layout.records + size_t(record) * layout.record_stride;
             const auto& image=item.second;
-            const float scale=image.native_placement?image.native_scale:std::max(1280.f/image.w,720.f/image.h)*camera_scale_;
+            const float scale=image.native_placement?image.native_scale:std::max(float(layout.screen_w)/image.w,float(layout.screen_h)/image.h)*camera_scale_;
             const float x=image.native_placement?image.native_x:-(camera_scale_-1)*camera_x_;
             const float y=image.native_placement?image.native_y:-(camera_scale_-1)*camera_y_;
             // Native zero pivots scale around the image centre.
             const float raw_x=x-image.w/2.f*(1-scale),raw_y=y-image.h/2.f*(1-scale);
-            name(0xA8 + slot * 48, 48, image.name);
+            name(0xA8 + size_t(slot) * 48, 48, image.name);
             renderer(record, image, raw_x, raw_y, scale, image.native_alpha, 0, 0, 0);
-            u32(at+0x1AC, 1);
+            u32(at+layout.active_flag_off, 1);
             const auto pan = ds_background_motion_.find(slot);
             if (pan != ds_background_motion_.end()) {
                 const auto& motion = pan->second;
@@ -1439,75 +1630,91 @@ bool SceneRunner::capture_dalsegno_pc_save(std::vector<uint8_t>* destination, st
             const auto camera=ds_camera_layers_.find(-1);
             if(camera!=ds_camera_layers_.end()) {
                 const auto& base=camera->second;
-                number(0x4C4C+0xB8,base.base_x-image.w/2.f*(1-base.base_scale));
-                number(0x4C4C+0xBC,base.base_y-image.h/2.f*(1-base.base_scale));
-                number(0x4C4C+0xC0,base.base_scale*100); u32(0x4C4C+0xC4,1);
+                number(layout.records+0xB8,base.base_x-image.w/2.f*(1-base.base_scale));
+                number(layout.records+0xBC,base.base_y-image.h/2.f*(1-base.base_scale));
+                number(layout.records+0xC0,base.base_scale*100); u32(layout.records+0xC4,1);
             }
         }
         for (size_t i=0;i<sprites_.size();++i) {
             const auto& sprite=sprites_[i];
             int slot=-1,record=-1;
-            if (i<4) {slot=int(i)+2;record=(int(i)+1)*10;}
-            else if (i<8) {slot=int(i)+2;record=(int(i)-3)*10+2;}
-            else if (i==12) {slot=19;record=65;}
-            else if (i==13) {slot=23;record=51;}
-            else if (sprite.visible && sprite.img.valid()) throw std::runtime_error("unsupported Dal Segno sprite layer");
-            else continue;
-            const auto& transform=i>=4 && i<8?sprites_[i-4]:sprite;
+            if (is_dc3dd_profile_) {
+                if (i < 6) { slot = int(i) + 4; record = (int(i) + 1) * 10; }
+                else if (i == 13) { slot = 30; record = 51; }
+                else continue;
+            } else if (is_dc3wy_profile_) {
+                if (i < 4) { slot = int(i) + 2; record = (int(i) + 1) * 10; }
+                else if (i == 13) { slot = 25; record = 51; }
+                else continue;
+            } else {
+                if (i<4) {slot=int(i)+2;record=(int(i)+1)*10;}
+                else if (i<8) {slot=int(i)+2;record=(int(i)-3)*10+2;}
+                else if (i==12) {slot=19;record=65;}
+                else if (i==13) {slot=23;record=51;}
+                else if (sprite.visible && sprite.img.valid()) throw std::runtime_error("unsupported Dal Segno sprite layer");
+                else continue;
+            }
+            const auto& transform = (!is_dc3_profile_ && i>=4 && i<8) ? sprites_[i-4] : sprite;
             Image canvas; canvas.w=sprite.canvas_w?sprite.canvas_w:sprite.img.w; canvas.h=sprite.canvas_h?sprite.canvas_h:sprite.img.h;
             renderer(record,canvas,float(transform.position(0)),float(transform.position(1)),transform.scale,transform.alpha,sprite.priority,float(transform.x),float(transform.y));
-            const auto camera=ds_camera_layers_.find(int(i>=4 && i<8?i-4:i));
+            const auto camera=ds_camera_layers_.find(int((!is_dc3_profile_ && i>=4 && i<8)?i-4:i));
             if(camera!=ds_camera_layers_.end()) {
-                const auto& base=camera->second; const size_t at=0x4C4C+record*0x1B0;
+                const auto& base=camera->second; const size_t at=layout.records+size_t(record)*layout.record_stride;
                 number(at+0xB8,base.base_x); number(at+0xBC,base.base_y);
                 number(at+0xC0,base.base_scale*100); u32(at+0xC4,1);
             }
-            u32(0x4C4C+record*0x1B0+0x80,sprite.visible && transform.visible?1:0);
-            if (sprite.img.valid()) name(0xA8+slot*48,48,sprite.image);
+            u32(layout.records+size_t(record)*layout.record_stride+0x80,sprite.visible && transform.visible?1:0);
+            if (sprite.img.valid()) name(0xA8+size_t(slot)*48,48,sprite.image);
         }
         scene_audio_.load_names(); const auto audio=scene_audio_.capture_snapshot();
         if (audio.bgm_playing) {
-            if (audio.bgm_id<0 || size_t(audio.bgm_id)>=scene_audio_.bgm_names().size()) throw std::runtime_error("invalid Dal Segno BGM");
-            name(0x780,40,scene_audio_.bgm_names()[audio.bgm_id]);
+            if (audio.bgm_id<0 || size_t(audio.bgm_id)>=scene_audio_.bgm_names().size()) throw std::runtime_error("invalid native BGM");
+            name(layout.bgm,40,scene_audio_.bgm_names()[audio.bgm_id]);
         }
         for (size_t i=0;i<audio.looped_se.size();++i) {
             const auto& se=audio.looped_se[i];
-            if (i>=4 || se.id<0 || size_t(se.id)>=scene_audio_.se_names().size()) throw std::runtime_error("invalid Dal Segno looping SE");
-            name(0x7A8+i*32,32,scene_audio_.se_names()[se.id]); u32(0x828+i*4,1);
+            if (i>=4 || se.id<0 || size_t(se.id)>=scene_audio_.se_names().size()) throw std::runtime_error("invalid native looping SE");
+            name(layout.se+i*32,32,scene_audio_.se_names()[se.id]); u32(layout.se_flag+i*4,1);
         }
-        u32(0x1173C,1);
+        if (layout.tail_flag) u32(layout.tail_flag,1);
         *destination=std::move(out); if (capture_error) capture_error->clear(); return true;
     } catch (const std::exception& error) { if (capture_error) *capture_error=error.what(); return false; }
 }
 
 bool SceneRunner::restore_dalsegno_pc_save(const std::vector<uint8_t>& bytes, std::string* restore_error) {
     try {
-        if (bytes.size()!=0x11AF8) throw std::runtime_error("truncated or unsupported Dal Segno PC save");
+        const uint32_t expected_version = is_dc3_profile_ ? dc3_game_version_ : dalsegno_game_version_;
+        const auto layout = native_slot_layout(expected_version);
+        if (!layout.size || bytes.size() != layout.size)
+            throw std::runtime_error("truncated or unsupported native PC save");
         auto integer=[&](size_t at) { Reader in{bytes,at}; return in.u32(); };
-        auto number=[&](size_t at) { auto bits=integer(at); float value; std::memcpy(&value,&bits,4); if (!std::isfinite(value) || std::abs(value)>65535) throw std::runtime_error("invalid Dal Segno renderer scalar"); return value; };
+        auto number=[&](size_t at) { auto bits=integer(at); float value; std::memcpy(&value,&bits,4); if (!std::isfinite(value) || std::abs(value)>65535) throw std::runtime_error("invalid native renderer scalar"); return value; };
         auto text=[&](size_t at,size_t capacity) {
             size_t end=at; while (end<at+capacity && bytes[end]) ++end;
-            if (end==at+capacity) throw std::runtime_error("unterminated Dal Segno save text");
+            if (end==at+capacity) throw std::runtime_error("unterminated native save text");
             return std::string(reinterpret_cast<const char*>(bytes.data()+at),end-at);
         };
-        auto name=[&](size_t at,size_t capacity) { auto value=text(at,capacity); if (!value.empty() && !resource_name(value)) throw std::runtime_error("unsafe Dal Segno resource"); return value; };
-        auto script=name(8,160); if (!resource_name(script,false)) throw std::runtime_error("invalid Dal Segno scenario");
+        auto name=[&](size_t at,size_t capacity) { auto value=text(at,capacity); if (!value.empty() && !resource_name(value)) throw std::runtime_error("unsafe native resource"); return value; };
+        auto script=name(8,160); if (!resource_name(script,false)) throw std::runtime_error("invalid native scenario");
         if (script.find('.')==std::string::npos) script+=".mes";
         SceneRunner candidate(data_);
-        if (!candidate.load_script(data_+"/MES/"+script) || candidate.mes_.version != dalsegno_game_version_)
-            throw std::runtime_error("saved Dal Segno scenario is unavailable");
-        DsCheckpoint checkpoint(bytes);
+        if (!candidate.load_script(data_+"/MES/"+script) || candidate.mes_.version != expected_version)
+            throw std::runtime_error("saved native scenario is unavailable");
+        DsCheckpoint checkpoint(bytes, layout.checkpoint);
         bool automatic = false;
-        if (!resolve_ds_checkpoint(data_, script, candidate.mes_, &checkpoint, text(0x117F8,260).empty(), &automatic))
-            throw std::runtime_error("invalid Dal Segno checkpoint table or resume position");
+        if (!resolve_ds_checkpoint(data_, script, candidate.mes_, &checkpoint, text(layout.preview,260).empty(), &automatic))
+            throw std::runtime_error("invalid native checkpoint table or resume position");
         dc4::MesVmSnapshot current; std::string error;
         if (vm_.capture_snapshot(&current,&error)) for (const auto& item:current.variables)
             if (item.first.first>10) candidate.set_variable(item.first.first,item.first.second,item.second);
-        for (int bank=0;bank<=10;++bank) for (int i=0;i<100;++i) candidate.set_variable(bank,i,bytes[0x4318+bank*100+i]);
-        if (!candidate.vm_.set_personal_names(text(0x116F4,20),text(0x116E0,20))) throw std::runtime_error("invalid saved Dal Segno personal name");
-        candidate.current_line_=text(0x117F8,260);
-        if (candidate.current_line_.empty() && !automatic) candidate.current_line_=text(0x119F4,260);
-        candidate.speaker_=text(0x118FC,128);
+        for (int bank=0;bank<=10;++bank) for (int i=0;i<100;++i) candidate.set_variable(bank,i,bytes[layout.banks+bank*100+i]);
+        if (layout.given && layout.family) {
+            if (!candidate.vm_.set_personal_names(text(layout.family,20),text(layout.given,20)))
+                throw std::runtime_error("invalid saved Dal Segno personal name");
+        }
+        candidate.current_line_=text(layout.preview,260);
+        if (candidate.current_line_.empty() && !automatic) candidate.current_line_=text(layout.preview2,260);
+        candidate.speaker_=text(layout.speaker,128);
         if (!automatic && !candidate.current_line_.empty()) {
             dc4::MesStream dialogue(candidate.mes_);
             const auto start = candidate.mes_.labels[checkpoint.index].offset;
@@ -1515,9 +1722,11 @@ bool SceneRunner::restore_dalsegno_pc_save(const std::vector<uint8_t>& bytes, st
             dc4::MesCommand command;
             std::string speaker;
             while (dialogue.pos() < checkpoint.resume && dialogue.next(&command)) {
-                if (command.op == 3 || command.op == 0x1A) break;
+                const auto op = dc4::mes_engine_command(command).opcode();
+                if (command.op == 3 && command.pos > start) break;
+                if (op == dc4::Opcode::CHECKPOINT) break;
                 if (command.kind != dc4::CmdKind::Text) continue;
-                if (command.op == 0x60) speaker = candidate.dalsegno_text(command.str);
+                if (op == dc4::Opcode::SPEAKER) speaker = candidate.dalsegno_text(command.str);
                 else if (command.pos == checkpoint.pc || checkpoint.pc == start) {
                     candidate.current_line_ = candidate.dalsegno_text(command.str);
                     candidate.speaker_ = speaker;
@@ -1527,60 +1736,88 @@ bool SceneRunner::restore_dalsegno_pc_save(const std::vector<uint8_t>& bytes, st
         }
         candidate.vm_.seek_to_pc(checkpoint.resume);
         for (const int slot : {1, 16, 17, 18}) {
-            const auto background = name(0xA8 + slot * 48, 48);
+            const auto background = name(0xA8 + size_t(slot) * 48, 48);
             if (background.empty()) continue;
-            const size_t at = 0x4C4C + (slot == 1 ? 0 : slot - 13) * 0x1B0;
-            if (slot != 1 && (!integer(at+0x1AC) || !integer(at+0x80))) {
+            const size_t at = layout.records + size_t(slot == 1 ? 0 : slot - 13) * layout.record_stride;
+            if (slot != 1 && (!integer(at+layout.active_flag_off) || !integer(at+0x80))) {
                 if (slot == 16 || slot == 17) candidate.load_slot(slot, background);
                 continue;
             }
             candidate.load_layer(slot, background);
-            if (!candidate.layers_.count(slot)) throw std::runtime_error("saved Dal Segno background is unavailable");
-            auto& image = candidate.layers_[slot];
-            image.native_placement=true; image.native_x=number(at)+number(at+0xC); image.native_y=number(at+4)+number(at+0x10);
-            image.native_scale=number(at+0x54)/100; image.native_alpha=int(std::lround(std::clamp(number(at+0x50),0.f,1.f)*255));
-            if (image.native_scale<=0 || std::abs(number(at+0x58)/100-image.native_scale)>0.001f || number(at+0x5C)!=0)
-                throw std::runtime_error("unsupported Dal Segno background transform");
-            image.native_x+=image.w/2.f*(1-image.native_scale); image.native_y+=image.h/2.f*(1-image.native_scale);
-            if (slot == 1 && integer(at+0xC4)) {
-                DsCameraLayer camera; camera.base_scale=number(at+0xC0)/100;
-                camera.base_x=number(at+0xB8)+image.w/2.f*(1-camera.base_scale);
-                camera.base_y=number(at+0xBC)+image.h/2.f*(1-camera.base_scale);
-                if(camera.base_scale<=0 || camera.base_scale>655.35) throw std::runtime_error("invalid Dal Segno original background scale");
-                candidate.ds_camera_layers_.emplace(-1,camera);
+            if (!candidate.layers_.count(slot)) {
+                if (is_dc3_profile_) continue;
+                throw std::runtime_error("saved background is unavailable");
             }
-            if (!integer(at+0x80)) image.native_alpha=0;
-            const float vx = integer(at+0xC8) ? number(at+0x90) : 0;
-            const float vy = integer(at+0xCC) ? number(at+0x94) : 0;
-            if (vx || vy) {
-                CameraMotion motion;
-                motion.from_x = image.native_x; motion.from_y = image.native_y;
-                motion.to_x = vx ? number(at+0x88) + image.w/2.f*(1-image.native_scale) : motion.from_x;
-                motion.to_y = vy ? number(at+0x8C) + image.h/2.f*(1-image.native_scale) : motion.from_y;
-                const double x_frames = vx ? (motion.to_x - motion.from_x) / vx : 0;
-                const double y_frames = vy ? (motion.to_y - motion.from_y) / vy : 0;
-                motion.duration_ms = std::max(x_frames, y_frames) * 1000.0 / 60;
-                if (motion.duration_ms > 0) candidate.ds_background_motion_.emplace(slot, motion);
+            auto& image = candidate.layers_[slot];
+            if (!is_dc3_profile_) {
+                image.native_placement=true; image.native_x=number(at)+number(at+0xC); image.native_y=number(at+4)+number(at+0x10);
+                image.native_scale=number(at+0x54)/100; image.native_alpha=int(std::lround(std::clamp(number(at+0x50),0.f,1.f)*255));
+                if (image.native_scale<=0 || std::abs(number(at+0x58)/100-image.native_scale)>0.001f || number(at+0x5C)!=0)
+                    throw std::runtime_error("unsupported Dal Segno background transform");
+                image.native_x+=image.w/2.f*(1-image.native_scale); image.native_y+=image.h/2.f*(1-image.native_scale);
+                if (slot == 1 && integer(at+0xC4)) {
+                    DsCameraLayer camera; camera.base_scale=number(at+0xC0)/100;
+                    camera.base_x=number(at+0xB8)+image.w/2.f*(1-camera.base_scale);
+                    camera.base_y=number(at+0xBC)+image.h/2.f*(1-camera.base_scale);
+                    if(camera.base_scale<=0 || camera.base_scale>655.35) throw std::runtime_error("invalid Dal Segno original background scale");
+                    candidate.ds_camera_layers_.emplace(-1,camera);
+                }
+                if (!integer(at+0x80)) image.native_alpha=0;
+                const float vx = integer(at+0xC8) ? number(at+0x90) : 0;
+                const float vy = integer(at+0xCC) ? number(at+0x94) : 0;
+                if (vx || vy) {
+                    CameraMotion motion;
+                    motion.from_x = image.native_x; motion.from_y = image.native_y;
+                    motion.to_x = vx ? number(at+0x88) + image.w/2.f*(1-image.native_scale) : motion.from_x;
+                    motion.to_y = vy ? number(at+0x8C) + image.h/2.f*(1-image.native_scale) : motion.from_y;
+                    const double x_frames = vx ? (motion.to_x - motion.from_x) / vx : 0;
+                    const double y_frames = vy ? (motion.to_y - motion.from_y) / vy : 0;
+                    motion.duration_ms = std::max(x_frames, y_frames) * 1000.0 / 60;
+                    if (motion.duration_ms > 0) candidate.ds_background_motion_.emplace(slot, motion);
+                }
             }
         }
-        for (int i=0;i<10;++i) {
-            const int index=i<8?i:i==8?12:13, slot=i<8?i+2:i==8?19:23, record=i<4?(i+1)*10:i<8?(i-3)*10+2:i==8?65:51;
-            const auto resource=name(0xA8+slot*48,48); const size_t at=0x4C4C+record*0x1B0;
-            auto& sprite=candidate.sprites_[index];
+        const int sprite_count = is_dc3dd_profile_ ? 7 : is_dc3wy_profile_ ? 5 : 10;
+        for (int i=0;i<sprite_count;++i) {
+            int index = 0, slot = 0, record = 0;
+            if (is_dc3dd_profile_) {
+                index = i < 6 ? i : 13;
+                slot = i < 6 ? i + 4 : 30;
+                record = i < 6 ? (i + 1) * 10 : 51;
+            } else if (is_dc3wy_profile_) {
+                index = i < 4 ? i : 13;
+                slot = i < 4 ? i + 2 : 25;
+                record = i < 4 ? (i + 1) * 10 : 51;
+            } else {
+                index = i<8?i:i==8?12:13;
+                slot = i<8?i+2:i==8?19:23;
+                record = i<4?(i+1)*10:i<8?(i-3)*10+2:i==8?65:51;
+            }
+            const auto resource=name(0xA8+size_t(slot)*48,48);
+            const size_t at=layout.records+size_t(record)*layout.record_stride;
+            auto& sprite=candidate.sprites_[size_t(index)];
             if (!resource.empty()) {
                 candidate.load_bst(index,resource,slot);
-                if (!sprite.img.valid()) throw std::runtime_error("saved Dal Segno sprite is unavailable: "+resource);
+                if (!sprite.img.valid()) {
+                    if (is_dc3_profile_) continue;
+                    throw std::runtime_error("saved sprite is unavailable: "+resource);
+                }
             }
+            const float raw_scale = number(at+0x54)/100.f;
             sprite.cur_x=int(std::lround(number(at)+number(at+0xC))); sprite.cur_y=int(std::lround(number(at+4)+number(at+0x10)));
-            sprite.scale=number(at+0x54)/100; sprite.x=int(std::lround(number(at+0x60))); sprite.y=int(std::lround(number(at+0x64)));
-            sprite.alpha=int(std::lround(std::clamp(number(at+0x50),0.f,1.f)*255)); sprite.priority=int(integer(at+0x1A8));
+            sprite.scale = raw_scale > 0 ? raw_scale : 1.0f;
+            sprite.x=int(std::lround(number(at+0x60))); sprite.y=int(std::lround(number(at+0x64)));
+            sprite.alpha=int(std::lround(std::clamp(number(at+0x50),0.f,1.f)*255));
+            sprite.priority=int(integer(at+layout.priority_off));
             sprite.visible=!resource.empty() && integer(at+0x80)!=0;
-            if (sprite.scale<=0 || sprite.scale>655.35 || sprite.priority>100 || std::abs(number(at+0x58)/100-sprite.scale)>0.001f || number(at+0x5C)!=0)
-                throw std::runtime_error("unsupported Dal Segno sprite transform");
-            if(index<4 && integer(at+0xC4)) {
-                DsCameraLayer camera; camera.base_x=number(at+0xB8); camera.base_y=number(at+0xBC); camera.base_scale=number(at+0xC0)/100;
-                if(camera.base_scale<=0 || camera.base_scale>655.35) throw std::runtime_error("invalid Dal Segno original sprite scale");
-                candidate.ds_camera_layers_.emplace(index,camera);
+            if (!is_dc3_profile_) {
+                if (sprite.scale<=0 || sprite.scale>655.35 || sprite.priority>100 || std::abs(number(at+0x58)/100-sprite.scale)>0.001f || number(at+0x5C)!=0)
+                    throw std::runtime_error("unsupported Dal Segno sprite transform");
+                if(index<4 && integer(at+0xC4)) {
+                    DsCameraLayer camera; camera.base_x=number(at+0xB8); camera.base_y=number(at+0xBC); camera.base_scale=number(at+0xC0)/100;
+                    if(camera.base_scale<=0 || camera.base_scale>655.35) throw std::runtime_error("invalid Dal Segno original sprite scale");
+                    candidate.ds_camera_layers_.emplace(index,camera);
+                }
             }
         }
         candidate.ds_camera_locked_ = !candidate.ds_camera_layers_.empty();
@@ -1592,17 +1829,28 @@ bool SceneRunner::restore_dalsegno_pc_save(const std::vector<uint8_t>& bytes, st
         };
         auto lookup=[&](const std::vector<std::string>& names,const std::string& resource) {
             auto found=std::find_if(names.begin(),names.end(),[&](const std::string& value) { return normal(value)==normal(resource); });
-            if (found==names.end()) throw std::runtime_error("saved Dal Segno audio is unavailable: "+resource);
+            if (found==names.end()) return -1;
             return int(found-names.begin());
         };
-        const auto bgm=name(0x780,40);
-        if (!bgm.empty()) { audio.bgm_id=lookup(candidate.scene_audio_.bgm_names(),bgm); audio.bgm_playing=true; audio.bgm_mode=1; }
+        const auto bgm=name(layout.bgm,40);
+        if (!bgm.empty()) {
+            const int id = lookup(candidate.scene_audio_.bgm_names(), bgm);
+            if (id < 0 && !is_dc3_profile_) throw std::runtime_error("saved Dal Segno audio is unavailable: "+bgm);
+            if (id >= 0) { audio.bgm_id = id; audio.bgm_playing = true; audio.bgm_mode = 1; }
+        }
         for (int i=0;i<4;++i) {
-            const auto se=name(0x7A8+i*32,32); if (se.empty() || !integer(0x828+i*4)) continue;
+            const auto se=name(layout.se+size_t(i)*32,32); if (se.empty() || !integer(layout.se_flag+size_t(i)*4)) continue;
             const auto resource=normal(se); const int channel=resource.rfind("se/201",0)==0?7:resource.rfind("se/200",0)==0 || resource.rfind("se/202",0)==0 || resource.rfind("se/473",0)==0?6:2;
-            audio.looped_se.push_back({lookup(candidate.scene_audio_.se_names(),se),channel,0});
+            const int id = lookup(candidate.scene_audio_.se_names(), se);
+            if (id < 0 && !is_dc3_profile_) throw std::runtime_error("saved Dal Segno audio is unavailable: "+se);
+            if (id >= 0) audio.looped_se.push_back({id,channel,0});
         }
         if (!candidate.scene_audio_.restore_snapshot(audio,false,&error)) throw std::runtime_error(error);
+        if (is_dc3_profile_) {
+            candidate.recover_script_particles(checkpoint.resume);
+            if (!candidate.current_line_.empty() && !candidate.dc3_toolbar_buttons_.empty())
+                candidate.buttons_ = candidate.dc3_toolbar_buttons_;
+        }
         std::vector<uint8_t> state;
         if (!candidate.capture_state(&state,&error) || !restore_state(state,&error)) throw std::runtime_error(error);
         // Resume autosaves on the live scene so authored waits use the host's animation settings.
@@ -1651,6 +1899,8 @@ bool SceneRunner::save_state(const std::string& filename, int dcpc_save_icon) {
         const std::filesystem::path target(filename);
         if (!dc4::dalsegno_save_name_matches(target.filename().string(), dalsegno_game_version_))
             throw std::runtime_error("The save belongs to a different Dal Segno edition");
+        if (!dc4::dc3_save_name_matches(target.filename().string(), dc3_game_version_))
+            throw std::runtime_error("The save belongs to a different D.C. III edition");
         std::vector<uint8_t> snapshot;
         std::string error;
         if (!capture_state(&snapshot, &error, dcpc_save_icon)) throw std::runtime_error(error);
@@ -1670,24 +1920,34 @@ bool SceneRunner::save_state(const std::string& filename, int dcpc_save_icon) {
         } else if (extension == ".dat" && dc4::is_dalsegno_if_version(mes_.version)) {
             atomic_write(target, snapshot);
             if (dc4::save_slot_number(target.filename().string(), mes_.version) > 0) {
-                auto latest = target.parent_path() / "DSIF00.dat";
+                const std::string latest_name = dc4::native_save_prefix(mes_.version) + "00.dat";
+                const std::string latest_lower = dc4::save_lower(latest_name);
+                auto latest = target.parent_path() / latest_name;
                 std::error_code ec;
                 for (std::filesystem::directory_iterator i(target.parent_path().empty() ? "." : target.parent_path(), ec), end;
                      !ec && i != end; i.increment(ec))
-                    if (i->is_regular_file(ec) && dc4::save_lower(i->path().filename().string()) == "dsif00.dat") {
+                    if (i->is_regular_file(ec) && dc4::save_lower(i->path().filename().string()) == latest_lower) {
                         latest = i->path();
                         break;
                     }
                 atomic_write(latest, snapshot);
             }
         } else if(extension==".dat") {
-            std::vector<uint8_t> native;
-            if(!capture_pc_save(&native,&error)) throw std::runtime_error(error);
-            // A crash between writes leaves an unmatched companion, safely ignored.
             const bool ds = dc4::is_dalsegno_version(mes_.version);
-            write_pc_pair(target, native, snapshot, ds);
-            if ((mes_.version==0x5F69 || mes_.version==0x9C69 || mes_.version==0x3B69 || ds) && dc4::save_slot_number(target.filename().string(),mes_.version)>0) {
-                const std::string latest_name = ds ? dc4::native_save_prefix(mes_.version) + "00.dat" :
+            const bool pp = dc4::is_dc3pp_version(mes_.version);
+            const bool dc3_fd = dc4::is_dc3wy_version(mes_.version) || dc4::is_dc3dd_version(mes_.version);
+            std::vector<uint8_t> native;
+            if (!capture_pc_save(&native, &error)) {
+                if (!dc3_fd) throw std::runtime_error(error);
+                atomic_write(target, snapshot);
+            } else {
+                // A crash between writes leaves an unmatched companion, safely ignored.
+                write_pc_pair(target, native, snapshot, ds);
+            }
+            if ((mes_.version==0x5F69 || mes_.version==0x9C69 || mes_.version==0x3B69 || ds || pp || dc3_fd) &&
+                dc4::save_slot_number(target.filename().string(),mes_.version)>0) {
+                const std::string latest_name = (ds || dc3_fd) ? dc4::native_save_prefix(mes_.version) + "00.dat" :
+                    pp ? "DC3PP03.dat" :
                     mes_.version == 0x3B69 ? "DC2SC01.dat" : mes_.version == 0x9C69 ? "DC2FL01.dat" : "dc2ty01.dat";
                 auto latest=target.parent_path()/latest_name;
                 std::error_code ec;
@@ -1697,7 +1957,8 @@ bool SceneRunner::save_state(const std::string& filename, int dcpc_save_icon) {
                         latest=i->path();break;
                     }
                 try {
-                    write_pc_pair(latest, native, snapshot, ds);
+                    if (native.empty()) atomic_write(latest, snapshot);
+                    else write_pc_pair(latest, native, snapshot, ds);
                 } catch (const std::exception& failure) {
                     throw std::runtime_error("slot saved, but latest-copy save failed: "+std::string(failure.what()));
                 }
@@ -1714,6 +1975,8 @@ bool SceneRunner::load_state(const std::string& filename) {
         const std::filesystem::path target(filename);
         if (!dc4::dalsegno_save_name_matches(target.filename().string(), dalsegno_game_version_))
             throw std::runtime_error("The save belongs to a different Dal Segno edition");
+        if (!dc4::dc3_save_name_matches(target.filename().string(), dc3_game_version_))
+            throw std::runtime_error("The save belongs to a different D.C. III edition");
         std::ifstream file(filename, std::ios::binary | std::ios::ate);
         if (!file) throw std::runtime_error("save not found: " + filename);
         const auto size = file.tellg();
@@ -1742,14 +2005,16 @@ bool SceneRunner::load_state(const std::string& filename) {
 }
 
 bool SceneRunner::restore_pc_save(const std::vector<uint8_t>& bytes, std::string* restore_error) {
-    if (dc4::is_dalsegno_base_version(dalsegno_game_version_))
+    if (dc4::is_dalsegno_base_version(dalsegno_game_version_) ||
+        dc4::is_dc3wy_version(dc3_game_version_) || dc4::is_dc3dd_version(dc3_game_version_))
         return restore_dalsegno_pc_save(bytes, restore_error);
     dc4::MesFile identity;
     if (mes_.dialect == dc4::MesDialect::DCPC ||
         (identity.load_file(dc4::resolve_asset(data_ + "/MES/main.mes")) && identity.dialect == dc4::MesDialect::DCPC))
         return restore_dcpc_pc_save(bytes, restore_error);
-    if (mes_.version == 0x9D72 ||
-        (identity.load_file(dc4::resolve_asset(data_ + "/MES/main.mes")) && identity.version == 0x9D72))
+    if (mes_.version == 0x9D72 || dc4::is_dc3pp_version(mes_.version) ||
+        (identity.load_file(dc4::resolve_asset(data_ + "/MES/main.mes")) &&
+         (identity.version == 0x9D72 || dc4::is_dc3pp_version(identity.version))))
         return restore_dc2dm_pc_save(bytes, restore_error);
     if (mes_.version == 0x9969 ||
         (identity.load_file(dc4::resolve_asset(data_ + "/MES/main.mes")) && identity.version == 0x9969))
@@ -1962,60 +2227,65 @@ bool SceneRunner::restore_dc2dm_pc_save(const std::vector<uint8_t>& bytes, std::
         if(script.find('.')==std::string::npos)script+=".mes";
         SceneRunner candidate(data_);
         if(!candidate.load_script(data_+"/MES/"+script))throw std::runtime_error(candidate.last_error_);
-        if(candidate.mes_.version!=0x9D72)throw std::runtime_error("PC save scenario is not DC2DM");
-        const uint32_t checkpoint=integer(0x5D0), stop=integer(0x5D4);
-        if(checkpoint>65535 || (stop!=6 && stop!=0x1B && stop!=uint32_t(-1)))
+        const bool pp = dc4::is_dc3pp_version(candidate.mes_.version);
+        if (candidate.mes_.version != 0x9D72 && !pp) throw std::runtime_error("PC save scenario is not DC2DM or DC3PP");
+        const uint32_t checkpoint = integer(0x5D0), stop = integer(0x5D4);
+        const uint32_t dialogue_stop = pp ? 7u : 6u;
+        const uint8_t auto_op = pp ? 0x1A : 0x19;
+        const bool is_dialogue = stop == dialogue_stop;
+        const bool is_choice = stop == 0x1B || (pp && stop == 9u);
+        if (checkpoint > 65535 || (!is_dialogue && !is_choice && stop != uint32_t(-1)))
             throw std::runtime_error("unsupported DC2DM save checkpoint");
         std::vector<dc4::MesCommand> commands;
-        dc4::MesStream scan(candidate.mes_);dc4::MesCommand command;
-        size_t target=size_t(-1);
-        while(scan.next(&command)) {
-            const bool marker=command.op==(stop==6?3:4) &&
-                (uint32_t(command.p1)|uint32_t(command.p2)<<8)==checkpoint;
-            const bool automatic=stop==uint32_t(-1) && checkpoint<candidate.mes_.labels.size() &&
-                command.pos==candidate.mes_.labels[checkpoint].offset && command.op==0x19;
-            if(marker || automatic) {
-                if(target!=size_t(-1))throw std::runtime_error("ambiguous DC2DM save checkpoint");
-                target=commands.size();
+        dc4::MesStream scan(candidate.mes_); dc4::MesCommand command;
+        size_t target = size_t(-1);
+        while (scan.next(&command)) {
+            const bool marker = (stop != uint32_t(-1) || !pp) && command.op == (is_dialogue ? 3 : 4) &&
+                (uint32_t(command.p1) | uint32_t(command.p2) << 8) == checkpoint;
+            const bool automatic = stop == uint32_t(-1) && checkpoint < candidate.mes_.labels.size() &&
+                command.pos == candidate.mes_.labels[checkpoint].offset && command.op == auto_op;
+            if (marker || automatic) {
+                if (target != size_t(-1)) throw std::runtime_error("ambiguous DC2DM save checkpoint");
+                target = commands.size();
             }
             commands.push_back(command);
         }
-        if(target==size_t(-1))throw std::runtime_error("saved DC2DM checkpoint is unavailable");
-        for(int bank:{96,97,98,100}) {
-            const int count=bank==97?1200:bank==98?650:bank==100?100:400;
-            for(int i=0;i<count;++i)candidate.set_variable(bank,i,variable(bank,i));
+        if (target == size_t(-1)) throw std::runtime_error("saved DC2DM checkpoint is unavailable");
+        for (int bank : {96, 97, 98, 100}) {
+            const int count = bank == 97 ? 1200 : bank == 98 ? 650 : bank == 100 ? 100 : 400;
+            for (int i = 0; i < count; ++i) candidate.set_variable(bank, i, variable(bank, i));
         }
-        for(int bank=0;bank<10;++bank)for(int i=0;i<100;++i)
-            candidate.set_variable(bank,i,bytes[0x2540+bank*100+i]);
-        for(int i=0;i<21;++i) candidate.set_variable(100,i,std::max(variable(100,i),int(bytes[0x2928+i])));
-        uint32_t resume=commands[target].pos+uint32_t(commands[target].size);
-        if(commands[target].op==0x19 || (stop==uint32_t(-1) && commands[target].op==4 &&
-            target+1<commands.size() && commands[target+1].op==0x19)) {
-            if(commands[target].op==4)resume=commands[target+1].pos+uint32_t(commands[target+1].size);
-            const size_t tag=target+(commands[target].op==4?2:1);
-            if(tag<commands.size() && commands[tag].kind==dc4::CmdKind::Str)
-                resume=commands[tag].pos+uint32_t(commands[tag].size);
+        for (int bank = 0; bank < 10; ++bank) for (int i = 0; i < 100; ++i)
+            candidate.set_variable(bank, i, bytes[0x2540 + bank * 100 + i]);
+        for (int i = 0; i < 21; ++i) candidate.set_variable(100, i, std::max(variable(100, i), int(bytes[0x2928 + i])));
+        uint32_t resume = commands[target].pos + uint32_t(commands[target].size);
+        if (commands[target].op == auto_op || (stop == uint32_t(-1) && commands[target].op == 4 &&
+            target + 1 < commands.size() && commands[target + 1].op == auto_op)) {
+            if (commands[target].op == 4) resume = commands[target + 1].pos + uint32_t(commands[target + 1].size);
+            const size_t tag = target + (commands[target].op == 4 ? 2 : 1);
+            if (tag < commands.size() && commands[tag].kind == dc4::CmdKind::Str)
+                resume = commands[tag].pos + uint32_t(commands[tag].size);
             candidate.vm_.seek_to_pc(resume);
-        } else if(commands[target].op==4) {
-            for(size_t i=0;i<target;++i) {
-                if(commands[i].op==3)candidate.speaker_.clear();
+        } else if (commands[target].op == 4) {
+            for (size_t i = 0; i < target; ++i) {
+                if (commands[i].op == 3) candidate.speaker_.clear();
                 candidate.dispatch_text_command(dc4::mes_engine_command(commands[i]));
             }
             candidate.vm_.seek_to_pc(resume);
-            size_t budget=0;
-            while(candidate.vm_.next(&command))
-                if(++budget>256 || command.opcode()==dc4::Opcode::TRANSFER)
+            size_t budget = 0;
+            while (candidate.vm_.next(&command))
+                if (++budget > 256 || command.opcode() == dc4::Opcode::TRANSFER)
                     throw std::runtime_error("invalid DC2DM saved choice block");
-            if(!candidate.vm_.waiting_for_choice())throw std::runtime_error("DC2DM saved choice is unavailable");
+            if (!candidate.vm_.waiting_for_choice()) throw std::runtime_error("DC2DM saved choice is unavailable");
         } else {
-            for(size_t i=target+1;i<commands.size();++i) {
-                const auto& raw=commands[i];
-                if(raw.op==3 || raw.op==4 || raw.op==0)break;
+            for (size_t i = target + 1; i < commands.size(); ++i) {
+                const auto& raw = commands[i];
+                if (raw.op == 3 || raw.op == 4 || raw.op == 0) break;
                 candidate.dispatch_text_command(dc4::mes_engine_command(raw));
-                resume=raw.pos+uint32_t(raw.size);
-                if(raw.op==6)break;
+                resume = raw.pos + uint32_t(raw.size);
+                if (raw.op == dialogue_stop) break;
             }
-            if(candidate.current_line_.empty())throw std::runtime_error("DC2DM saved dialogue is unavailable");
+            if (candidate.current_line_.empty()) throw std::runtime_error("DC2DM saved dialogue is unavailable");
             candidate.vm_.seek_to_pc(resume);
         }
         const auto background=name(0xD8,48);
@@ -2077,6 +2347,7 @@ bool SceneRunner::restore_dc2dm_pc_save(const std::vector<uint8_t>& bytes, std::
         message_visible_=true;preserve_scene_=false;comu_visible_=comu_group_=false;comu_items_.clear();
         reset_restore_transients();
         sheets_.swap(candidate.sheets_);scene_chips_.swap(candidate.scene_chips_);
+        recover_script_particles(vm_.pos());
         load_ui_script(data_+"/MES/start.mes");taskbar_visible_=true;
         if(restore_error)restore_error->clear();return true;
     } catch(const std::exception& error) {if(restore_error)*restore_error=error.what();return false;}
@@ -2258,6 +2529,7 @@ bool SceneRunner::restore_dc2pc_pc_save(const std::vector<uint8_t>& bytes, std::
             }
             scene_chips_=std::move(candidate.scene_chips_);
         }
+        recover_script_particles(vm_.pos());
         if (restore_error) restore_error->clear();
         return true;
     } catch (const std::exception& error) {
@@ -2350,6 +2622,9 @@ struct StateRestore {
     static int sprite_slot_for(const SceneRunner& candidate, size_t i, int z) {
         if (dc4::is_dalsegno_base_version(candidate.mes_.version)) return i < 8 ? int(i) + 2 : i == 12 ? 19 : 23;
         if (dc4::is_dalsegno_if_version(candidate.mes_.version)) return i < 8 ? int(i) + 3 : i == 12 ? 20 : 26;
+        if (dc4::is_dc3pp_version(candidate.mes_.version)) return i == 13 ? 18 : i < 8 ? int(i) + 2 : 10;
+        if (dc4::is_dc3wy_version(candidate.mes_.version)) return i == 13 ? 25 : i < 4 ? int(i) + 2 : 14;
+        if (dc4::is_dc3dd_version(candidate.mes_.version)) return i == 13 ? 30 : i < 6 ? int(i) + 4 : 19;
         if (candidate.dc4_message_faces() && (i == 8 || i == 9)) return 31 + int(i) - 8;
         return z == 2 ? 25 : z == 1 ? 19 : 4;
     }
@@ -2604,9 +2879,23 @@ struct StateRestore {
         sakura.active = in.flag(); sakura.type = in.integer(); sakura.parameter = in.integer();
         sakura.tick_remainder = in.number();
         const auto count = in.count(100);
+        if (sakura.active && sakura.type == 2 && count == 0) {
+            candidate.rain_.active = true;
+            candidate.rain_.classic_viewport = dc4::mes_uses_classic_dc2(candidate.mes_.dialect, candidate.mes_.version);
+            candidate.rain_.density = std::clamp(sakura.parameter, 1, 6);
+            candidate.rain_.initialize(candidate.effect_random_state_);
+            sakura = {};
+            return;
+        }
+        const bool is_classic_dc2 = dc4::mes_uses_classic_dc2(candidate.mes_.dialect, candidate.mes_.version);
+        sakura.classic_viewport = is_classic_dc2;
+        sakura.vivid = is_classic_dc2 || candidate.mes_.dialect == dc4::MesDialect::ClassicDM ||
+            dc4::is_dc3_version(candidate.mes_.version);
+        const bool valid_type = sakura.type == 1 || sakura.type == 3 || sakura.type == 4 ||
+            sakura.type == 9 || sakura.type == 11 || sakura.type == 12;
         if (sakura.parameter < 0 || sakura.parameter > 255 ||
             sakura.tick_remainder < 0 || sakura.tick_remainder >= 1000 ||
-            (sakura.active && ((sakura.type != 1 && sakura.type != 9 && sakura.type != 11) || !candidate.sakura_sheet_.valid() ||
+            (sakura.active && (!valid_type || !candidate.sakura_sheet_.valid() ||
                 count != 5 * counts[std::min(sakura.parameter % 10, 6)])) ||
             (!sakura.active && count != 0))
             throw std::runtime_error("invalid saved sakura emitter");
@@ -2617,8 +2906,8 @@ struct StateRestore {
             p.row = in.integer(); p.cell = in.integer(); p.cell_ticks = in.integer();
             p.alpha = uint8_t(in.count(255));
             if (p.x < -40000 || p.x > 40000 || p.y < -720 || p.y >= 720 ||
-                p.vy < 1 || p.vy > 8 || p.scale < .6f || p.scale > 1 ||
-                p.phase < 0 || p.phase > 10000 || p.amplitude < 28 || p.amplitude > 59 ||
+                p.vy < 0.5f || p.vy > 12.f || p.scale < .4f || p.scale > 2.f ||
+                p.phase < 0 || p.phase > 10000 || p.amplitude < 10 || p.amplitude > 80 ||
                 p.row < 0 || p.row > 5 || p.cell < 0 || p.cell >= frames[p.row] ||
                 p.cell_ticks < 0 || p.cell_ticks > 18)
                 throw std::runtime_error("invalid saved sakura particle");
@@ -2657,8 +2946,11 @@ struct StateRestore {
 
     static void read_effects(Reader& in, uint32_t version, const SceneRunner& owner, SceneRunner& candidate) {
         const bool ds = owner.is_dalsegno_profile_ && dc4::is_dalsegno_version(candidate.mes_.version);
+        const bool dc3 = owner.is_dc3_profile_ && dc4::is_dc3_version(candidate.mes_.version);
+        const bool dc2 = candidate.mes_.dialect == dc4::MesDialect::ClassicDM ||
+            dc4::mes_uses_classic_dc2(candidate.mes_.dialect, candidate.mes_.version);
         const bool dc4 = owner.is_dc4_or_dc4ph_ && (candidate.mes_.version == 0xAAB6 || candidate.mes_.version == 0xABB6);
-        if (!ds && !dc4) throw std::runtime_error("saved particle effects do not match the game profile");
+        if (!ds && !dc3 && !dc2 && !dc4) throw std::runtime_error("saved particle effects do not match the game profile");
         std::string error;
         for (auto* image : {&candidate.mask_, &candidate.screen_effect_atlas_, &candidate.sakura_sheet_}) {
             const auto name = in.str(255);
@@ -2844,19 +3136,40 @@ struct StateRestore {
 
     static void merge_dalsegno_profile_vars(const SceneRunner& owner, const SceneRunner& candidate,
                                             dc4::MesVmSnapshot& vm) {
-        if (!dc4::is_dalsegno_version(candidate.mes_.version)) return;
-        if (dc4::is_dalsegno_version(owner.mes_.version)) {
+        if (!dc4::is_dalsegno_version(candidate.mes_.version) &&
+            !dc4::is_dc3_version(candidate.mes_.version)) return;
+        if (dc4::is_dalsegno_version(owner.mes_.version) ||
+            dc4::is_dc3_version(owner.mes_.version)) {
             for (int index : kDalSegnoSettings) vm.variables[{99, index}] = owner.variable(99, index);
             for (uint16_t bank : {94, 95})
                 for (uint16_t index = 0; index <= 50; ++index)
                     vm.variables[{bank, index}] = owner.variable(bank, index);
             vm.variables[{100, 49}] = owner.variable(100, 49);
+            if (dc4::is_dc3pp_version(owner.mes_.version)) {
+                vm.variables[{100, 56}] = owner.variable(100, 56);
+                for (uint16_t index = 60; index <= 68; ++index)
+                    vm.variables[{100, index}] = owner.variable(100, index);
+            } else if (dc4::is_dc3wy_version(owner.mes_.version) ||
+                       dc4::is_dc3dd_version(owner.mes_.version)) {
+                for (uint16_t index : {48, 54, 55, 56})
+                    vm.variables[{100, index}] = owner.variable(100, index);
+            }
         }
         for (uint16_t bank : {97, 98})
             for (uint16_t index = 0; index < dalsegno_profile_bank_size(bank); ++index) {
                 const int unlocked = owner.variable(bank, index);
                 if (unlocked) vm.variables[{bank, index}] = unlocked;
             }
+        if (dc4::is_dc3pp_version(owner.mes_.version)) {
+            for (uint16_t index = 0; index < dalsegno_profile_bank_size(96); ++index) {
+                const int unlocked = owner.variable(96, index);
+                if (unlocked) vm.variables[{96, index}] = unlocked;
+            }
+            for (uint16_t index = 0; index < 49; ++index) {
+                const int unlocked = owner.variable(100, index);
+                if (unlocked) vm.variables[{100, index}] = unlocked;
+            }
+        }
     }
 
     static void commit_dcpc_scene(SceneRunner& owner, SceneRunner& candidate, Header& h) {
@@ -2957,6 +3270,7 @@ struct StateRestore {
         owner.mask_ = std::move(candidate.mask_); owner.screen_effect_atlas_ = std::move(candidate.screen_effect_atlas_);
         owner.ds_petals_ = std::move(candidate.ds_petals_);
         owner.sakura_ = std::move(candidate.sakura_); owner.sakura_sheet_ = std::move(candidate.sakura_sheet_);
+        owner.rain_ = std::move(candidate.rain_);
         owner.fairy_lights_ = std::move(candidate.fairy_lights_); owner.fairy_light_sheet_ = std::move(candidate.fairy_light_sheet_);
         owner.effect_random_state_ = candidate.effect_random_state_;
         if (candidate.sheets_.count(28)) owner.sheets_[28] = std::move(candidate.sheets_[28]);
@@ -3489,7 +3803,7 @@ void SceneRunner::reset_restore_transients() {
     dc2dm_ending_ = {};
     dc2dm_ending_reference_valid_ = false; dc2dm_ending_reference_elapsed_ms_ = 0;
     effect_pck_.clear();
-    sakura_ = {}; sakura_sheet_ = {}; sheets_.erase(28);
+    sakura_ = {}; sakura_sheet_ = {}; rain_ = {}; sheets_.erase(28);
     fairy_lights_ = {}; fairy_light_sheet_ = {};
     ds_lens_ = {}; ds_lens_parameters_ = {};
     screen_effect_.clear(); screen_effect_atlas_ = {}; mask_ = {};
@@ -3515,10 +3829,12 @@ void SceneRunner::reset_restore_transients() {
         load_ui_script(data_ + "/MES/start.mes");
         show_message_window((mes_.version == 0x5F69 || mes_.version == 0x9C69 || mes_.version == 0x3B69) ? "SYSTEM/MESSWIN.CRX" : "SYSTEM/MESWIN.CRX");
         taskbar_visible_ = true;
-    } else if (mes_.dialect == dc4::MesDialect::ClassicDM || dc4::is_dalsegno_version(mes_.version)) {
+    } else if (mes_.dialect == dc4::MesDialect::ClassicDM || dc4::is_dalsegno_version(mes_.version) ||
+               dc4::is_dc3_version(mes_.version)) {
         load_ui_script(data_ + "/MES/start.mes");
         taskbar_visible_ = true;
     }
+    if (is_dc3pp_profile_) vm_.write_variable(99, 21, quick_save_available_ ? 1 : 0);
     reset_dalsegno_ui();
     ds_replay_active_ = false;
     reset_dialogue_history();

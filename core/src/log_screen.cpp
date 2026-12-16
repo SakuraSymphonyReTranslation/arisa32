@@ -129,9 +129,10 @@ LogRow capture_log_row(dc4scene::SceneRunner& scene, int line) {
 }
 
 std::vector<std::u16string> LogScreen::text_lines(const std::u16string& text, bool latin, bool dc2dm,
-                                              const dc4scene::FontRenderer* font) {
-    const int size = dc2dm ? 22 : (latin ? 18 : 22);
-    const bool proportional = dc2dm && font && font->is_pretendard_jp_bold();
+                                              const dc4scene::FontRenderer* font,
+                                              bool force_proportional) {
+    const int size = dc2dm ? (force_proportional ? 20 : 22) : (latin ? 18 : 22);
+    const bool proportional = dc2dm && font && (force_proportional || font->is_pretendard_jp_bold());
     // The Japanese MES already lays out its lines. Only wrap unusually long
     // lines at the row's right edge; 545px incorrectly split a 25-cell line.
     const int wrap = dc2dm ? 506 : (latin ? 545 : 720);
@@ -187,7 +188,11 @@ std::vector<std::u16string> LogScreen::text_lines(const std::u16string& text, bo
 bool LogScreen::load(const std::string& data_dir) {
     back_={};chip_={};inline_bar_={};inline_note_={};
     dc4::MesFile main;
-    dc2dm_=main.load_file(data_dir+"/MES/main.mes") && main.dialect==dc4::MesDialect::ClassicDM;
+    const bool main_ok = main.load_file(data_dir + "/MES/main.mes");
+    dc3pp_ = main_ok && dc4::is_dc3pp_version(main.version);
+    dc3dd_ = main_ok && dc4::is_dc3dd_version(main.version);
+    dc3wy_ = main_ok && (dc4::is_dc3wy_version(main.version) || dc3dd_);
+    dc2dm_ = main_ok && (main.dialect == dc4::MesDialect::ClassicDM || dc3pp_);
     const auto ds_version = dc4::dalsegno_game_version(data_dir);
     if (!dc4::dalsegno_script_matches(ds_version, main.version)) return false;
     dalsegno_if_ = dc4::is_dalsegno_if_version(ds_version);
@@ -196,10 +201,10 @@ bool LogScreen::load(const std::string& data_dir) {
         read_crx(data_dir, "bar.CRX", &inline_bar_, "");
         read_crx(data_dir, "onp.CRX", &inline_note_, "");
     }
-    dc2dm_text_rgb_ = 0xC8A0DC;
+    dc2dm_text_rgb_ = dc3pp_ ? 0xFFFFFF : 0xC8A0DC;
     dc2dm_selected_rgb_ = 0xFFFFFF;
     dc2dm_selected_reverse_ = 0;
-    if (dc2dm_) {
+    if (dc2dm_ && !dc3pp_) {
         dc4::MesFile log;
         if (log.load_file(data_dir + "/MES/LOG.mes")) {
             dc4::MesStream stream(log);
@@ -215,8 +220,10 @@ bool LogScreen::load(const std::string& data_dir) {
             }
         }
     }
-    if (!read_crx(data_dir, dalsegno_ ? "LOGBACK.CRX" : dc2dm_ ? "LOG_BACK.CRX" : "BKLOGBACK.CRX", &back_)) return false;
-    if (!read_crx(data_dir, dalsegno_ ? "LOGCHIP.CRX" : dc2dm_ ? "LOG_CHIP.CRX" : "BKLOGCHIP.CRX", &chip_)) {back_={};return false;}
+    const char* back_name = (dalsegno_ || dc3wy_) ? "LOGBACK.CRX" : dc2dm_ ? "LOG_BACK.CRX" : "BKLOGBACK.CRX";
+    const char* chip_name = (dalsegno_ || dc3wy_) ? "LOGCHIP.CRX" : dc2dm_ ? "LOG_CHIP.CRX" : "BKLOGCHIP.CRX";
+    if (!read_crx(data_dir, back_name, &back_)) return false;
+    if (!read_crx(data_dir, chip_name, &chip_)) {back_={};return false;}
     face_names_.clear();
     for (const auto& entry : kFaceNames)
         face_names_.push_back(dc4scene::sjis_to_utf16(entry.sjis));
@@ -228,6 +235,109 @@ bool LogScreen::load(const std::string& data_dir) {
 
 int LogScreen::face_id(const std::u16string& name, const std::string& script) const {
     if (name.empty()) return -1;  // narration: no face at all
+    if (dc3dd_) {
+        std::u16string key = name;
+        for (char16_t& ch : key) {
+            if (ch == u'_') ch = u' ';
+            else if (ch >= u'A' && ch <= u'Z') ch = char16_t(ch - u'A' + u'a');
+        }
+        static const struct { const char16_t* name; int id; } kDc3ddFaces[] = {
+            {u"シャルル", 0}, {u"charles", 0}, {u"suara charles", 0},
+            {u"リッカ", 1}, {u"立夏", 1}, {u"rikka", 1}, {u"ricca", 1}, {u"suara rikka", 1}, {u"suara ricca", 1},
+            {u"姫乃", 2}, {u"himeno", 2}, {u"suara himeno", 2},
+            {u"サラ", 3}, {u"さら", 3}, {u"sara", 3}, {u"sarah", 3}, {u"suara sara", 3},
+            {u"葵", 4}, {u"aoi", 4}, {u"suara aoi", 4},
+            {u"さくら", 5}, {u"sakura", 5}, {u"suara sakura", 5},
+            {u"すもも", 6}, {u"sumomo", 6}, {u"suara sumomo", 6},
+            {u"四季", 7}, {u"shiki", 7}, {u"suara shiki", 7},
+            {u"陽子", 8}, {u"洋子", 8}, {u"youko", 8}, {u"yoko", 8}, {u"suara youko", 8},
+            {u"耕助", 9}, {u"kousuke", 9}, {u"kosuke", 9},
+            {u"杉並", 10}, {u"suginami", 10},
+            {u"美琴", 11}, {u"mikoto", 11},
+            {u"音夢", 12}, {u"nemu", 12},
+            {u"ことり", 13}, {u"kotori", 13},
+            {u"萌", 14}, {u"moe", 14},
+            {u"眞子", 15}, {u"mako", 15},
+            {u"美春", 16}, {u"miharu", 16},
+            {u"音姫", 17}, {u"otome", 17},
+            {u"由夢", 18}, {u"yume", 18},
+            {u"ななか", 19}, {u"nanaka", 19},
+            {u"小恋", 20}, {u"koko", 20},
+            {u"杏", 21}, {u"anzu", 21},
+            {u"茜", 22}, {u"akane", 22},
+            {u"アイシア", 23}, {u"aisia", 23},
+            {u"美夏", 24}, {u"minatsu", 24},
+            {u"小鳥遊", 25}, {u"エリザベス", 28}, {u"elizabeth", 28},
+            {u"ジル", 29}, {u"jill", 29},
+            {u"悠姫", 30}, {u"yuuki", 30},
+        };
+        for (const auto& entry : kDc3ddFaces)
+            if (key == entry.name) return entry.id;
+        return 31; // Silhouette cell (1, 5) in DC3DD LOGCHIP.CRX.
+    }
+    if (dc3wy_) {
+        std::u16string key = name;
+        for (char16_t& ch : key) {
+            if (ch == u'_') ch = u' ';
+            else if (ch >= u'A' && ch <= u'Z') ch = char16_t(ch - u'A' + u'a');
+        }
+        static const struct { const char16_t* name; int id; } kDc3wyFaces[] = {
+            {u"リッカ", 0}, {u"立夏", 0}, {u"rikka", 0}, {u"ricca", 0}, {u"ricca greenwood", 0}, {u"suara rikka", 0}, {u"suara ricca", 0},
+            {u"シャルル", 1}, {u"charles", 1}, {u"suara charles", 1},
+            {u"姫乃", 2}, {u"himeno", 2}, {u"suara himeno", 2},
+            {u"サラ", 3}, {u"さら", 3}, {u"sara", 3}, {u"sarah", 3}, {u"suara sara", 3}, {u"suara sarah", 3},
+            {u"葵", 4}, {u"aoi", 4}, {u"suara aoi", 4},
+            {u"四季", 5}, {u"shiki", 5}, {u"suara shiki", 5},
+            {u"美琴", 6}, {u"mikoto", 6}, {u"suara mikoto", 6},
+            {u"すもも", 7}, {u"sumomo", 7}, {u"suara sumomo", 7},
+            {u"メアリー", 8}, {u"mary", 8},
+            {u"エドワード", 9}, {u"edward", 9},
+            {u"瑠璃香", 10}, {u"rurika", 10},
+            {u"ジル", 11}, {u"jill", 11},
+            {u"さくら", 12}, {u"sakura", 12},
+            {u"杉並", 13}, {u"suginami", 13},
+            {u"耕助", 14}, {u"kousuke", 14}, {u"kosuke", 14},
+            {u"イアン", 15}, {u"ian", 15},
+            {u"エト", 16}, {u"eto", 16},
+            {u"巴", 17}, {u"tomoe", 17},
+            {u"エリザベス", 18}, {u"elizabeth", 18},
+            {u"マリカ", 20}, {u"marika", 20},
+        };
+        for (const auto& entry : kDc3wyFaces)
+            if (key == entry.name) return entry.id;
+        return 23; // Silhouette cell (5, 3) for Kiyotaka and other spoken lines.
+    }
+    if (dc3pp_) {
+        std::u16string key = name;
+        for (char16_t& ch : key) {
+            if (ch == u'_') ch = u' ';
+            else if (ch >= u'A' && ch <= u'Z') ch = char16_t(ch - u'A' + u'a');
+        }
+        static const struct { const char16_t* name; int id; } kDc3ppFaces[] = {
+            {u"葵", 0}, {u"葵の声", 0}, {u"aoi", 0}, {u"suara aoi", 0},
+            {u"さら", 1}, {u"さらの声", 1}, {u"sara", 1}, {u"suara sara", 1},
+            {u"姫乃", 2}, {u"姫乃の声", 2}, {u"妄想の姫乃", 2}, {u"himeno", 2}, {u"suara himeno", 2},
+            {u"立夏", 3}, {u"立夏の声", 3}, {u"rikka", 3}, {u"suara rikka", 3},
+            {u"シャルル", 4}, {u"シャルルの声", 4}, {u"charles", 4}, {u"suara charles", 4},
+            {u"杉並", 5}, {u"杉並の声", 5}, {u"suginami", 5}, {u"suara suginami", 5},
+            {u"すもも", 6}, {u"すももの声", 6}, {u"sumomo", 6}, {u"suara sumomo", 6},
+            {u"陽子", 7}, {u"洋子", 7}, {u"youko", 7}, {u"yoko", 7},
+            {u"悠姫", 8}, {u"yuuki", 8}, {u"yuki", 8},
+            {u"耕助", 9}, {u"耕助の声", 9}, {u"kousuke", 9}, {u"kosuke", 9}, {u"suara kousuke", 9}, {u"suara kosuke", 9},
+            {u"さくら", 10}, {u"sakura", 10},
+            {u"美琴", 11}, {u"美琴の声", 11}, {u"mikoto", 11}, {u"suara mikoto", 11},
+            {u"美夏", 12}, {u"美夏の声", 12}, {u"minatsu", 12}, {u"mika", 12}, {u"suara minatsu", 12},
+            {u"さらのお父さん", 13}, {u"ayah sara", 13}, {u"ayahnya sara", 13}, {u"sara's father", 13},
+            {u"さらのお母さん", 14}, {u"ibu sara", 14}, {u"ibunya sara", 14}, {u"sara's mother", 14},
+            {u"四季", 15}, {u"四季の声", 15}, {u"shiki", 15}, {u"suara shiki", 15},
+            {u"夕陽", 16}, {u"夕陽の声", 16}, {u"yuuhi", 16}, {u"yuhi", 16}, {u"suara yuuhi", 16},
+            {u"ゆず", 17}, {u"ゆずの声", 17}, {u"yuzu", 17}, {u"suara yuzu", 17},
+            {u"清隆", 18}, {u"妄想の清隆", 18}, {u"kiyotaka", 18},
+        };
+        for (const auto& entry : kDc3ppFaces)
+            if (key == entry.name) return entry.id;
+        return -2;
+    }
     if (dc2dm_) {
         int id = -2;
         for (const auto& entry : kDC2DMFaceNames)
@@ -375,6 +485,7 @@ void LogScreen::draw(const std::vector<LogRow>& rows, int scroll, bool thumbnail
                      std::vector<uint8_t>* frame) {
     if (!loaded() || !frame || frame->size()!=size_t(dc4scene::kScreenW)*dc4scene::kScreenH*4) return;
     if(dalsegno_) {draw_dalsegno(rows,scroll,thumbnails,mouse_x,mouse_y,font,frame);return;}
+    if(dc3wy_) {draw_dc3wy(rows,scroll,thumbnails,mouse_x,mouse_y,font,frame);return;}
     if(dc2dm_) {draw_dc2dm(rows,scroll,mouse_x,mouse_y,font,frame);return;}
     // Opaque full-screen background: title, rules, track and arrows are baked in.
     blit(back_, 0, 0, back_.w, back_.h, 0, 0, frame);
@@ -457,13 +568,15 @@ void LogScreen::draw(const std::vector<LogRow>& rows, int scroll, bool thumbnail
 bool LogScreen::back_hit(int x, int y) const {
     if (dalsegno_) return x >= kDalSegnoBackX - 20 && x < dc4scene::kScreenW &&
                           y >= kDalSegnoBackY - 20 && y < dc4scene::kScreenH;
+    if (dc3wy_) return dm_hit(x, y, 906, 514, 118, 60);
     if (dc2dm_) return dm_hit(x, y, 936, 504, 84, 68);
     return x >= 1100 && x < 1216 && y >= 672 && y < 712;
 }
 
 bool LogScreen::checkbox_hit(int x, int y) const {
     if (dalsegno_if_) return x >= 12 && x < 265 && y >= 62 && y < 100;
-    if(dc2dm_ || dalsegno_)return false;
+    if (dc3dd_) return dm_hit(x, y, 8, 80, 194, 36);
+    if(dc2dm_ || dc3wy_ || dalsegno_)return false;
     return x >= 327 && x < 666 && y >= 38 && y < 76;
 }
 
@@ -480,6 +593,13 @@ static int row_at(int x, int y, int scroll, size_t row_count, int dy0, int dy1) 
 
 int LogScreen::jump_hit(int x, int y, int scroll, size_t row_count) const {
     if(dalsegno_) return dalsegno_row_hit(x,y,scroll,row_count,false);
+    if(dc3wy_) {
+        for (int slot = 0; slot < 4 && scroll + slot < int(row_count); ++slot) {
+            const int top = 18 + slot * 138;
+            if (scroll + slot >= 0 && dm_hit(x, y, 200, top, 678, 124)) return scroll + slot;
+        }
+        return -1;
+    }
     if(dc2dm_) {
         return row_count && dm_hit(x, y, 28, 66, 160, 48)
             ? std::clamp(scroll, 0, last_scroll(row_count)) : -1;
@@ -489,6 +609,13 @@ int LogScreen::jump_hit(int x, int y, int scroll, size_t row_count) const {
 
 int LogScreen::voice_hit(int x, int y, int scroll, size_t row_count) const {
     if(dalsegno_) return dalsegno_row_hit(x,y,scroll,row_count,true);
+    if(dc3wy_) {
+        for (int slot = 0; slot < 4 && scroll + slot < int(row_count); ++slot) {
+            const int top = 18 + slot * 138;
+            if (scroll + slot >= 0 && dm_hit(x, y, 94, top + 80, 110, 40)) return scroll + slot;
+        }
+        return -1;
+    }
     if(dc2dm_) {
         return dm_row_at(x, y, scroll, row_count);
     }
@@ -504,6 +631,7 @@ int LogScreen::thumb_y(size_t row_count, int scroll) {
 bool LogScreen::thumb_hit(int x, int y, int scroll, size_t row_count) const {
     if (dalsegno_if_) return row_count > 5 && x >= 1108 && x < 1152 && y >= 90 && y < 646;
     if (dalsegno_) return row_count > 5 && x >= 1108 && x < 1152 && y >= 78 && y < 697;
+    if (dc3wy_) return row_count > 4 && dm_hit(x, y, 944, 86, 44, 332);
     if (dc2dm_) return row_count > 4 && dm_hit(x, y, 944, 114, 40, 330);
     if (row_count <= kVisibleRows || x < 1222 || x >= 1266) return false;
     const int ty = thumb_y(row_count, scroll);
@@ -514,6 +642,7 @@ int LogScreen::thumb_scroll(int y, size_t row_count) const {
     if (dalsegno_if_) return std::clamp(int(std::lround((y - 103) * last_scroll(row_count) / 526.0)), 0, last_scroll(row_count));
     if (dalsegno_) return std::clamp(int(std::lround((y - 93) * last_scroll(row_count) / 588.0)), 0, last_scroll(row_count));
     if (row_count <= kVisibleRows) return 0;
+    if (dc3wy_) return std::clamp((y * 4 / 5 - 86) * last_scroll(row_count) / 302, 0, last_scroll(row_count));
     if (dc2dm_) return std::clamp((y * 4 / 5 - 114) * (int(row_count) - 1) / 330, 0, last_scroll(row_count));
     const int offset = (y - kTopY) * int(row_count) / 582;
     return std::clamp(offset, 0, max_scroll(row_count));
@@ -526,6 +655,18 @@ int LogScreen::scroll_button(int x, int y, int scroll, size_t row_count) const {
         if (y >= 71 && y < 90) return -1;
         if (y >= 646 && y < 668) return 1;
         if (y >= 668 && y < 700) return 5;
+        return 0;
+    }
+    if (dc3wy_) {
+        if (row_count <= 4) return 0;
+        if (scroll > 0) {
+            if (dm_hit(x, y, 940, 10, 48, 44)) return -4000;
+            if (dm_hit(x, y, 940, 56, 48, 28)) return -1;
+        }
+        if (scroll < last_scroll(row_count)) {
+            if (dm_hit(x, y, 940, 422, 48, 28)) return 1;
+            if (dm_hit(x, y, 940, 452, 48, 44)) return 4000;
+        }
         return 0;
     }
     if (!dc2dm_ || row_count <= 4) return 0;
@@ -641,7 +782,7 @@ void LogScreen::draw_dc2dm(const std::vector<LogRow>& rows, int scroll,
                           int mouse_x, int mouse_y, const dc4scene::FontRenderer& font,
                           std::vector<uint8_t>* frame) {
     constexpr int width = 1024, height = 576;
-    const bool proportional = font.is_pretendard_jp_bold();
+    const bool proportional = dc3pp_ || font.is_pretendard_jp_bold();
     std::vector<uint8_t> native(size_t(width) * height * 4, 0);
     struct OutputText {
         std::u16string value;
@@ -682,7 +823,7 @@ void LogScreen::draw_dc2dm(const std::vector<LogRow>& rows, int scroll,
             output_text.push_back({value,x,baseline,size,proportional ? size : raster_size,top,bottom,rgb,proportional});
         } else {
             font.rasterize_line(value,x,baseline,&native,width,height,
-                                float(size),rgb,false,0,true,-1,float(raster_size));
+                                float(size),rgb,false,dc3pp_ ? 0x182848u : 0u,true,-1,float(raster_size));
         }
     };
     scroll = std::clamp(scroll, 0, last_scroll(rows.size()));
@@ -726,9 +867,9 @@ void LogScreen::draw_dc2dm(const std::vector<LogRow>& rows, int scroll,
             native_blit(chip_, 84, 120, 24, 24, 208, body_top - 4);
         const bool latin = latin_text(row.text);
         int y = body_top;
-        for (const auto& line : text_lines(row.text, latin, true, &font)) {
+        for (const auto& line : text_lines(row.text, latin, true, &font, dc3pp_)) {
             if (y + 22 > top + 116) break;
-            render_text(line,364,y+(latin ? 18 : 22),22,latin ? 17 : 22,
+            render_text(line,364,y+(latin ? 18 : 22),dc3pp_ ? 20 : 22,latin ? (dc3pp_ ? 20 : 17) : 22,
                         latin,rgb,top,top+116);
             y += latin ? 24 : 32;
         }
@@ -763,7 +904,7 @@ void LogScreen::draw_dc2dm(const std::vector<LogRow>& rows, int scroll,
         const auto end = frame->begin()+size_t(bottom)*dc4scene::kScreenW*4;
         std::vector<uint8_t> strip(begin,end);
         font.rasterize_line(run.value,run.x,run.baseline-top,&strip,dc4scene::kScreenW,
-                            bottom-y,float(run.size),run.rgb,false,0,!run.proportional,
+                            bottom-y,float(run.size),run.rgb,false,0u,!run.proportional,
                             run.proportional ? 0 : -1,float(run.raster_size),1.25f);
         if (run.voice_after) {
             const int icon_top = run.top+8;
@@ -787,6 +928,165 @@ void LogScreen::draw_dc2dm(const std::vector<LogRow>& rows, int scroll,
                 std::copy_n(strip.begin()+offset,size_t(right-left)*4,begin+offset);
             }
         }
+    }
+}
+
+void LogScreen::draw_dc3wy(const std::vector<LogRow>& rows, int scroll, bool thumbnails,
+                           int mouse_x, int mouse_y, const dc4scene::FontRenderer& font,
+                           std::vector<uint8_t>* frame) {
+    constexpr int width = 1024, height = 576;
+    std::vector<uint8_t> native(size_t(width) * height * 4, 0);
+    const auto native_blit = [&](const dc4scene::Image& image, int sx, int sy,
+                                 int w, int h, int x, int y) {
+        for (int py = 0; py < h; ++py) {
+            const int iy = sy + py, dy = y + py;
+            if (iy < 0 || iy >= image.h || dy < 0 || dy >= height) continue;
+            for (int px = 0; px < w; ++px) {
+                const int ix = sx + px, dx = x + px;
+                if (ix < 0 || ix >= image.w || dx < 0 || dx >= width) continue;
+                const auto* src = &image.rgba[(size_t(iy) * image.w + ix) * 4];
+                auto* dst = &native[(size_t(dy) * width + dx) * 4];
+                for (int c = 0; c < 3; ++c)
+                    dst[c] = uint8_t((int(src[c]) * src[3] + int(dst[c]) * (255 - src[3])) / 255);
+                dst[3] = 255;
+            }
+        }
+    };
+    const auto latin_text = [&](const std::u16string& text) {
+        if (latin_mode_) return true;
+        bool ascii = false;
+        for (char16_t ch : text) {
+            if ((ch >= 0x3040 && ch <= 0x30FF) || (ch >= 0x3400 && ch <= 0x9FFF) ||
+                (ch >= 0xFF61 && ch <= 0xFF9F)) return false;
+            ascii |= (ch >= u'A' && ch <= u'Z') || (ch >= u'a' && ch <= u'z');
+        }
+        return ascii;
+    };
+
+    scroll = std::clamp(scroll, 0, last_scroll(rows.size()));
+    native_blit(back_, 0, 0, back_.w, back_.h, 0, 0);
+
+    const int hovered_voice = voice_hit(mouse_x, mouse_y, scroll, rows.size());
+    struct TextRun { std::u16string text; int dx; int baseline; int size; };
+    std::vector<TextRun> text_runs;
+
+    if (rows.empty()) {
+        text_runs.push_back({latin_mode_ ? u"No dialogue history yet." : u"履歴はありません。",
+                             452, 62, 24});
+    }
+
+    for (int slot = 0; slot < 4; ++slot) {
+        const int index = scroll + slot;
+        if (index >= int(rows.size())) break;
+        const auto& row = rows[size_t(index)];
+        const int top = 18 + slot * 138;
+        native_blit(chip_, 0, 0, 678, 124, 200, top);
+
+        const int id = face_id(row.name, row.script);
+        if (id >= 0) {
+            const int fx = (id % 6) * 116;
+            const int fy = 132 + (id / 6) * 116;
+            native_blit(chip_, fx, fy, 116, 116, 220, top + 4);
+        }
+
+        if (!row.voice.empty()) {
+            const bool vhover = hovered_voice == index;
+            if (vhover) native_blit(chip_, 690, 164, 106, 34, 94, top + 84);
+            else native_blit(chip_, 697, 132, 99, 33, 98, top + 84);
+        }
+
+        const bool latin = latin_text(row.text);
+        int ny = top + 12;
+        for (const auto& line : text_lines(row.text, latin, true, &font, true)) {
+            if (ny + 22 > top + 118) break;
+            text_runs.push_back({line, int(std::lround(362 * 1.25f)),
+                                 int(std::lround((ny + 18) * 1.25f)), 24});
+            ny += latin ? 25 : 28;
+        }
+    }
+
+    const int dir = scroll_button(mouse_x, mouse_y, scroll, rows.size());
+    if (rows.size() > 4) {
+        const bool can_up = scroll > 0;
+        const bool can_dn = scroll < last_scroll(rows.size());
+        native_blit(chip_, 697, dir < -1 ? 268 : 228, 41, 40, 944, 12);
+        native_blit(chip_, 680, !can_up ? 48 : dir == -1 ? 24 : 0, 39, 24, 945, 56);
+        native_blit(chip_, 821, 5, 31, 332, 949, 86);
+        const int max_s = std::max(1, last_scroll(rows.size()));
+        const int ty = 88 + scroll * 298 / max_s;
+        native_blit(chip_, 680, 73, 31, 30, 949, ty);
+        native_blit(chip_, 718, !can_dn ? 49 : dir == 1 ? 25 : 1, 41, 23, 944, 424);
+        native_blit(chip_, 735, dir > 1 ? 268 : 229, 40, 40, 944, 452);
+    }
+
+    if (dc3dd_ && chip_.h >= 840) {
+        if (thumbnails) native_blit(chip_, 696, 770, 219, 35, 10, 80);
+        else native_blit(chip_, 696, 806, 186, 30, 10, 83);
+    }
+
+    if (dc3dd_ && chip_.h >= 535) {
+        if (back_hit(mouse_x, mouse_y)) native_blit(chip_, 696, 422, 109, 51, 906, 519);
+        else native_blit(chip_, 697, 373, 92, 49, 918, 520);
+    } else if (back_hit(mouse_x, mouse_y)) {
+        native_blit(chip_, 110, 597, 120, 52, 906, 519);
+    } else {
+        native_blit(chip_, 1, 595, 92, 54, 918, 518);
+    }
+
+    // Upscale 1024x576 artwork cleanly to 1280x720, then rasterize crisp text directly at 1280x720.
+    for (int y = 0; y < dc4scene::kScreenH; ++y) {
+        const int sy = y * 4 / 5;
+        for (int x = 0; x < dc4scene::kScreenW; ++x) {
+            const auto src = (size_t(sy) * width + x * 4 / 5) * 4;
+            const auto dst = (size_t(y) * dc4scene::kScreenW + x) * 4;
+            std::copy_n(native.data() + src, 4, frame->data() + dst);
+        }
+    }
+    if (dc3dd_ && thumbnails && chip_.h >= 625) {
+        int preview_row = jump_hit(mouse_x, mouse_y, scroll, rows.size());
+        if (preview_row < 0) {
+            for (int slot = 3; slot >= 0; --slot) {
+                const int idx = scroll + slot;
+                if (idx >= 0 && idx < int(rows.size()) && !rows[size_t(idx)].thumb.empty()) {
+                    preview_row = idx;
+                    break;
+                }
+            }
+        }
+        if (preview_row >= scroll && preview_row < scroll + 4 && preview_row < int(rows.size()) &&
+            !rows[size_t(preview_row)].thumb.empty()) {
+            const int slot = preview_row - scroll;
+            const int bx = 42;
+            const int by = std::clamp(18 + slot * 138 + 4, 118, 576 - 100);
+            const int dx = int(std::lround(bx * 1.25f));
+            const int dy = int(std::lround(by * 1.25f));
+            const int dw = int(std::lround(150 * 1.25f));
+            const int dh = int(std::lround(86 * 1.25f));
+            // Cyan-bordered speech bubble pointing right to the active backlog row.
+            for (int py = 0; py < dh; ++py) {
+                const int fy = dy + py;
+                if (fy < 0 || fy >= dc4scene::kScreenH) continue;
+                const int sy = 532 + py * 86 / dh;
+                for (int px = 0; px < dw; ++px) {
+                    const int fx = dx + px;
+                    if (fx < 0 || fx >= dc4scene::kScreenW) continue;
+                    const int sx = 696 + px * 158 / dw;
+                    if (sx >= chip_.w || sy >= chip_.h) continue;
+                    const auto* s = &chip_.rgba[(size_t(sy) * chip_.w + sx) * 4];
+                    if (!s[3]) continue;
+                    auto* d = &(*frame)[(size_t(fy) * dc4scene::kScreenW + fx) * 4];
+                    for (int c = 0; c < 3; ++c)
+                        d[c] = uint8_t((int(s[c]) * s[3] + int(d[c]) * (255 - s[3])) / 255);
+                    d[3] = 255;
+                }
+            }
+            blit_scaled_image(rows[size_t(preview_row)].thumb, LogRow::kThumbW, LogRow::kThumbH,
+                              dx + 6, dy + 6, dw - 24, dh - 14, frame);
+        }
+    }
+    for (const auto& run : text_runs) {
+        font.rasterize_line(run.text, run.dx, run.baseline, frame, dc4scene::kScreenW,
+                            dc4scene::kScreenH, float(run.size), 0xFFFFFF, false, 0x182848u);
     }
 }
 

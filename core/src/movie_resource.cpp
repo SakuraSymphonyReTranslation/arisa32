@@ -78,7 +78,7 @@ std::string resolve_movie_file(const std::string& data_dir, const std::string& o
     if (lower(language) == "id") { add_content(child(root, "id_Data")); add_content(child(root, "id")); }
     if (lower(language) == "en") { add_content(child(root, "eng_Data")); add_content(child(root, "en_Data")); add_content(child(root, "en")); }
     // Some patches ship loose movies under patch/, others overwrite Movie/.
-    add_content(child(root, "patch")); add_content(child(data, "patch"));
+    if (lower(language) != "jp") { add_content(child(root, "patch")); add_content(child(data, "patch")); }
     add_content(data); add_content(child(root, "AdvData")); add_content(root);
     std::vector<std::string> names;
     if (!extension.empty()) names.push_back(relative);

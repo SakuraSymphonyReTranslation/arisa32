@@ -6,6 +6,7 @@ Untuk catatan rilis resmi dua bahasa (**Bahasa Indonesia** dan **English**) yang
 
 | Versi | Berkas arsip | Bahasa Indonesia | English |
 | --- | --- | --- | --- |
+| v0.8.3 | [release_notes_v0.8.3.md](release_notes_v0.8.3.md) | [id.md](../releases/v0.8.3/id.md) | [en.md](../releases/v0.8.3/en.md) |
 | v0.8.2 | [release_notes_v0.8.2.md](release_notes_v0.8.2.md) | [id.md](../releases/v0.8.2/id.md) | [en.md](../releases/v0.8.2/en.md) |
 | v0.8.1 | [release_notes_v0.8.1.md](release_notes_v0.8.1.md) | [id.md](../releases/v0.8.1/id.md) | [en.md](../releases/v0.8.1/en.md) |
 | v0.8.0 | [release_notes_v0.8.0.md](release_notes_v0.8.0.md) | [id.md](../releases/v0.8.0/id.md) | [en.md](../releases/v0.8.0/en.md) |

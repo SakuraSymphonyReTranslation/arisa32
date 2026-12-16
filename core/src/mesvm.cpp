@@ -242,7 +242,8 @@ bool MesVm::restore_snapshot(const MesVmSnapshot& snapshot, std::string* err) {
     for (const auto& variable : snapshot.variables) {
         if (!snapshot_variable_valid(variable.first.first, variable.first.second, variable.second,
                                      mes_uses_classic_dc2(mes_->dialect, mes_->version),
-                                     is_dalsegno_version(mes_->version), mes_->dialect == MesDialect::DCPC))
+                                     is_dalsegno_version(mes_->version) || is_dc3_version(mes_->version),
+                                     mes_->dialect == MesDialect::DCPC))
             return reject("MES VM snapshot contains an invalid variable bank, index, or value");
     }
 
@@ -430,7 +431,7 @@ int32_t MesVm::read_variable(uint16_t bank, uint16_t index) const {
     }
     const bool dc4 = mes_ && mes_->dialect == MesDialect::Modern &&
         (mes_->version == 0xAAB6 || mes_->version == 0xABB6);
-    const bool is_ds = mes_ && is_dalsegno_version(mes_->version);
+    const bool is_ds = mes_ && (is_dalsegno_version(mes_->version) || is_dc3_version(mes_->version));
     if (!dc2pc && !dc2dm && !dc4 && !is_ds && bank == 100 && index >= 100 && index <= 119) {
         const auto found = variables_.find({bank, index});
         if (found == variables_.end()) return 1;
@@ -455,20 +456,30 @@ int32_t MesVm::read_variable(uint16_t bank, uint16_t index) const {
             ? read_variable(93, uint16_t(selected)) : 0;
     }
     if (is_ds) {
+        const bool pp = is_dc3pp_version(mes_->version);
         const auto found = variables_.find({bank, index});
-        if (found != variables_.end()) return found->second;
+        if (found != variables_.end()) {
+            int32_t value = found->second;
+            if (pp && bank == 99) {
+                if ((index == 7 || index == 8 || index == 9) && value > 29)
+                    value = std::clamp((value * 29 + 50) / 100, 0, 29);
+                else if (index == 11 && value > 14) value = 10;
+                else if (index == 12 && value > 3) value = 3;
+            }
+            return value;
+        }
         if (bank == 99) {
             switch (index) {
             case 225: return 100; // Master Volume
-            case 7:   return 80;  // BGM Volume
-            case 8:   return 80;  // SFX Volume
-            case 9:   return 100; // Voice Volume
+            case 7:   return pp ? 24 : 80;  // BGM Volume
+            case 8:   return pp ? 24 : 80;  // SFX Volume
+            case 9:   return pp ? 29 : 100; // Voice Volume
             case 207: return 100; // Movie Volume
             case 206: return 50;  // BGM Volume during voice-over
-            case 11:  return 80;  // Window opacity
+            case 11:  return pp ? 10 : is_dc3_version(mes_->version) ? 25 : 80; // Window opacity
             case 26:  return 8;   // Text speed
             case 27:  return 8;   // Auto speed
-            case 29:  return 12;  // Auto wait
+            case 29:  return pp ? 10 : 12;  // Auto wait
             case 194: return 6;   // Mouse gesture
             case 203: return 1;   // Master enabled
             case 14:  return 1;   // BGM enabled
@@ -477,7 +488,7 @@ int32_t MesVm::read_variable(uint16_t bank, uint16_t index) const {
             case 200: return 1;   // Movie enabled
             case 190: return 1;   // Duck music for voice
             case 10:  return 1;   // Effects
-            case 12:  return 5;   // Effect speed
+            case 12:  return pp ? 2 : 5;    // Effect speed
             case 28:  return 1;   // Wait for voice
             case 209: return 1;   // Stop auto at choice
             case 210: return 1;   // Stop skip at choice
@@ -485,7 +496,7 @@ int32_t MesVm::read_variable(uint16_t bank, uint16_t index) const {
             default:  return 0;
             }
         }
-        if (bank == 100 && index == 49) return 80; // Window opacity
+        if (bank == 100 && index == 49) return pp ? 10 : is_dc3_version(mes_->version) ? 25 : 80; // Window opacity
         if (bank == 94 && index <= 50) return 100; // Character volume
         if (bank == 95 && index <= 50) return 1;   // Character enabled
         if (bank == 3 && index == 41) {
@@ -511,16 +522,19 @@ void MesVm::write_variable(uint16_t bank, uint16_t index, int32_t value) {
         for (int i=0;i<4;++i) write_variable(bank-200,index+i,(bits >> (24-8*i)) & 255);
         return;
     }
-    const bool is_ds = mes_ && is_dalsegno_version(mes_->version);
+    const bool is_ds = mes_ && (is_dalsegno_version(mes_->version) || is_dc3_version(mes_->version));
     const int size = byte_bank_size(bank, dc2pc, dcpc);
     if (size) {
         if (index >= size) return;
         variables_[{bank, index}] = dc2pc && bank < 10 ? std::clamp(value,0,255) : uint8_t(value);
         if (dc2pc) return;
-        if (!dc2dm && bank == 100 && index == 49)
+        if (!dc2dm && !is_dc3pp_version(mes_->version) && bank == 100 && index == 49)
             write_variable(99, 11, value);
         if (is_ds && bank == 3 && index == 41)
             write_variable(94, uint16_t(read_variable(100, 55)), value);
+        if (is_dc3pp_version(mes_->version) && bank == 100 && index >= 60 && index <= 68 &&
+            dalsegno_audio_observer_)
+            dalsegno_audio_observer_(bank, index);
         return;
     }
     if (dc2pc) {
@@ -636,7 +650,7 @@ bool MesVm::execute_assignment(const MesCommand& command) {
 }
 
 void MesVm::reset_dalsegno_settings() {
-    if (!mes_ || !is_dalsegno_version(mes_->version)) return;
+    if (!mes_ || (!is_dalsegno_version(mes_->version) && !is_dc3_version(mes_->version))) return;
     const uint16_t settings[] = {5, 7, 8, 9, 10, 11, 12, 14, 15, 26, 27, 28, 29,
         30, 190, 194, 197, 198, 199, 200, 201, 202, 203, 205, 206, 207,
         208, 209, 210, 211, 212, 213, 214, 217, 218, 221, 222, 225, 237};
@@ -746,6 +760,8 @@ bool MesVm::next(MesCommand* out) {
         case Opcode::ENTRY:
             // Plus Communication registers a local Back callback with 0x3B.
             if (mes_->dc2pc_story_controls && raw.op == 0x3B) break;
+            // DC3WY 0x51 / DC3DD 0x54 define list-item jump targets, not transfer entry labels.
+            if ((raw.dc3wy && raw.op == 0x51) || (raw.dc3dd && raw.op == 0x54)) break;
             if (command.kind == CmdKind::Str) {
                 entry_label_ = command.str;
                 continue;
@@ -816,6 +832,14 @@ bool MesVm::next(MesCommand* out) {
             if (!execute_compare(command)) return false;
             continue;
         default:
+            if (((raw.dc3wy && raw.op == 0x23) || (raw.dc3dd && raw.op == 0x24)) &&
+                raw.kind == CmdKind::Param2) {
+                const int range = std::max<int>(1, raw.p1);
+                static uint32_t rng = 0x13579BDFu;
+                rng = rng * 214013u + 2531011u;
+                write_variable(99, 2, int32_t(((rng >> 16) & 0x7FFF) % uint32_t(range)));
+                continue;
+            }
             break; // the host owns rendering/audio/other engine services
         }
         if (raw.dcpc && (raw.op == 0x33 || raw.op == 0x34) &&

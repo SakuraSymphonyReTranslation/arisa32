@@ -3850,6 +3850,93 @@ void dcpc_game_startup(const fs::path& data, const std::string& overlay) {
     CHECK(scene.browse_dialogue(-1) && scene.displayed_line() == first_line);
 }
 
+void dc3_identity_and_save_regressions(const fs::path& root) {
+    auto make_dc3_script = [](uint16_t version, uint8_t text_op, const std::string& line) {
+        std::vector<uint8_t> bytes = {0, 0, 0, 0, uint8_t(version & 0xFF), uint8_t(version >> 8), 0};
+        bytes.push_back(text_op);
+        for (unsigned char ch : line) bytes.push_back(uint8_t(ch - 0x20));
+        bytes.push_back(0);
+        return bytes;
+    };
+    auto make_dc3pp_script = [](const std::string& line) {
+        // 1 label entry: offset=6 (after 3-byte version + 3-byte 0x03 marker), id=0
+        std::vector<uint8_t> bytes = {
+            1, 0, 0, 0,           // label count = 1
+            6, 0, 0, 0,           // labels[0].offset = 6
+            0, 0,                 // labels[0].id = 0
+            0x72, 0x98, 0x00,     // version = 0x009872 (offset 0..2)
+            0x03, 0x00, 0x00,     // dialogue marker id=0 (offset 3..5)
+            0x50                  // dialogue text (offset 6..)
+        };
+        for (unsigned char ch : line) bytes.push_back(uint8_t(ch - 0x20));
+        bytes.push_back(0);
+        bytes.push_back(0x07); bytes.push_back(0); bytes.push_back(0); // wait
+        return bytes;
+    };
+    const auto pp_data = root / "dc3pp";
+    const auto wy_data = root / "dc3wy";
+    const auto dd_data = root / "dc3dd";
+    write_file(pp_data / "MES/main.mes", make_dc3pp_script("PLATINUM_1"));
+    write_file(wy_data / "MES/main.mes", make_dc3_script(0xA09F, 0x62, "WITH_YOU_1"));
+    write_file(dd_data / "MES/main.mes", make_dc3_script(0xA5A8, 0x66, "DREAM_DAYS_1"));
+    CHECK(dc4::is_dc3pp_game(pp_data.string()) && !dc4::is_dc3wy_game(pp_data.string()) && !dc4::is_dc3dd_game(pp_data.string()));
+    CHECK(dc4::is_dc3wy_game(wy_data.string()) && !dc4::is_dc3dd_game(wy_data.string()) && !dc4::is_dc3pp_game(wy_data.string()));
+    CHECK(dc4::is_dc3dd_game(dd_data.string()) && !dc4::is_dc3wy_game(dd_data.string()) && !dc4::is_dc3pp_game(dd_data.string()));
+
+    // Cross-edition script isolation + native PC 0x3FE1 .dat + .dat.arisa round trip
+    {
+        dc4scene::SceneRunner pp(pp_data.string());
+        CHECK(!pp.load_script((wy_data / "MES/main.mes").string()));
+        CHECK(!pp.load_script((dd_data / "MES/main.mes").string()));
+        CHECK(pp.load_script((pp_data / "MES/main.mes").string()));
+        CHECK(pp.advance_to_next_text() && pp.current_line() == "PLATINUM_1");
+        fs::create_directories(pp_data / "saves");
+        const auto save_path = pp_data / "saves/DC3PP04.dat";
+        CHECK(!pp.save_state((pp_data / "saves/DC3WY03.dat").string()));
+        CHECK(pp.save_state(save_path.string()));
+        CHECK(fs::file_size(save_path) == 0x3FE0);
+        CHECK(fs::is_regular_file(pp_data / "saves/DC3PP04.dat.arisa"));
+        CHECK(fs::is_regular_file(pp_data / "saves/DC3PP03.dat"));
+        CHECK(fs::is_regular_file(pp_data / "saves/DC3PP03.dat.arisa"));
+        dc4scene::SceneRunner pp_reload(pp_data.string());
+        CHECK(pp_reload.load_state(save_path.string()));
+        CHECK(pp_reload.current_line() == "PLATINUM_1");
+        // Also verify pure PC .dat load without .dat.arisa companion
+        fs::remove(pp_data / "saves/DC3PP04.dat.arisa");
+        dc4scene::SceneRunner pp_pc_reload(pp_data.string());
+        CHECK(pp_pc_reload.load_state(save_path.string()));
+        CHECK(pp_pc_reload.current_line() == "PLATINUM_1");
+    }
+    {
+        dc4scene::SceneRunner wy(wy_data.string());
+        CHECK(!wy.load_script((dd_data / "MES/main.mes").string()));
+        CHECK(wy.load_script((wy_data / "MES/main.mes").string()));
+        CHECK(wy.advance_to_next_text() && wy.current_line() == "WITH_YOU_1");
+        fs::create_directories(wy_data / "saves");
+        const auto save_path = wy_data / "saves/DC3WY03.dat";
+        CHECK(!wy.save_state((wy_data / "saves/DC3DD03.dat").string()));
+        CHECK(wy.save_state(save_path.string()));
+        CHECK(fs::is_regular_file(wy_data / "saves/DC3WY00.dat"));
+        dc4scene::SceneRunner wy_reload(wy_data.string());
+        CHECK(wy_reload.load_state(save_path.string()));
+        CHECK(wy_reload.current_line() == "WITH_YOU_1");
+    }
+    {
+        dc4scene::SceneRunner dd(dd_data.string());
+        CHECK(!dd.load_script((wy_data / "MES/main.mes").string()));
+        CHECK(dd.load_script((dd_data / "MES/main.mes").string()));
+        CHECK(dd.advance_to_next_text() && dd.current_line() == "DREAM_DAYS_1");
+        fs::create_directories(dd_data / "saves");
+        const auto save_path = dd_data / "saves/DC3DD03.dat";
+        CHECK(!dd.save_state((dd_data / "saves/DC3WY03.dat").string()));
+        CHECK(dd.save_state(save_path.string()));
+        CHECK(fs::is_regular_file(dd_data / "saves/DC3DD00.dat"));
+        dc4scene::SceneRunner dd_reload(dd_data.string());
+        CHECK(dd_reload.load_state(save_path.string()));
+        CHECK(dd_reload.current_line() == "DREAM_DAYS_1");
+    }
+}
+
 int main(int argc, char** argv) {
     try {
         const fs::path root = fs::current_path() / "scene-test-data" /
@@ -3893,6 +3980,7 @@ int main(int argc, char** argv) {
         }
         fixture_round_trip(root); graphics_and_text_regressions(root); chip_regressions(root); animation_regressions(root); memory_snapshot_regressions(root); font_regression();
         dalsegno_identity_regressions(root);
+        dc3_identity_and_save_regressions(root);
         dalsegno_character_overlays(root);
         dialogue_size_regressions(root);
         dc2pc_dialogue_regressions(root);native_save_regressions(root);native_sprite_placement_regressions(root);

@@ -37,6 +37,11 @@ bool is_dc2sc_game(const std::string& data_dir);
 bool is_dalsegno_game(const std::string& data_dir);
 bool is_dalsegno_in_future_game(const std::string& data_dir);
 uint32_t dalsegno_game_version(const std::string& data_dir);
+uint32_t dc3_game_version(const std::string& data_dir);
+bool is_dc3pp_game(const std::string& data_dir);
+bool is_dc3wy_game(const std::string& data_dir);
+bool is_dc3dd_game(const std::string& data_dir);
+bool is_dc3_game(const std::string& data_dir);
 bool is_kotori_song_movie(const std::string& asset);
 }  // namespace dc4
 

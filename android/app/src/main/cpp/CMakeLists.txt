@@ -62,9 +62,11 @@ target_include_directories(arisa32 PRIVATE
 )
 
 # miniaudio: OpenSL|ES on every supported API (AAudio is disabled).
+option(ARISA32_DIAG_TRAIL "Enable diagnostic trail logging" OFF)
 target_compile_definitions(arisa32 PRIVATE
     MA_NO_RUNTIME_LINKING
     MA_NO_AAUDIO
+    $<$<BOOL:${ARISA32_DIAG_TRAIL}>:ARISA32_DIAG_TRAIL=1>
 )
 
 set_property(SOURCE ${DC4_CORE}/src/audio.cpp APPEND PROPERTY COMPILE_DEFINITIONS

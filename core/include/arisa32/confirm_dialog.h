@@ -88,6 +88,8 @@ private:
     bool dcpc_ = false;
     bool dc2pc_ = false;
     bool dc2dm_ = false;
+    bool dc3pp_ = false;
+    bool dc3wy_ = false;
     bool dalsegno_ = false;
     bool dalsegno_if_ = false;
     dc4scene::Image chip_; // GRP/SYSTEM/ADVMENUCHIP.CRX

@@ -281,8 +281,12 @@ void lifecycle(const fs::path& root) {
     CHECK(disabled->script_ready() && pixel(*disabled, 400, 300) == black);
     for (int mode : {13,20}) {
         Script pc; pc.bytes[9] = 0x99; pc.begin(); pc.background("blue"); pc.pair(mode, 2); pc.text("AFTER");
-        auto unchanged = load(root, pc); after(*unchanged);
-        CHECK(!unchanged->animating() && !unchanged->waiting_for_time());
+        auto pc_scene = load(root, pc);
+        CHECK(!pc_scene->advance_to_next_text());
+        CHECK(pc_scene->animating() && pc_scene->waiting_for_time());
+        pc_scene->finish_script_wait(); pc_scene->draw(-1);
+        CHECK(!pc_scene->animating() && pixel(*pc_scene, 400, 300) == blue);
+        after(*pc_scene);
     }
 }
 

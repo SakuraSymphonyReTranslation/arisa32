@@ -423,6 +423,49 @@ void native_saves(const std::string& data, const fs::path& output) {
         std::cout << "Authored replay trigger: " << script << " found=" << triggered << '\n';
     }
 }
+
+void particle_intensity_levels(const fs::path& root) {
+    const fs::path dc3_root = root / "dc3wy-intensity";
+    assets(dc3_root);
+    // DC3WY MES header (version 0xA09F): 0x27 = EFFECT_SETUP, 0x63 = TEXT.
+    const auto make_dc3wy = [&](uint8_t type, uint8_t density, const char* name) {
+        std::vector<uint8_t> bytes{1, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0x9F, 0xA0, 0};
+        bytes.insert(bytes.end(), {0x27, type, density, 0x63, 'H' - 0x20, 'I' - 0x20, 0, 0});
+        write(dc3_root / "MES" / name, bytes);
+    };
+    make_dc3wy(0, 0, "main.mes");
+    make_dc3wy(2, 3, "rain.mes");
+    make_dc3wy(1, 3, "sakura.mes");
+    const auto count_lit = [](const dc4scene::SceneRunner& s) {
+        size_t n = 0;
+        const auto& f = s.frame();
+        for (size_t i = 0; i < f.size(); i += 4)
+            if (f[i] || f[i + 1] || f[i + 2]) ++n;
+        return n;
+    };
+    for (const char* name : {"rain.mes", "sakura.mes"}) {
+        dc4scene::SceneRunner scene(dc3_root.string());
+        scene.set_animation_enabled(true);
+        CHECK(scene.load_script((dc3_root / "MES" / name).string()));
+        CHECK(scene.advance_to_next_text());
+        scene.update(100);
+        scene.set_visual_effect_level(0); scene.draw(-1);
+        const size_t px_off = count_lit(scene);
+        scene.set_visual_effect_level(1); scene.draw(-1);
+        const size_t px_low = count_lit(scene);
+        scene.set_visual_effect_level(2); scene.draw(-1);
+        const size_t px_norm = count_lit(scene);
+        scene.set_visual_effect_level(3); scene.draw(-1);
+        const size_t px_high = count_lit(scene);
+        CHECK(px_off == 0);
+        CHECK(px_low > 0 && px_low < px_norm && px_norm < px_high);
+        // In-game Config Effect=OFF (99[10]=0) hides particles even at High intensity.
+        scene.set_variable(99, 10, 0); scene.draw(-1);
+        CHECK(count_lit(scene) == 0);
+        scene.set_variable(99, 10, 1); scene.draw(-1);
+        CHECK(count_lit(scene) == px_high);
+    }
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -431,6 +474,7 @@ int main(int argc, char** argv) {
     try {
         assets(root);
         light_motion();
+        particle_intensity_levels(root);
         for (auto version : {uint16_t(0xAAB6), uint16_t(0xABB6)}) {
             Script identity(version); identity.save(root,"main.mes"); identity.save(root,"dc4_start.mes");
             transitions(root,version); gear(root,version); ambient(root,version); visual_effects(root,version);

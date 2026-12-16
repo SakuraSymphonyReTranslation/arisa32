@@ -16,6 +16,9 @@ struct MesCommand {
     bool dc2dm = false;
     bool ds = false;
     bool dsif = false;
+    bool dc3pp = false;
+    bool dc3wy = false;
+    bool dc3dd = false;
     bool dcpc = false;
     CmdKind kind = CmdKind::Nop;
     uint32_t pos = 0;      // offset of the opcode byte within `code`
@@ -28,6 +31,8 @@ struct MesCommand {
     size_t size = 0;                    // total bytes consumed incl. opcode
     Opcode opcode() const { return static_cast<Opcode>(op); }
     bool classic_dc2() const { return dc2pc || dc2ty || dc2fl || dc2sc; }
+    bool dc3() const { return dc3pp || dc3wy || dc3dd; }
+    bool scripted_modern() const { return ds || dc3pp || dc3wy || dc3dd; }
 };
 
 // Adapt recovered game operations to the engine's service vocabulary.

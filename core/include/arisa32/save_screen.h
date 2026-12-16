@@ -109,11 +109,15 @@ private:
                    const dc4scene::FontRenderer& font, std::vector<uint8_t>* frame) const;
     void draw_dc2dm(const std::vector<SaveSlot>& slots, int x, int y, bool down,
                    const dc4scene::FontRenderer& font, std::vector<uint8_t>* frame) const;
+    void draw_dc3wy(const std::vector<SaveSlot>& slots, int x, int y, bool down,
+                   const dc4scene::FontRenderer& font, std::vector<uint8_t>* frame) const;
     void draw_dalsegno(const std::vector<SaveSlot>& slots, int x, int y, bool down,
                       const dc4scene::FontRenderer& font, std::vector<uint8_t>* frame) const;
     int dc2pc_slot_index(int visible) const;
     int dc2dm_slot_index(int visible) const;
+    int dc3wy_slot_index(int visible) const;
     int dcpc_slot_index(int visible) const;
+    SaveAction dc3wy_hit_test(int x, int y) const;
     SaveAction dcpc_hit_test(int x, int y) const;
     int icon_hit(int x, int y) const;
     SaveAction finish_confirmation(bool yes);
@@ -122,7 +126,7 @@ private:
     int page_ = 0;
     bool loaded_ = false;
     bool dcpc_ = false;
-    bool dc2pc_ = false, dc2ty_ = false, dc2fl_ = false, dc2sc_ = false, dc2dm_ = false, dalsegno_ = false, dalsegno_if_ = false, choosing_icon_ = false;
+    bool dc2pc_ = false, dc2ty_ = false, dc2fl_ = false, dc2sc_ = false, dc2dm_ = false, dc3pp_ = false, dc3wy_ = false, dalsegno_ = false, dalsegno_if_ = false, choosing_icon_ = false;
     int selected_icon_ = -1, pressed_icon_ = -1;
     SaveSlot quick_slot_, latest_slot_, auto_slot_;
     bool latest_ = false, automatic_ = false, quick_ = false;

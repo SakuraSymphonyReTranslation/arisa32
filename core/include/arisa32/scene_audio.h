@@ -53,11 +53,15 @@ public:
         dc2ty_ = profile == MesProfileId::DC2TY;
         dc2fl_ = profile == MesProfileId::DC2FL;
         dc2sc_ = profile == MesProfileId::DC2SC;
+        dc3pp_ = profile == MesProfileId::DC3PP;
+        dc3wy_ = profile == MesProfileId::DC3WY || profile == MesProfileId::DC3DD;
+        if (dc3pp_ || dc3wy_) dc3_ = true;
         if (profile == MesProfileId::DalSegnoInFuture) dsif_ = true;
     }
     void set_character_volume(size_t id, int percent, bool muted = false);
     // Host menu voices share channels 8..11 but bypass dialogue actor controls.
     void prepare_system_voice();
+    bool play_se(int id, bool loop = false);
     SceneAudioSnapshot capture_snapshot() const;
     bool restore_snapshot(const SceneAudioSnapshot& snapshot, bool replay_voice = false,
                            std::string* error = nullptr);
@@ -85,12 +89,14 @@ private:
     bool dc2ty_ = false;
     bool dc2fl_ = false;
     bool dc2sc_ = false;
+    bool dc3pp_ = false;
+    bool dc3wy_ = false;
+    bool dc3_ = false;
     bool dsif_ = false;
     std::array<int, 51> character_volume_ = [] { std::array<int, 51> values{}; values.fill(100); return values; }();
     size_t voice_character_ = 15;
     void apply_character_volume(const std::string& name);
     bool play_bgm(int id, int mode, bool alternate);
-    bool play_se(int id, bool loop);
     bool play_voice(const std::string& name, bool system_voice = false);
     bool read_voice(const std::string& name, std::vector<uint8_t>* bytes) const;
     void fail(const std::string& message);

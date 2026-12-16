@@ -84,6 +84,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import org.dc4engine.profile.DalSegnoProfile;
+import org.dc4engine.profile.Dc3Profile;
 import org.dc4engine.profile.DcPlusCommunicationProfile;
 import org.dc4engine.profile.GameProfile;
 import org.dc4engine.profile.GameSaveDirectory;
@@ -110,11 +111,12 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         }
     }
 
+    private static native void dc4SetDiagLogPath(String path);
     private native boolean dc4Init(String dataDir);
     private native void dc4Quit();
     private static native String dc4MigrateDcpcSaves(String dataDir, String saveDir, String internalDir);
     private native void dc4Configure(String saveDir, String overlayDir, String textEncoding, String fontPath, String language);
-    private native void dc4ConfigureDisplay(int fontSize, boolean visualEffectsEnabled);
+    private native void dc4ConfigureDisplay(int fontSize, int visualEffectLevel);
     private native String dc4OpenMenu(String name);
     private native boolean dc4MenuActive();
     private native boolean dc4GalleryPreviewActive();
@@ -1175,7 +1177,12 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                 activeSaveDir.mkdirs();
                 pauseCheckpoint = checkpointFile(selected, activeSaveDir).getAbsolutePath();
                 dc4Configure(activeSaveDir.getAbsolutePath(), selected.overlay(), selected.encoding(), effectiveFont(selected), selected.language);
-                dc4ConfigureDisplay(selected.fontSize, selected.visualEffectsEnabled);
+                dc4ConfigureDisplay(selected.fontSize, selected.visualEffectLevel);
+                if (DiagTrailLog.enabled()) {
+                    String diagPath = DiagTrailLog.beginSession(this, selected, dataDir, activeSaveDir.getAbsolutePath(),
+                            canvasOnlySurface, textureFilter, stretchToScreen, selected.visualEffectLevel > 0, showFps);
+                    dc4SetDiagLogPath(diagPath);
+                }
                 Log.i(TAG, "data dir: " + dataDir);
                 initialized = dc4Init(dataDir);
             } catch (IOException error) {
@@ -1208,6 +1215,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         final View pendingOverlay = launchOverlay;
         final boolean dalSegno = isDalSegno();
         final boolean dcpc = isDcpc();
+        final boolean dc3 = Dc3Profile.isFamily(currentProfile().getId());
         renderThread = new Thread(() -> {
             Bitmap frame = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888);
             SurfaceFrameRenderer renderer = new SurfaceFrameRenderer(surface.getHolder(), !canvasOnlySurface,
@@ -1219,6 +1227,10 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
             final CursorOverlay renderingCursor = cursorOverlay;
             long fpsLastTime = SystemClock.uptimeMillis();
             int fpsFrameCount = 0;
+            long diagLastSampleMs = 0;
+            int diagSamples = 0;
+            final android.os.Handler diagHandler = DiagTrailLog.enabled()
+                    ? new android.os.Handler(android.os.Looper.getMainLooper()) : null;
             try {
                 while (running) {
                     long started = SystemClock.uptimeMillis();
@@ -1242,7 +1254,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                         boolean stillGallery = false;
                         boolean preview = dc4GalleryPreviewActive();
                         boolean confirming = dc4ConfirmActive();
-                        if (preview && !confirming) {
+                        if (preview && !confirming && !dc3) {
                             long info = dcpc || dalSegno ? dc4NativeGalleryFrameInfo() : 0;
                             if (info != 0) {
                                 if (info != stillGalleryInfo) {
@@ -1301,6 +1313,17 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                         }
                         int applied = renderer.draw(displayBitmap, isMovie, stretchToScreen, textureFilter,
                                 autoMode || skipMode || showFps, fitGallery && !isMovie, stillGallery && !isMovie);
+                        if (DiagTrailLog.enabled() && applied >= 0 && diagSamples < 24
+                                && started - diagLastSampleMs >= 1000) {
+                            diagLastSampleMs = started;
+                            diagSamples++;
+                            DiagTrailLog.sampleBitmap(displayBitmap, applied, renderer.lastBackend(), currentFps,
+                                    renderer.lastDestination());
+                            if (diagSamples == 2 || diagSamples == 5 || diagSamples == 8 || diagSamples == 12) {
+                                final int shot = diagSamples;
+                                runOnUiThread(() -> DiagTrailLog.sampleSurface(surface, diagHandler, "t" + shot));
+                            }
+                        }
                         canvasOnlySurface = !renderer.usesGles();
                         if (applied >= 0 && firstFramePending) {
                             firstFramePending = false;
@@ -1780,7 +1803,8 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     private boolean hasNativeSidebar() {
         String id = currentProfile().getId();
         return "dcpc".equals(id) || "dc2pc".equals(id) || "dc2sc".equals(id) || "dc2dm".equals(id)
-                || "dc2ty".equals(id) || "dc2fl".equals(id) || DalSegnoProfile.isFamily(id);
+                || "dc2ty".equals(id) || "dc2fl".equals(id)
+                || DalSegnoProfile.isFamily(id) || Dc3Profile.isFamily(id);
     }
 
     private File resolveSlotSaveFile(File dir, int slotIndex) {
@@ -1849,8 +1873,11 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
 
     private void loadScenarioTitles(GameLibrary.Entry game) {
         if (game == null || game.path == null) return;
-        if (game.path.equals(currentTitleGamePath)) return;
-        currentTitleGamePath = game.path;
+        String lang = game.language == null ? "jp" : game.language;
+        String overlay = game.overlay();
+        String cacheKey = game.path + "|" + lang + "|" + overlay;
+        if (cacheKey.equals(currentTitleGamePath)) return;
+        currentTitleGamePath = cacheKey;
         scriptTitles.clear();
         jpToIdTitles.clear();
         String profileId = currentProfile().getId();
@@ -1866,20 +1893,25 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
 
         File base = new File(game.path);
         File parent = base.getParentFile();
+        File overlayDir = overlay.isEmpty() ? null : new File(overlay);
 
-        // 1. Scan for scenario.ini
-        File[] iniCandidates = new File[]{
-            new File(base, "scenario.ini"),
-            parent != null ? new File(parent, "scenario.ini") : null,
-            new File(base, "id_Data/scenario.ini"),
-            parent != null ? new File(parent, "id_Data/scenario.ini") : null,
-            new File(base, "id_data/scenario.ini"),
-            parent != null ? new File(parent, "id_data/scenario.ini") : null
-        };
-        for (File iniFile : iniCandidates) {
-            if (iniFile != null && iniFile.isFile()) {
+        // 1. Scan active overlay and language-appropriate folders for scenario_titles.ini / scenario.ini
+        if (!"jp".equalsIgnoreCase(lang)) {
+            List<File> iniCandidates = collectScenarioIniCandidates(base, parent, overlayDir, lang);
+            for (File iniFile : iniCandidates) {
+                if (!iniFile.isFile()) continue;
                 parseScenarioIni(iniFile);
-                break;
+                if (!jpToIdTitles.isEmpty()) break;
+            }
+        }
+
+        // If an overlay provides a patched executable (e.g. Eng/Id patch without INI), read its titles.
+        if (overlayDir != null && !"jp".equalsIgnoreCase(lang) && jpToIdTitles.isEmpty()) {
+            File[] overlayExes = overlayDir.listFiles((dir, name) -> name.toLowerCase(Locale.ROOT).endsWith(".exe"));
+            if (overlayExes != null) {
+                for (File exe : overlayExes) {
+                    if (extractTitlesFromExe(exe)) break;
+                }
             }
         }
 
@@ -1910,19 +1942,66 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         }
     }
 
+    private static List<File> collectScenarioIniCandidates(File base, File parent, File overlayDir, String lang) {
+        List<File> dirs = new ArrayList<>();
+        if (overlayDir != null) dirs.add(overlayDir);
+        String[] subs = "id".equalsIgnoreCase(lang)
+                ? new String[]{"id_Data", "id_data"}
+                : "en".equalsIgnoreCase(lang) ? new String[]{"eng_data", "ENG_DATA", "en_Data", "en_data"}
+                : new String[0];
+        for (String sub : subs) {
+            dirs.add(new File(base, sub));
+            if (parent != null) dirs.add(new File(parent, sub));
+        }
+        if ("id".equalsIgnoreCase(lang)) {
+            dirs.add(base);
+            if (parent != null) dirs.add(parent);
+        }
+        List<File> files = new ArrayList<>();
+        for (File dir : dirs) {
+            files.add(new File(dir, "scenario_titles.ini"));
+            files.add(new File(dir, "scenario.ini"));
+        }
+        return files;
+    }
+
+    private static java.nio.charset.Charset detectIniCharset(File iniFile) throws IOException {
+        byte[] bom = new byte[3];
+        int read;
+        try (FileInputStream probe = new FileInputStream(iniFile)) {
+            read = probe.read(bom);
+        }
+        if (read >= 2 && (bom[0] & 0xFF) == 0xFF && (bom[1] & 0xFF) == 0xFE) return StandardCharsets.UTF_16LE;
+        if (read >= 2 && (bom[0] & 0xFF) == 0xFE && (bom[1] & 0xFF) == 0xFF) return StandardCharsets.UTF_16BE;
+        return StandardCharsets.UTF_8;
+    }
+
     private void parseScenarioIni(File iniFile) {
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(new FileInputStream(iniFile), StandardCharsets.UTF_8))) {
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(
+                new FileInputStream(iniFile), detectIniCharset(iniFile)))) {
             String line;
             String curJp = null;
+            boolean keyValueSection = false;
             while ((line = reader.readLine()) != null) {
+                if (!line.isEmpty() && line.charAt(0) == '\uFEFF') line = line.substring(1);
                 line = line.trim();
-                if (line.startsWith("[title:")) {
+                if (line.isEmpty() || line.startsWith(";") || line.startsWith("#")) continue;
+                if (line.startsWith("[")) {
                     curJp = null;
-                } else if (line.startsWith("jp=")) {
-                    curJp = line.substring(3).trim();
-                } else if (line.startsWith("id=") && curJp != null) {
-                    jpToIdTitles.put(curJp, line.substring(3).trim());
+                    keyValueSection = line.equalsIgnoreCase("[ScenarioTitles]");
+                    continue;
                 }
+                if (keyValueSection) {
+                    int eq = line.indexOf('=');
+                    if (eq <= 0) continue;
+                    String jp = line.substring(0, eq).trim();
+                    String tr = line.substring(eq + 1).trim();
+                    if (!jp.isEmpty() && !tr.isEmpty()) jpToIdTitles.put(jp, tr);
+                    continue;
+                }
+                if (line.startsWith("jp=")) curJp = line.substring(3).trim();
+                else if ((line.startsWith("id=") || line.startsWith("en=")) && curJp != null)
+                    jpToIdTitles.put(curJp, line.substring(3).trim());
             }
         } catch (Throwable ignored) {}
     }
@@ -3151,7 +3230,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         setting(body, cursorTitle(), fullscreenName(selected.cursorEnabled) + ". " + cursorHelp(),
                 () -> chooseCursorMode(selected));
         if (supportsVisualEffects(currentProfile().getId()))
-            setting(body, visualEffectTitle(), selected.visualEffectsEnabled ? "On" : "Off", () -> chooseVisualEffect(selected));
+            setting(body, visualEffectTitle(), visualEffectLevelName(selected.visualEffectLevel), () -> chooseVisualEffect(selected));
         addSessionSetting(body);
         addTextureFilterSetting(body);
         setting(body, tr("App language", "Bahasa aplikasi", "アプリの言語"), null, this::chooseUiLanguage);
@@ -3218,9 +3297,10 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
             items.add(4, tr("Dialogue font size: ", "Ukuran font dialog: ", "台詞フォントサイズ：")
                     + game.fontSize);
         }
-        final int visualEffectIndex = dc4 ? 5 : items.size();
-        if (supportsVisualEffects(profileId))
-            items.add(visualEffectIndex, visualEffectTitle() + ": " + (game.visualEffectsEnabled ? "On" : "Off"));
+        final boolean supportsVfx = supportsVisualEffects(profileId);
+        final int visualEffectIndex = supportsVfx ? (dc4 ? 5 : items.size()) : -1;
+        if (supportsVfx)
+            items.add(visualEffectIndex, visualEffectTitle() + ": " + visualEffectLevelName(game.visualEffectLevel));
         final int fullscreenIndex = items.size();
         items.add(fullscreenTitle() + ": " + fullscreenName(game.fullscreen));
         final int screenModeIndex = items.size();
@@ -3324,9 +3404,15 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         return "dc4".equals(id) || "dc4ph".equals(id);
     }
     private boolean supportsVisualEffects(String id) {
-        return isDc4DisplaySettings(id)
+        if (isDc4DisplaySettings(id)
                 || org.dc4engine.profile.DcPlusCommunicationProfile.ID.equals(id)
-                || DalSegnoProfile.isFamily(id);
+                || DalSegnoProfile.isFamily(id)
+                || Dc3Profile.isFamily(id)) return true;
+        return org.dc4engine.profile.Dc2PlusCommunicationProfile.ID.equals(id)
+                || org.dc4engine.profile.Dc2ToYouProfile.ID.equals(id)
+                || org.dc4engine.profile.Dc2SpringCelebrationProfile.ID.equals(id)
+                || org.dc4engine.profile.Dc2FallInLoveProfile.ID.equals(id)
+                || org.dc4engine.profile.Dc2DearestMarriageProfile.ID.equals(id);
     }
     private void chooseDialogueFontSize(GameLibrary.Entry game) {
         settingsDialog = dialog().setTitle(tr("Dialogue font size (next launch)", "Ukuran font dialog (buka ulang game)", "台詞フォントサイズ（次回起動時）"))
@@ -3340,14 +3426,34 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     private String visualEffectTitle() {
         return tr("Visual effect", "Visual effect", "視覚効果");
     }
+    private String visualEffectLevelName(int level) {
+        switch (level) {
+            case 3: return tr("High", "Tinggi", "高");
+            case 2: return tr("Normal (Optimal)", "Normal (Optimal)", "標準（最適）");
+            case 1: return tr("Low (Light)", "Rendah (Ringan)", "低（軽量）");
+            default: return tr("Off", "Mati", "オフ");
+        }
+    }
     private void chooseVisualEffect(GameLibrary.Entry game) {
+        final int[] levels = {3, 2, 1, 0};
+        final String[] labels = {
+                visualEffectLevelName(3),
+                visualEffectLevelName(2),
+                visualEffectLevelName(1),
+                visualEffectLevelName(0)
+        };
+        int checked = 1;
+        for (int i = 0; i < levels.length; ++i) {
+            if (levels[i] == game.visualEffectLevel) { checked = i; break; }
+        }
         settingsDialog = dialog().setTitle(visualEffectTitle())
-                .setSingleChoiceItems(new String[]{"On", "Off"}, game.visualEffectsEnabled ? 0 : 1, (d, which) -> {
-                    game.visualEffectsEnabled = which == 0;
+                .setSingleChoiceItems(labels, checked, (d, which) -> {
+                    final int level = levels[which];
+                    game.visualEffectLevel = level;
+                    game.visualEffectsEnabled = level > 0;
                     persistLibrary();
                     if (!inLibrary && selected == game) {
-                        final boolean enabled = game.visualEffectsEnabled;
-                        menuCommands.add(() -> dc4ConfigureDisplay(game.fontSize, enabled));
+                        menuCommands.add(() -> dc4ConfigureDisplay(game.fontSize, level));
                     }
                     d.dismiss();
                     notifyUser(tr("Visual effect saved.", "Pengaturan efek visual tersimpan.", "視覚効果の設定を保存しました。"));
@@ -3730,6 +3836,9 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         } else if (!DalSegnoProfile.isOverlayCompatible(gamePath(target), root)) {
             throw new IOException(tr("This patch belongs to a different Dal Segno edition.",
                     "Patch ini berasal dari edisi Dal Segno yang berbeda.", "このパッチは別のダルセーニョのエディション用です。"));
+        } else if (!Dc3Profile.isOverlayCompatible(gamePath(target), root)) {
+            throw new IOException(tr("This patch belongs to a different D.C. III edition.",
+                    "Patch ini berasal dari edisi D.C. III yang berbeda.", "このパッチは別の D.C.III エディション用です。"));
         }
         if (overlayLanguage == null && probeDir(root) == null) throw new IOException("Cannot read MES/start.mes. Use the folder picker or grant storage access.");
         String fingerprint = GameLibrary.fingerprint(root);
@@ -3994,7 +4103,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         if (initialized && !inLibrary && selected != null) {
             refreshSlots();
             dc4Configure(activeSaveDir.getAbsolutePath(), selected.overlay(), selected.encoding(), effectiveFont(selected), selected.language);
-            dc4ConfigureDisplay(selected.fontSize, selected.visualEffectsEnabled);
+            dc4ConfigureDisplay(selected.fontSize, selected.visualEffectLevel);
         }
         if (exporting) {
             settingsDialog = dialog().setTitle(tr("Export complete", "Ekspor selesai", "エクスポート完了"))

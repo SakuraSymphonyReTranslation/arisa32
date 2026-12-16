@@ -742,7 +742,7 @@ int run(const Options& o) {
     if (!load_font(&font, o.font, data)) {
         fprintf(stderr, "A Japanese font is required. Install MS Gothic or pass --font FILE.\n"); return 1;
     }
-    const bool scripted_dalsegno = dc4::is_dalsegno_game(data);
+    const bool scripted_dalsegno = dc4::is_dalsegno_game(data) || dc4::is_dalsegno_in_future_game(data) || dc4::is_dc3_game(data);
     const bool scripted_dcpc = dc4::is_dcpc_game(data);
     if (!scripted_dcpc && !system_menu.load(data, &err) && !scripted_dalsegno) {
         fprintf(stderr, "System menus: %s\n", err.c_str()); return 1;
@@ -853,6 +853,14 @@ int run(const Options& o) {
             fprintf(stderr, "Scene initialization failed: %s\n", rebuilt->last_error().c_str());
             return nullptr;
         }
+        if (dc4::is_dc3pp_version(rebuilt->save_format_version())) {
+            for (const auto& root : {fs::path(data), fs::path(data).parent_path()}) {
+                for (const char* rel : {"SaveData/system.dat", "savedata/system.dat", "system.dat"}) {
+                    const auto path = dc4::resolve_asset((root / rel).string());
+                    if (fs::is_regular_file(path)) rebuilt->load_dalsegno_system(path);
+                }
+            }
+        }
         if (scripted_dcpc) {
             const std::string directory = profile_allowed ? profile_dir.u8string() : "";
             rebuilt->load_dcpc_given_name(directory);
@@ -915,6 +923,17 @@ int run(const Options& o) {
             scene->advance_to_next_text();
         }
         if (!o.shot.empty() && o.effect_ms >= 0) scene->update(uint32_t(o.effect_ms));
+        if (o.scene.empty() && o.shot.empty() && !o.config && o.panel.empty() &&
+            (dc4::is_dc3wy_game(data) || dc4::is_dc3dd_game(data))) {
+            const std::string lang = dc4::get_language() == dc4::Language::Indonesian ? "id"
+                : dc4::get_language() == dc4::Language::English ? "en" : "jp";
+            const auto opening = dc4::resolve_movie_file(data, o.overlay, lang, "GOP.mpg");
+            if (!opening.empty() && movie.open_file(opening, audio_ready ? &audio.engine : nullptr, &err)) {
+                if (audio_ready) audio.engine.stop_group(dc4::AudioGroup::Bgm);
+                startup_movie = true;
+                movie_from_scene = false;
+            }
+        }
     } else if (!start_title) {
         std::string initial_scene=o.scene;
         if(initial_scene.empty()) {
@@ -1128,7 +1147,12 @@ int run(const Options& o) {
         if(row_index<0 || size_t(row_index)>=backlog.rows.size())return;
         const dc4ui::LogRow row = backlog.rows[size_t(row_index)];
         if (row.snapshot.empty()) { notify("This older log row has no retained scene snapshot"); return; }
+        const bool is_dc3 = dc4::is_dc3_version(scene->save_format_version());
+        const bool was_replay = scene->dalsegno_replay_active();
+        const int replay_route = scene->dalsegno_replay_route();
+        const int replay_page = scene->dalsegno_replay_page();
         if(!scene->restore_state(row.snapshot,&err)){notify("Scene jump failed: "+err);return;}
+        if (was_replay && is_dc3) scene->restore_dalsegno_replay_state(true, replay_route, replay_page);
         if (dc4::is_dalsegno_if_version(scene->save_format_version()))
             scene->start_dalsegno_fade_from_black(24);
         system_menu.restore_scene_progress(*scene);
@@ -1421,6 +1445,11 @@ int run(const Options& o) {
         movie.close();movie_from_scene=false;
         if (startup_movie) {
             startup_movie = false;
+            if (!system_menu.loaded()) {
+                animation_tick = SDL_GetTicks();
+                update_title();
+                return;
+            }
             menu_open = true;
             system_menu.set_in_game(false);
             system_menu.open_title_intro();
@@ -2198,8 +2227,11 @@ int run(const Options& o) {
             const bool focused = (SDL_GetWindowFlags(window.get()) & SDL_WINDOW_INPUT_FOCUS) != 0;
             const bool skip = focused && (skip_mode || (SDL_GetModState() & KMOD_CTRL));
             const auto cfg=system_menu.config();
-            if(skip && !scripted_dcpc && !cfg.skip_unread && !current_line_read){skip_mode=false;}
-            else if (skip && scripted_dcpc) {
+            const bool is_dc3 = dc4::is_dc3_version(scene->save_format_version());
+            const bool full_line_skip = scripted_dcpc || is_dc3;
+            const bool skip_unread = is_dc3 ? scene->dalsegno_playback().skip_unread : cfg.skip_unread;
+            if(skip && !scripted_dcpc && !skip_unread && !current_line_read){skip_mode=false;}
+            else if (skip && full_line_skip) {
                 dcpc_skip = true;
                 if (!line_done) {
                     line_done = true;

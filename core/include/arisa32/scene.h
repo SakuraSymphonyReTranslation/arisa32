@@ -134,14 +134,16 @@ struct SakuraSystem {
         uint8_t alpha = 255;
     };
     bool active = false;
+    bool vivid = false;
+    bool classic_viewport = false;
     int type = 0, parameter = 0;
     double tick_remainder = 0;
     std::vector<Particle> particles;
     void initialize(uint32_t& random_state);
-    void update(uint32_t elapsed_ms, uint32_t& random_state);
-    void draw(std::vector<uint8_t>& frame, const Image& sheet) const;
+    void update(uint32_t elapsed_ms, uint32_t& random_state, int intensity_level = 2);
+    void draw(std::vector<uint8_t>& frame, const Image& sheet, int intensity_level = 2) const;
 private:
-    void reset_particle(size_t index, int depth, uint32_t& random_state);
+    void reset_particle(size_t index, int depth, uint32_t& random_state, bool initial = false);
 };
 
 struct FairyLightSystem {
@@ -155,8 +157,8 @@ struct FairyLightSystem {
     double tick_remainder = 0;
     std::vector<Particle> particles;
     void initialize(uint32_t& random_state);
-    void update(uint32_t elapsed_ms, uint32_t& random_state);
-    void draw(std::vector<uint8_t>& frame, const Image& sheet) const;
+    void update(uint32_t elapsed_ms, uint32_t& random_state, int intensity_level = 2);
+    void draw(std::vector<uint8_t>& frame, const Image& sheet, int intensity_level = 2) const;
 private:
     void reset_particle(size_t index, int depth, uint32_t& random_state);
 };
@@ -274,6 +276,7 @@ struct UiButton {
     int slider_right = 0;
     bool has_knob = false;
     UiChip knob[2];
+    UiChip slider_fill;
     UiChip slider_caption;
     std::array<int, 4> slider_stops{};
     std::string system_voice;
@@ -333,6 +336,10 @@ public:
     using CommandObserver = std::function<void(const dc4::MesCommand&, const std::string&)>;
     void set_observer(CommandObserver observer) { observer_ = std::move(observer); }
     void set_auto_save_path(std::string path) { auto_save_path_=std::move(path); }
+    void set_quick_save_available(bool available);
+    bool quick_save_available() const { return quick_save_available_; }
+    void set_latest_save_available(bool available) { latest_save_available_ = available; }
+    bool latest_save_available() const { return latest_save_available_; }
     const std::string& pending_movie() const { return pending_movie_; }
     bool is_effect_movie() const { return pending_movie_is_effect_; }
     void finish_movie();
@@ -367,7 +374,18 @@ public:
     bool effect_pck_active() const { return effect_pck_.active; }
     void set_window_opacity(int percent);
     void set_effects_enabled(bool enabled);
-    void set_visual_effects_enabled(bool enabled) { visual_effects_enabled_ = enabled; scene_dirty_ = true; }
+    void set_visual_effects_enabled(bool enabled) {
+        visual_effects_enabled_ = enabled;
+        if (!enabled) visual_effect_level_ = 0;
+        else if (visual_effect_level_ == 0) visual_effect_level_ = 2;
+        scene_dirty_ = true;
+    }
+    void set_visual_effect_level(int level) {
+        visual_effect_level_ = std::clamp(level, 0, 3);
+        visual_effects_enabled_ = visual_effect_level_ > 0;
+        scene_dirty_ = true;
+    }
+    int visual_effect_level() const { return visual_effects_enabled_ ? visual_effect_level_ : 0; }
     void set_dialogue_font_size(int size);
     void set_effect_speed(int native_0_to_11);
     void set_text_speed(int native_0_to_11);
@@ -400,7 +418,11 @@ public:
     bool choose(size_t index) {
         if (sidebar_visible_ || reviewing_dialogue() || !waiting_for_choice()) return false;
         bool ok = vm_.choose(index);
-        if (ok) scene_dirty_ = true;
+        if (ok) {
+            if (is_dc3pp_profile_) scene_audio_.play_se(223, false);
+            dc3pp_hover_choice_ = -1;
+            scene_dirty_ = true;
+        }
         return ok;
     }
     int choice_at(int x, int y) const;
@@ -416,8 +438,21 @@ public:
     bool set_dalsegno_name(const std::string& family, const std::string& given);
     bool handle_dalsegno_action(const std::string& action);
     bool dalsegno_replay_active() const { return ds_replay_active_; }
+    int dalsegno_replay_route() const { return ds_replay_route_; }
+    int dalsegno_replay_page() const { return ds_replay_page_; }
+    void restore_dalsegno_replay_state(bool active, int route, int page) {
+        if (!active) return;
+        ds_replay_active_ = true;
+        ds_replay_route_ = route;
+        ds_replay_page_ = page;
+        set_variable(9, 7, 1);
+    }
     bool dalsegno_confirmation_active() const { return !ds_modal_buttons_.empty(); }
     bool dalsegno_gallery_active() const { return ds_gallery_image_.valid(); }
+    bool dc3pp_gallery_active() const {
+        return is_dc3pp_profile_ && current_line_.empty() && buttons_.empty() &&
+               ds_callbacks_[3] == "page_chk";
+    }
     bool dalsegno_gallery_wiping() const { return dalsegno_gallery_active() && transition_active_; }
     const Image& dalsegno_gallery_image() const { return ds_gallery_image_; }
     uint32_t dalsegno_gallery_revision() const { return ds_gallery_revision_; }
@@ -435,7 +470,7 @@ public:
     int dalsegno_music_track() const { return ds_music_track_; }
     int dalsegno_music_scroll() const { return ds_music_scroll_; }
     const std::vector<std::string>& dalsegno_music_titles() const { return ds_music_titles_; }
-    bool dalsegno_music_checked(int track) const { return track >= 0 && track < 42 && ds_music_checks_[size_t(track)]; }
+    bool dalsegno_music_checked(int track) const { return track >= 0 && track < int(ds_music_checks_.size()) && ds_music_checks_[size_t(track)]; }
     void sync_audio_from_slider(int bank, int index, int val);
     DalSegnoPlayback dalsegno_playback() const;
     float dalsegno_movie_gain() const;
@@ -444,6 +479,14 @@ public:
     void set_pointer(int x, int y, bool down) {
         if (x != pointer_x_ || y != pointer_y_ || down != pointer_down_) ds_focus_ = -1;
         pointer_x_ = x; pointer_y_ = y; pointer_down_ = down;
+        if (is_dc3pp_profile_ && waiting_for_choice()) {
+            const int hovered = choice_at(x, y);
+            if (hovered >= 0 && hovered != dc3pp_hover_choice_)
+                scene_audio_.play_se(224, false);
+            dc3pp_hover_choice_ = hovered;
+        } else {
+            dc3pp_hover_choice_ = -1;
+        }
     }
     bool minigame_active() const;
     void minigame_pointer(int action, int x, int y);
@@ -464,6 +507,7 @@ public:
     void update(uint32_t elapsed_ms);
     void finish_animations(bool finish_screen_effect = true);
     bool animating() const;
+    bool particles_active() const { return particle_effects_visible() && (sakura_.active || rain_.active || fairy_lights_.active); }
     void start_dalsegno_fade_from_black(int frames = 24);
     float camera_scale() const { return camera_scale_; }
     // Native .dat saves for supported games; snapshots for legacy/checkpoints.
@@ -608,6 +652,11 @@ private:
     void update_sakura(uint32_t elapsed_ms);
     void draw_sakura();
     bool dispatch_dc4_effect_command(const dc4::MesCommand& c);
+    bool dispatch_classic_dc2_effect(const dc4::MesCommand& c);
+    bool dispatch_dc2dm_effect(const dc4::MesCommand& c);
+    bool dispatch_dc3_effect(const dc4::MesCommand& c);
+    void clear_particle_effects();
+    void recover_script_particles(size_t up_to_pc);
     int effect_random(int range);
     void start_screen_effect(int type, int duration);
     void update_screen_effect(uint32_t elapsed_ms);
@@ -617,12 +666,17 @@ private:
     bool dispatch_command(const dc4::MesCommand& c, size_t& transfers);
     bool dispatch_dalsegno_ui(const dc4::MesCommand& c);
     void load_dalsegno_upper_menu();
+    void load_dc3_sidebar();
+    void draw_dc3_choices();
+    int dc3_meswin_sheet() const { return is_dc3pp_profile_ ? 21 : is_dc3dd_profile_ ? 36 : 28; }
+    int dc3_advmenu_sheet() const { return is_dc3pp_profile_ ? 22 : is_dc3dd_profile_ ? 37 : 29; }
+    const char* dc3_advmenu_asset() const { return is_dc3pp_profile_ ? "SYSTEM/ADVMENU_CHIP" : "SYSTEM/ADVMENUCHIP"; }
     void draw_dalsegno_name();
     void draw_dalsegno_character_counters();
     std::string dalsegno_text(const std::string& text) const;
     void draw_dalsegno_captions(int active_button, int state);
     void draw_dalsegno_confirmation();
-    void start_dalsegno_break();
+    void start_dalsegno_break(int parameter = 4);
     void finish_dalsegno_break();
     void draw_dalsegno_break();
     void start_dalsegno_shake(int mode, int parameter);
@@ -722,11 +776,41 @@ private:
     static constexpr const char* kDcpcGivenNameMarker = "$n";
     std::string dcpc_inherited_given_name();
     std::string expand_dcpc_given_name(std::string text);
+    bool dispatch_dc3pp_music(const dc4::MesCommand& c);
+    void update_dc3pp_music();
+    void draw_dc3pp_music();
+    bool touch_dc3pp_music(int action, int x, int y, std::string* triggered_action);
+    bool dispatch_dc3dd_grid(const dc4::MesCommand& c);
+    void draw_dc3dd_grid();
+    bool touch_dc3dd_grid(int action, int x, int y, std::string* triggered_action);
+    int ds_music_repeat_var() const;
+    int ds_music_playlist_var() const;
+    void set_ds_music_playlist_var(int value);
+    int ds_gallery_mask_slot() const;
+    void draw_dc3pp_pub_viewer();
+    bool touch_dc3pp_pub_viewer(int action, int x, int y, std::string* triggered_action);
+    void update_dc3pp_pub_viewer(uint32_t elapsed_ms);
     bool replay_action_disabled(const std::string& action) const;
 
     using SakuraParticle = SakuraSystem::Particle;
+    struct RainParticle {
+        float x = 0, y = 0, vy = 0, length = 0;
+        uint8_t alpha = 0;
+        int width = 1;
+    };
+    struct RainSystem {
+        bool active = false;
+        bool classic_viewport = false;
+        int density = 0;
+        double tick_remainder = 0;
+        std::vector<RainParticle> drops;
+        void initialize(uint32_t& random_state);
+        void update(uint32_t elapsed_ms, uint32_t& random_state, int intensity_level = 2);
+        void draw(std::vector<uint8_t>& frame, int intensity_level = 2) const;
+    };
     SakuraSystem sakura_;
     Image sakura_sheet_;
+    RainSystem rain_;
     FairyLightSystem fairy_lights_;
     Image fairy_light_sheet_;
     struct LensParameters {
@@ -773,8 +857,14 @@ private:
     uint32_t dalsegno_game_version_ = 0;
     bool is_dalsegno_profile_ = false;
     bool is_dalsegno_if_profile_ = false;
+    uint32_t dc3_game_version_ = 0;
+    bool is_dc3_profile_ = false;
+    bool is_dc3pp_profile_ = false;
+    bool is_dc3wy_profile_ = false;
+    bool is_dc3dd_profile_ = false;
     bool is_dc2pc_profile_ = false;
     bool visual_effects_enabled_ = true;
+    int visual_effect_level_ = 2;
     int dialogue_font_size_ = 22;
     bool dc4_replay_profile_ = false;
     static constexpr double kDc2dmVoiceWait = -2;
@@ -869,7 +959,7 @@ private:
     bool ds_music_has_title_ = false;
     int ds_music_track_ = 0, ds_music_scroll_ = 0, ds_music_repeat_ = 0;
     std::vector<std::string> ds_music_titles_;
-    std::array<bool, 42> ds_music_checks_{};
+    std::array<bool, 96> ds_music_checks_{};
     uint32_t ds_music_random_ = 0xD5A032;
     std::vector<uint8_t> ds_system_template_;
     std::vector<std::string> ds_cg_names_;
@@ -951,6 +1041,7 @@ private:
     };
     std::vector<ChoiceUi> dc2pc_choices_;
     std::vector<ChoiceUi> dc2dm_toolbar_;
+    std::vector<UiButton> dc3_toolbar_buttons_;
     int ui_bar_top_ = 690;
     Image meswin_;
     Image mask_;           // Wipe texture in Dal Segno slot 16 or DC4/PH slot 21.
@@ -986,6 +1077,8 @@ private:
     uint16_t ds_pending_camera_duration_ = 0;
     uint16_t camera_duration_ = 5; // MES 0x99, native default 5 * 12 updates
     bool animation_enabled_ = false;
+    bool quick_save_available_ = false;
+    bool latest_save_available_ = false;
     bool effects_enabled_ = true;
     int effect_speed_ = 5;
     int text_speed_ = 5;
@@ -1015,7 +1108,7 @@ private:
     } ds_shake_;
     double transition_elapsed_ms_ = 0, transition_duration_ms_ = 0;
     struct DsBreakTile {
-        int vx = 0, vy = 0, life = 0;
+        int vx = 0, vy = 0, life = 0, age = 0;
     };
     struct DsBreakTransition {
         static constexpr int tile_size = 32, ticks = 24;
@@ -1024,6 +1117,8 @@ private:
         std::vector<DsBreakTile> tiles;
         Image atlas;
         double elapsed_ms = 0;
+        int total_ticks = ticks;
+        int parameter = 4;
         bool active() const { return !source.empty(); }
     } ds_break_;
     // DC2PC raw0D presents a pending composition. Keep the displayed pixels
@@ -1055,6 +1150,69 @@ private:
         double elapsed_ms = 0, duration_ms = 0;
     } dc2dm_transition_;
     Image dc2dm_transition_mask_;
+    struct Dc3ppPubViewer {
+        bool active = false;
+        float scroll_y = 0.0f;
+        bool dragging = false;
+        bool moved = false;
+        int drag_start_y = 0;
+        float drag_start_scroll = 0.0f;
+        int arrow_dir = 0;
+    } dc3pp_pub_view_;
+    struct Dc3ppMusicState {
+        bool active = false;
+        int scroll = 0;
+        int selected = -1;
+        int playing = -1;
+        int pending_id = -1;
+        bool dragging = false;
+        bool moved = false;
+        int drag_start_y = 0;
+        int drag_start_scroll = 0;
+        std::vector<UiButton> rects;
+        std::vector<std::string> titles;
+    } dc3pp_music_;
+    struct Dc3ddGridItem {
+        int id = -1;
+        UiChip thumb;
+        UiChip frame;
+        std::string action;
+        int caption_x = 0, caption_y = 0;
+        std::string caption;
+    };
+    struct Dc3ddGridState {
+        bool active = false;
+        bool building = false;
+        bool dragging = false;
+        bool swipe_dragging = false;
+        bool moved = false;
+        int drag_start_y = 0;
+        int drag_start_scroll = 0;
+        int track_x = 0, track_y = 0, track_w = 0, track_h = 0;
+        int columns = 4;
+        int scroll = 0;
+        int hovered_slot = -1;
+        int last_focused_item = -1;
+        int pending_meta_kind = 0; // 1=hover/down/thumb (0x6E), 2=item frame (0x6F), 3=item thumb (0x79)
+        int pending_meta_arg = 0;
+        UiChip pending_chip;
+        int pending_caption_x = 0, pending_caption_y = 0;
+        bool has_pending_caption = false;
+        UiChip hover_chip;
+        UiChip down_chip;
+        UiChip thumb_chip;
+        std::vector<UiButton> slots;
+        std::vector<Dc3ddGridItem> items;
+    } dc3dd_grid_;
+    int dc3_last_caption_button_ = -1;
+    int dc3pp_bg_offset_x_ = 0;
+    int dc3pp_bg_offset_y_ = 0;
+    struct Dc3BgPan {
+        bool active = false;
+        float from_x = 0, from_y = 0, to_x = 0, to_y = 0;
+        double elapsed_ms = 0, duration_ms = 0;
+    } dc3_bg_pan_;
+    int dc3pp_hover_choice_ = -1;
     std::string current_line_;
     std::string speaker_;
     struct Dialogue { std::string text, name; };

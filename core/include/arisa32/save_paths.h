@@ -37,6 +37,9 @@ inline std::string native_save_prefix(uint32_t version) {
     if ((version & 0xFFFF) == kDalSegnoMesVersion) return "DSAO";
     if ((version & 0xFFFF) == kDalSegnoAllAgeMesVersion) return "DST";
     if (is_dalsegno_if_version(version)) return "DSIF";
+    if (is_dc3pp_version(version)) return "DC3PP";
+    if (is_dc3wy_version(version)) return "DC3WY";
+    if (is_dc3dd_version(version)) return "DC3DD";
     return "";
 }
 inline bool dalsegno_save_name_matches(const std::string& filename, uint32_t version) {
@@ -50,11 +53,22 @@ inline bool dalsegno_save_name_matches(const std::string& filename, uint32_t ver
     }
     return true;
 }
+inline bool dc3_save_name_matches(const std::string& filename, uint32_t version) {
+    if (!is_dc3_version(version)) return true;
+    const auto name = save_lower(filename);
+    for (auto edition : {kDc3PpMesVersion, kDc3WyMesVersion, kDc3DdMesVersion}) {
+        const auto prefix = save_lower(native_save_prefix(edition));
+        if (name.size() > prefix.size() && name.compare(0, prefix.size(), prefix) == 0 &&
+            std::isdigit(static_cast<unsigned char>(name[prefix.size()])))
+            return edition == (version & 0xFFFF);
+    }
+    return true;
+}
 // DC2PC/TY/FL have quick 00, latest-copy 01, then three regular rows on page 1
 // and five rows per later page, with an eight-record page stride.
 inline int native_save_number(uint32_t version,int logical) {
     if(version==kDcpcMesVersion)return logical+1;
-    if(version==0x9D72)return logical==0 ? 1 : logical+3;
+    if(version==0x9D72 || is_dc3pp_version(version))return logical==0 ? 1 : logical+3;
     if(!is_classic_dc2_version(version))return logical+2;
     if(logical==0)return 0;
     return logical<=3?logical+1:8+((logical-4)/5)*8+(logical-4)%5;
@@ -78,12 +92,13 @@ inline int save_slot_number(const std::string& filename, uint32_t version) {
         if(physical>=2 && physical<=4)logical=physical-1;
         else if(physical>=8 && physical%8<=4)logical=4+(physical/8-1)*5+physical%8;
         else return -1;
-    } else if(native && version==0x9D72) {
+    } else if(native && (version==0x9D72 || is_dc3pp_version(version))) {
         if(logical==1)return 0;
         if(logical<4)return -1;
         logical-=3;
     } else if(native)logical-=2;
-    return logical>=0 && logical<=(is_dalsegno_version(version) ? 97 : 100) ? logical : -1;
+    const int max_slots = (is_dalsegno_version(version) || is_dc3wy_version(version) || is_dc3dd_version(version)) ? 97 : 100;
+    return logical>=0 && logical<=max_slots ? logical : -1;
 }
 inline std::filesystem::path save_named_target(const std::filesystem::path& directory, const std::string& filename) {
     std::error_code ec;
@@ -133,7 +148,8 @@ inline std::filesystem::path latest_save(const std::filesystem::path& directory,
         if(std::filesystem::is_regular_file(copy, ec)) return copy;
         ec.clear();
     }
-    const auto ds_latest_name = is_dalsegno_version(version) ? save_lower(native_save_prefix(version)) + "00.dat" : "";
+    const auto ds_latest_name = (is_dalsegno_version(version) || is_dc3wy_version(version) || is_dc3dd_version(version))
+        ? save_lower(native_save_prefix(version)) + "00.dat" : "";
     for(std::filesystem::directory_iterator i(directory,ec),end;!ec&&i!=end;i.increment(ec)) {
         if(!i->is_regular_file(ec))continue;
         const auto filename=i->path().filename().string();
@@ -143,6 +159,7 @@ inline std::filesystem::path latest_save(const std::filesystem::path& directory,
            !(version==0x9C69 && save_lower(filename)=="dc2fl01.dat") &&
            !(version==0x3B69 && save_lower(filename)=="dc2sc01.dat") &&
            !(version==0x9D72 && save_lower(filename)=="dc2dm03.dat") &&
+           !(is_dc3pp_version(version) && save_lower(filename)=="dc3pp03.dat") &&
            (ds_latest_name.empty() || save_lower(filename)!=ds_latest_name))continue;
         if(slot<1) {native[0]=i->path();continue;}
         (save_lower(i->path().extension().string())==".dat"?native:legacy)[slot]=i->path();
@@ -161,7 +178,8 @@ inline std::filesystem::path latest_save(const std::filesystem::path& directory,
 inline std::filesystem::path auto_save_target(const std::filesystem::path& directory, uint32_t version) {
     if(version==kDcpcMesVersion) return save_named_target(directory, "dcpc00.dat");
     if(version==0x9D72) return save_named_target(directory, "DC2DM02.dat");
-    if(is_dalsegno_version(version)) return save_named_target(directory, native_save_prefix(version) + "01.dat");
+    if(is_dc3pp_version(version)) return save_named_target(directory, "DC3PP02.dat");
+    if(is_dalsegno_version(version) || is_dc3_version(version)) return save_named_target(directory, native_save_prefix(version) + "01.dat");
     return directory/"autosave.dc4sav";
 }
 inline std::filesystem::path auto_save(const std::filesystem::path& directory, uint32_t version) {

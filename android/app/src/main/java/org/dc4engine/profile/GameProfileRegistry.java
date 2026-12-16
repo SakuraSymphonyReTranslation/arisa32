@@ -7,6 +7,9 @@ public final class GameProfileRegistry {
     private static final DalSegnoInFutureProfile DAL_SEGNO_IF_PROFILE = new DalSegnoInFutureProfile();
     private static final DalSegnoProfile DAL_SEGNO_PROFILE = new DalSegnoProfile();
     private static final DalSegnoProfile DAL_SEGNO_ALL_AGE_PROFILE = new DalSegnoProfile(true);
+    private static final Dc3Profile DC3PP_PROFILE = new Dc3Profile(Dc3Profile.Edition.PLATINUM_PARTNER);
+    private static final Dc3Profile DC3WY_PROFILE = new Dc3Profile(Dc3Profile.Edition.WITH_YOU);
+    private static final Dc3Profile DC3DD_PROFILE = new Dc3Profile(Dc3Profile.Edition.DREAM_DAYS);
     private static final Dc4Profile DC4_PROFILE = new Dc4Profile();
     private static final DcPlusCommunicationProfile DCPC_PROFILE = new DcPlusCommunicationProfile();
     private static final Dc2PlusCommunicationProfile DC2PC_PROFILE = new Dc2PlusCommunicationProfile();
@@ -21,6 +24,9 @@ public final class GameProfileRegistry {
         DAL_SEGNO_ALL_AGE_PROFILE,
         DAL_SEGNO_IF_PROFILE,
         DAL_SEGNO_PROFILE,
+        DC3PP_PROFILE,
+        DC3WY_PROFILE,
+        DC3DD_PROFILE,
         DCPC_PROFILE,
         DC2SC_PROFILE,
         DC2PC_PROFILE,
@@ -55,6 +61,8 @@ public final class GameProfileRegistry {
         if (filename == null) return null;
         String edition = DalSegnoProfile.nativeSaveEdition(filename);
         if (edition != null) return edition;
+        String dc3Edition = Dc3Profile.nativeSaveEdition(filename);
+        if (dc3Edition != null) return dc3Edition;
         for (GameProfile profile : PROFILES) {
             String prefix = profile.getSaveFilePrefix();
             if (!prefix.isEmpty() && filename.regionMatches(true, 0, prefix, 0, prefix.length())
@@ -66,6 +74,8 @@ public final class GameProfileRegistry {
     public static GameProfile resolveProfile(File dataRoot, String titleOrPath) {
         String edition = DalSegnoProfile.detectedEditionId(dataRoot);
         if (edition != null) return getProfileById(edition);
+        String dc3Edition = Dc3Profile.detectedEditionId(dataRoot);
+        if (dc3Edition != null) return getProfileById(dc3Edition);
         String query = "";
         if (titleOrPath != null) query += titleOrPath.toLowerCase(Locale.ROOT) + " ";
         if (dataRoot != null) {
@@ -84,6 +94,9 @@ public final class GameProfileRegistry {
         set.addAll(DAL_SEGNO_IF_PROFILE.getStandardScanPaths());
         set.addAll(DAL_SEGNO_PROFILE.getStandardScanPaths());
         set.addAll(DAL_SEGNO_ALL_AGE_PROFILE.getStandardScanPaths());
+        set.addAll(DC3PP_PROFILE.getStandardScanPaths());
+        set.addAll(DC3WY_PROFILE.getStandardScanPaths());
+        set.addAll(DC3DD_PROFILE.getStandardScanPaths());
         set.addAll(DC4PH_PROFILE.getStandardScanPaths());
         set.addAll(DC4_PROFILE.getStandardScanPaths());
         set.addAll(DCPC_PROFILE.getStandardScanPaths());

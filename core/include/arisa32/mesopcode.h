@@ -5,7 +5,7 @@
 namespace dc4 {
 
 enum class CmdKind { Nop, Param2, ParamStr, Str, Text, Words4 };
-enum class MesProfileId { Modern, ClassicDC2, ClassicDM, DC2PC, DC2TY, DC2FL, DC2SC, DalSegno, DalSegnoInFuture, DCPC, DalSegnoAllAge };
+enum class MesProfileId { Modern, ClassicDC2, ClassicDM, DC2PC, DC2TY, DC2FL, DC2SC, DalSegno, DalSegnoInFuture, DCPC, DalSegnoAllAge, DC3PP, DC3WY, DC3DD };
 enum class OperandTransform { None, ButtonSource, StaticState, ByteAudio };
 
 // Values are shared engine service IDs. Operand kind still matters for legacy
@@ -133,6 +133,9 @@ constexpr uint32_t kDcpcMesVersion = 0x2163;
 constexpr uint32_t kDalSegnoMesVersion = 0x9F9A;
 constexpr uint32_t kDalSegnoAllAgeMesVersion = 0xA29A;
 constexpr uint32_t kDalSegnoInFutureMesVersion = 0xA1A1;
+constexpr uint32_t kDc3PpMesVersion = 0x9872;
+constexpr uint32_t kDc3WyMesVersion = 0xA09F;
+constexpr uint32_t kDc3DdMesVersion = 0xA5A8;
 inline bool mes_uses_classic_dc2(MesDialect dialect, uint32_t version) {
     const auto id = mes_opcode_profile(dialect, version).id;
     return id == MesProfileId::DC2PC || id == MesProfileId::DC2TY ||
@@ -148,9 +151,25 @@ inline bool is_dalsegno_base_version(uint32_t version) {
 inline bool is_dalsegno_version(uint32_t version) {
     return is_dalsegno_base_version(version) || is_dalsegno_if_version(version);
 }
+inline bool is_dc3pp_version(uint32_t version) {
+    return (version & 0xFFFF) == kDc3PpMesVersion;
+}
+inline bool is_dc3wy_version(uint32_t version) {
+    return (version & 0xFFFF) == kDc3WyMesVersion;
+}
+inline bool is_dc3dd_version(uint32_t version) {
+    return (version & 0xFFFF) == kDc3DdMesVersion;
+}
+inline bool is_dc3_version(uint32_t version) {
+    return is_dc3pp_version(version) || is_dc3wy_version(version) || is_dc3dd_version(version);
+}
 inline bool dalsegno_script_matches(uint32_t game_version, uint32_t script_version) {
     if (game_version) return game_version == script_version;
     return !is_dalsegno_version(script_version);
+}
+inline bool dc3_script_matches(uint32_t game_version, uint32_t script_version) {
+    if (game_version) return game_version == script_version;
+    return !is_dc3_version(script_version);
 }
 // Returns zero for an incomplete command; used by loading and decoding.
 size_t mes_command_size(const uint8_t* code, size_t size, size_t pos, CmdKind kind);

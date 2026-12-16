@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.Properties;
 import org.dc4engine.profile.DalSegnoInFutureProfile;
 import org.dc4engine.profile.DalSegnoProfile;
+import org.dc4engine.profile.Dc3Profile;
 import org.dc4engine.profile.GameProfile;
 import org.dc4engine.profile.GenericCircusProfile;
 import org.dc4engine.profile.Dc4Profile;
@@ -800,8 +801,11 @@ public final class ProfileChecks {
             check(ds.resolveDefaultFont(outerData.toFile()).equals(outerFont.toFile()),
                     "Dal Segno fallback finds native font in the outer game directory");
             check(GameFonts.resolve(ds,fontData,"",fallbackFont.toFile()).equals(fallbackFont.toString()), "missing native font keeps MS Gothic fallback");
-            check(GameProfileRegistry.getAllProfiles().size() == 12, "all twelve profiles registered");
+            check(GameProfileRegistry.getAllProfiles().size() == 15, "all fifteen profiles registered");
             check(GameProfileRegistry.getAllStandardScanPaths().contains("Gamehub/DSIF/AdvData"), "DSIF scan path");
+            check(GameProfileRegistry.getAllStandardScanPaths().contains("Gamehub/DC3PP/AdvData"), "DC3PP scan path");
+            check(GameProfileRegistry.getAllStandardScanPaths().contains("Gamehub/DC3WY/AdvData"), "DC3WY scan path");
+            check(GameProfileRegistry.getAllStandardScanPaths().contains("Gamehub/DC3DD/AdvData"), "DC3DD scan path");
             check(GameProfileRegistry.getAllStandardScanPaths().contains("DC2PC/AdvData"), "DC2PC scan path");
             check(GameProfileRegistry.getAllStandardScanPaths().contains("Games/DC2DM/AdvData"), "DC2DM scan path");
             check(GameProfileRegistry.getAllStandardScanPaths().contains("Games/DC2TY/AdvData"), "DC2TY scan path");
@@ -811,6 +815,7 @@ public final class ProfileChecks {
             checkDc2FallInLoveProfile(root);
             checkDc2SpringCelebrationProfile(root);
             checkJapaneseTitlesAndExes(root);
+            checkDc3Profiles(root);
             checkLocalizedUiTitles();
             System.out.println("PASS: " + assertions + " profile checks");
         } finally {
@@ -1141,5 +1146,170 @@ public final class ProfileChecks {
         GameLibrary.Entry migratedEntry = migrated.find(legacyId);
         check(migratedEntry != null && DalSegnoInFutureProfile.ID.equals(migratedEntry.profile().getId()),
                 "legacy DSIF entry saved with profile=dc4 auto-upgrades to dsif");
+    }
+
+    private static void checkDc3Profiles(Path root) throws Exception {
+        Dc3Profile pp = new Dc3Profile(Dc3Profile.Edition.PLATINUM_PARTNER);
+        Dc3Profile wy = new Dc3Profile(Dc3Profile.Edition.WITH_YOU);
+        Dc3Profile dd = new Dc3Profile(Dc3Profile.Edition.DREAM_DAYS);
+        DalSegnoProfile ds = new DalSegnoProfile();
+        DalSegnoInFutureProfile dsif = new DalSegnoInFutureProfile();
+
+        check(Dc3Profile.PLATINUM_PARTNER_ID.equals(pp.getId()), "DC3PP profile id");
+        check("DC3PP".equals(pp.getSaveFilePrefix()), "DC3PP save prefix");
+        check("SaveData".equals(pp.getSaveSubdir()), "DC3PP save subdir");
+
+        Path ppMes = Files.createDirectories(root.resolve("arbitrary-pp/AdvData/MES"));
+        ByteBuffer v9872 = ByteBuffer.allocate(7).order(ByteOrder.LITTLE_ENDIAN)
+                .putInt(0).putShort((short) 0x9872).put((byte) 0);
+        Files.write(ppMes.resolve("main.mes"), v9872.array());
+        File ppData = ppMes.getParent().toFile();
+
+        check(pp.matches(ppData, null), "DC3PP matches 0x9872 in arbitrary folder");
+        check(!wy.matches(ppData, null) && !dd.matches(ppData, null), "WY/DD reject 0x9872");
+        check(!ds.matches(ppData, null) && !dsif.matches(ppData, null), "Dal Segno profiles reject DC3PP");
+        check(Dc3Profile.PLATINUM_PARTNER_ID.equals(GameProfileRegistry.resolveProfile(ppData, null).getId()),
+                "Registry selects dc3pp for 0x9872");
+        check(pp.getDisplayName().equals(GameLibrary.detectTitle(ppData)),
+                "GameLibrary detects DC3PP title");
+
+        Path ppOverlayMes = Files.createDirectories(root.resolve("pp-overlay/MES"));
+        Files.write(ppOverlayMes.resolve("main.mes"), v9872.array());
+        check(Dc3Profile.isOverlayCompatible(ppData, ppOverlayMes.getParent().toFile()), "DC3PP overlay accepted for DC3PP");
+
+        Path ppSaves = Files.createDirectories(root.resolve("dc3pp-saves"));
+        Files.write(ppSaves.resolve("DC3PP01.dat"), new byte[]{1});
+        Files.write(ppSaves.resolve("DC3PP02.dat"), new byte[]{1});
+        Files.write(ppSaves.resolve("DC3PP03.dat"), new byte[]{1});
+        Files.write(ppSaves.resolve("DC3PP04.dat"), new byte[]{1});
+        check(pp.extractSlotNumber("DC3PP01.dat") == 0, "DC3PP01 is quicksave");
+        check(pp.extractSlotNumber("DC3PP02.dat") == -1, "DC3PP02 autosave is not manual slot");
+        check(pp.extractSlotNumber("DC3PP03.dat") == -1, "DC3PP03 latest copy is not manual slot");
+        check(pp.extractSlotNumber("DC3PP04.dat") == 1, "DC3PP04 is slot 1");
+        check(pp.extractSlotNumber("DC3PP103.dat") == 100, "DC3PP103 is slot 100");
+        check(pp.extractSlotNumber("DC3PP104.dat") == -1, "DC3PP caps at 100 slots");
+        check("DC3PP01.dat".equals(pp.resolveQuickSaveFile(ppSaves.toFile()).getName()), "DC3PP quicksave path");
+        check("DC3PP02.dat".equals(pp.resolveAutoSaveFile(ppSaves.toFile()).getName()), "DC3PP autosave path");
+        check("DC3PP03.dat".equals(pp.resolveLatestSaveCopy(ppSaves.toFile()).getName()), "DC3PP latest copy path");
+        check("DC3PP04.dat".equals(pp.saveTarget(ppSaves.toFile(), 0).getName()), "DC3PP slot 0 target");
+        check(pp.isNativeSaveFile("DC3PP04.dat") && pp.isNativeSaveFile("DC3PP04.arisa.dat"), "DC3PP accepts own saves");
+        check(!pp.isNativeSaveFile("DC3WY03.dat") && !pp.isNativeSaveFile("DC3DD03.dat"), "DC3PP rejects foreign saves");
+
+        String ppExe = System.getenv("DC3PP_EXE");
+        if (ppExe != null) {
+            Map<String, String> actual = ScenarioTitles.readExe(new File(ppExe));
+            check(actual.size() == 307, "all 307 DC3PP native scenario titles");
+        }
+
+        check(Dc3Profile.WITH_YOU_ID.equals(wy.getId()), "DC3WY profile id");
+        check(Dc3Profile.DREAM_DAYS_ID.equals(dd.getId()), "DC3DD profile id");
+        check("DC3WY".equals(wy.getSaveFilePrefix()), "DC3WY save prefix");
+        check("DC3DD".equals(dd.getSaveFilePrefix()), "DC3DD save prefix");
+        check("Savegame".equals(wy.getSaveSubdir()), "DC3WY save subdir");
+        check("savedata".equals(dd.getSaveSubdir()), "DC3DD save subdir");
+
+        Path wyMes = Files.createDirectories(root.resolve("arbitrary-wy/AdvData/MES"));
+        ByteBuffer a09f = ByteBuffer.allocate(7).order(ByteOrder.LITTLE_ENDIAN)
+                .putInt(0).putShort((short) 0xA09F).put((byte) 0);
+        Files.write(wyMes.resolve("main.mes"), a09f.array());
+        File wyData = wyMes.getParent().toFile();
+
+        Path ddMes = Files.createDirectories(root.resolve("arbitrary-dd/AdvData/MES"));
+        ByteBuffer a5a8 = ByteBuffer.allocate(7).order(ByteOrder.LITTLE_ENDIAN)
+                .putInt(0).putShort((short) 0xA5A8).put((byte) 0);
+        Files.write(ddMes.resolve("main.mes"), a5a8.array());
+        File ddData = ddMes.getParent().toFile();
+
+        check(wy.matches(wyData, null), "DC3WY matches 0xA09F in arbitrary folder");
+        check(!dd.matches(wyData, null), "DC3DD rejects 0xA09F");
+        check(!ds.matches(wyData, null) && !dsif.matches(wyData, null), "Dal Segno profiles reject DC3WY");
+        check(Dc3Profile.WITH_YOU_ID.equals(GameProfileRegistry.resolveProfile(wyData, null).getId()),
+                "Registry selects dc3wy for 0xA09F");
+        check(wy.getDisplayName().equals(GameLibrary.detectTitle(wyData)),
+                "GameLibrary detects DC3WY title");
+
+        check(dd.matches(ddData, null), "DC3DD matches 0xA5A8 in arbitrary folder");
+        check(!wy.matches(ddData, null), "DC3WY rejects 0xA5A8");
+        check(!ds.matches(ddData, null) && !dsif.matches(ddData, null), "Dal Segno profiles reject DC3DD");
+        check(Dc3Profile.DREAM_DAYS_ID.equals(GameProfileRegistry.resolveProfile(ddData, null).getId()),
+                "Registry selects dc3dd for 0xA5A8");
+        check(dd.getDisplayName().equals(GameLibrary.detectTitle(ddData)),
+                "GameLibrary detects DC3DD title");
+
+        // Overlay compatibility enforces strict edition isolation
+        Path wyOverlayMes = Files.createDirectories(root.resolve("wy-overlay/MES"));
+        Files.write(wyOverlayMes.resolve("main.mes"), a09f.array());
+        Path ddOverlayMes = Files.createDirectories(root.resolve("dd-overlay/MES"));
+        Files.write(ddOverlayMes.resolve("main.mes"), a5a8.array());
+        check(Dc3Profile.isOverlayCompatible(wyData, wyOverlayMes.getParent().toFile()), "DC3WY overlay accepted for DC3WY");
+        check(!Dc3Profile.isOverlayCompatible(wyData, ddOverlayMes.getParent().toFile()), "DC3DD overlay rejected for DC3WY");
+        check(Dc3Profile.isOverlayCompatible(ddData, ddOverlayMes.getParent().toFile()), "DC3DD overlay accepted for DC3DD");
+        check(!Dc3Profile.isOverlayCompatible(ddData, wyOverlayMes.getParent().toFile()), "DC3WY overlay rejected for DC3DD");
+
+        // Save slot conventions and cross-profile rejection
+        Path wySaves = Files.createDirectories(root.resolve("dc3wy-saves"));
+        Files.write(wySaves.resolve("DC3WY00.dat"), new byte[]{1});
+        Files.write(wySaves.resolve("DC3WY01.dat"), new byte[]{1});
+        Files.write(wySaves.resolve("DC3WY02.dat"), new byte[]{1});
+        Files.write(wySaves.resolve("DC3WY03.dat"), new byte[]{1});
+        check(wy.extractSlotNumber("DC3WY02.dat") == 0, "DC3WY02 is quicksave");
+        check(wy.extractSlotNumber("DC3WY03.dat") == 1, "DC3WY03 is slot 1");
+        check(wy.extractSlotNumber("DC3WY99.dat") == 97, "DC3WY99 is slot 97");
+        check(wy.extractSlotNumber("DC3WY100.dat") == -1, "DC3WY caps at 97 slots");
+        check("DC3WY02.dat".equals(wy.resolveQuickSaveFile(wySaves.toFile()).getName()), "DC3WY quicksave path");
+        check("DC3WY01.dat".equals(wy.resolveAutoSaveFile(wySaves.toFile()).getName()), "DC3WY autosave path");
+        check("DC3WY00.dat".equals(wy.resolveLatestSaveCopy(wySaves.toFile()).getName()), "DC3WY latest copy path");
+        check("DC3WY03.dat".equals(wy.saveTarget(wySaves.toFile(), 0).getName()), "DC3WY slot 0 target");
+        check(wy.isNativeSaveFile("DC3WY03.dat") && wy.isNativeSaveFile("DC3WY03.arisa.dat"), "DC3WY accepts own saves");
+        check(!wy.isNativeSaveFile("DC3DD03.dat") && !wy.isNativeSaveFile("DSIF03.dat"), "DC3WY rejects foreign saves");
+
+        Path ddSaves = Files.createDirectories(root.resolve("dc3dd-saves"));
+        Files.write(ddSaves.resolve("DC3DD00.dat"), new byte[]{1});
+        Files.write(ddSaves.resolve("DC3DD01.dat"), new byte[]{1});
+        Files.write(ddSaves.resolve("DC3DD02.dat"), new byte[]{1});
+        Files.write(ddSaves.resolve("DC3DD03.dat"), new byte[]{1});
+        check(dd.extractSlotNumber("DC3DD02.dat") == 0, "DC3DD02 is quicksave");
+        check(dd.extractSlotNumber("DC3DD03.dat") == 1, "DC3DD03 is slot 1");
+        check(dd.extractSlotNumber("DC3DD99.dat") == 97, "DC3DD99 is slot 97");
+        check(dd.extractSlotNumber("DC3DD100.dat") == -1, "DC3DD caps at 97 slots");
+        check("DC3DD02.dat".equals(dd.resolveQuickSaveFile(ddSaves.toFile()).getName()), "DC3DD quicksave path");
+        check("DC3DD01.dat".equals(dd.resolveAutoSaveFile(ddSaves.toFile()).getName()), "DC3DD autosave path");
+        check("DC3DD00.dat".equals(dd.resolveLatestSaveCopy(ddSaves.toFile()).getName()), "DC3DD latest copy path");
+        check("DC3DD03.dat".equals(dd.saveTarget(ddSaves.toFile(), 0).getName()), "DC3DD slot 0 target");
+        check(dd.isNativeSaveFile("DC3DD03.dat") && dd.isNativeSaveFile("DC3DD03.arisa.dat"), "DC3DD accepts own saves");
+        check(!dd.isNativeSaveFile("DC3WY03.dat") && !dd.isNativeSaveFile("DSIF03.dat"), "DC3DD rejects foreign saves");
+
+        // Optional real EXE title checks when environment variables are set
+        String wyExe = System.getenv("DC3WY_EXE");
+        if (wyExe != null) {
+            Map<String, String> actual = ScenarioTitles.readExe(new File(wyExe));
+            check(actual.size() == 189, "all 189 DC3WY native scenario titles");
+        }
+        String ddExe = System.getenv("DC3DD_EXE");
+        if (ddExe != null) {
+            Map<String, String> actual = ScenarioTitles.readExe(new File(ddExe));
+            check(actual.size() == 190, "all 190 DC3DD native scenario titles");
+        }
+
+        // Legacy library entries saved under circus_generic auto-upgrade to dc3wy / dc3dd
+        Path legacyLib = Files.createDirectories(root.resolve("dc3-legacy-lib"));
+        String wyId = "d".repeat(64);
+        String ddId = "e".repeat(64);
+        Properties props = new Properties();
+        props.setProperty("ids", wyId + "," + ddId);
+        props.setProperty(wyId + ".path", wyData.getPath());
+        props.setProperty(wyId + ".title", "DC3WY");
+        props.setProperty(wyId + ".profile", GenericCircusProfile.ID);
+        props.setProperty(ddId + ".path", ddData.getPath());
+        props.setProperty(ddId + ".title", "DC3DD");
+        props.setProperty(ddId + ".profile", GenericCircusProfile.ID);
+        try (java.io.OutputStream out = Files.newOutputStream(legacyLib.resolve("library.properties"))) {
+            props.store(out, "");
+        }
+        GameLibrary migrated = new GameLibrary(legacyLib.toFile());
+        check(Dc3Profile.WITH_YOU_ID.equals(migrated.find(wyId).profile().getId()),
+                "legacy circus_generic DC3WY entry auto-upgrades to dc3wy");
+        check(Dc3Profile.DREAM_DAYS_ID.equals(migrated.find(ddId).profile().getId()),
+                "legacy circus_generic DC3DD entry auto-upgrades to dc3dd");
     }
 }

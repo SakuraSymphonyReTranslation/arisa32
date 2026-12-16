@@ -24,6 +24,9 @@ bool MesStream::next(MesCommand* out) {
     out->dsif = profile_.id == MesProfileId::DalSegnoInFuture;
     out->ds = profile_.id == MesProfileId::DalSegno ||
               profile_.id == MesProfileId::DalSegnoAllAge || out->dsif;
+    out->dc3pp = profile_.id == MesProfileId::DC3PP;
+    out->dc3wy = profile_.id == MesProfileId::DC3WY;
+    out->dc3dd = profile_.id == MesProfileId::DC3DD;
     out->pos = uint32_t(pos_);
     out->op = code_[pos_];
     out->kind = profile_.opcodes[out->op].kind;
@@ -93,13 +96,111 @@ static uint8_t canonical_ds_raw_op(uint8_t op) {
     }
 }
 
+static uint8_t canonical_dc3wy_raw_op(uint8_t op) {
+    switch (op) {
+    case 0x04: return 0x04;
+    case 0x06: return 0x06;
+    case 0x0F: return 0x0F;
+    case 0x13: return 0x13;
+    case 0x14: return 0x14;
+    case 0x16: return 0x16;
+    case 0x1A: return 0x1A;
+    case 0x1C: return 0x1C;
+    case 0x41: return 0x40;
+    case 0x55: return 0x54;
+    case 0x5D: return 0x5C;
+    case 0x63: return 0x62;
+    case 0x67: return 0x64;
+    case 0x6C: return 0x69;
+    case 0x6F: return 0x6C;
+    case 0x70: return 0x70;
+    case 0x7D: return 0x7A;
+    case 0x7F: return 0x79;
+    case 0x81: return 0x7C;
+    case 0x83: return 0x7E;
+    case 0x84: return 0x80;
+    default: return 0xFF;
+    }
+}
+
+static uint8_t canonical_dc3dd_raw_op(uint8_t op) {
+    switch (op) {
+    case 0x04: return 0x04;
+    case 0x06: return 0x06;
+    case 0x10: return 0x0F;
+    case 0x14: return 0x13;
+    case 0x15: return 0x14;
+    case 0x17: return 0x16;
+    case 0x1B: return 0x1A;
+    case 0x1D: return 0x1C;
+    case 0x41: return 0x40;
+    case 0x54: return 0x51;
+    case 0x58: return 0x54;
+    case 0x5F: return 0x5C;
+    case 0x66: return 0x62;
+    case 0x6A: return 0x64;
+    case 0x6E: return 0x6E;
+    case 0x6F: return 0x6F;
+    case 0x70: return 0x69;
+    case 0x73: return 0x6C;
+    case 0x74: return 0x70;
+    case 0x77: return 0x77;
+    case 0x81: return 0x7A;
+    case 0x83: return 0x79;
+    case 0x85: return 0x7C;
+    case 0x87: return 0x7E;
+    case 0x88: return 0x80;
+    case 0xA7: return 0xA7;
+    default: return 0xFF;
+    }
+}
+
+static uint8_t canonical_dc3pp_raw_op(uint8_t op) {
+    switch (op) {
+    case 0x04: return 0x04;
+    case 0x06: return 0x06;
+    case 0x07: return 0x06;
+    case 0x0F: return 0x0F;
+    case 0x13: return 0x13;
+    case 0x14: return 0x14;
+    case 0x16: return 0x16;
+    case 0x1A: return 0x1A;
+    case 0x1C: return 0x1C;
+    case 0x32: return 0x40;
+    case 0x45: return 0x54;
+    case 0x4A: return 0x4A;
+    case 0x4C: return 0x5C;
+    case 0x4D: return 0x4C;
+    case 0x51: return 0x62;
+    case 0x56: return 0x69;
+    case 0x59: return 0x6C;
+    case 0x5A: return 0x70;
+    case 0x5E: return 0x5E;
+    case 0x5F: return 0x5F;
+    case 0x60: return 0x60;
+    case 0x67: return 0x7A;
+    case 0x69: return 0x79;
+    case 0x6B: return 0x7C;
+    case 0x6C: return 0x8F;
+    case 0x6D: return 0x7E;
+    default: return 0xFF;
+    }
+}
+
 MesCommand mes_engine_command(const MesCommand& raw) {
-    if (!raw.classic_dc2() && !raw.dc2dm && !raw.dcpc && !raw.ds) return raw;
+    if (!raw.classic_dc2() && !raw.dc2dm && !raw.dcpc && !raw.ds && !raw.dc3()) return raw;
     MesCommand c = raw;
-    c.raw_op = raw.dsif ? canonical_ds_raw_op(raw.op) : raw.op;
+    c.raw_op = raw.dsif ? canonical_ds_raw_op(raw.op)
+             : raw.dc3pp ? canonical_dc3pp_raw_op(raw.op)
+             : raw.dc3wy ? canonical_dc3wy_raw_op(raw.op)
+             : raw.dc3dd ? canonical_dc3dd_raw_op(raw.op)
+             : raw.op;
     const uint32_t classic_ver = raw.dc2sc ? 0x3B69 : raw.dc2fl ? 0x9C69 : raw.dc2ty ? 0x5F69 : 0x9969;
-    const auto& profile = raw.dsif ? mes_opcode_profile(MesDialect::Modern, 0x00A1A1)
-                                   : raw.ds ? mes_opcode_profile(MesDialect::Modern, 0x009F9A)
+    const auto& profile = raw.dsif ? mes_opcode_profile(MesDialect::Modern, kDalSegnoInFutureMesVersion)
+                                   : raw.dc3pp ? mes_opcode_profile(MesDialect::Modern, kDc3PpMesVersion)
+                                   : raw.dc3wy ? mes_opcode_profile(MesDialect::Modern, kDc3WyMesVersion)
+                                   : raw.dc3dd ? mes_opcode_profile(MesDialect::Modern, kDc3DdMesVersion)
+                                   : raw.ds ? mes_opcode_profile(MesDialect::Modern, kDalSegnoMesVersion)
                                    : raw.dc2dm ? mes_opcode_profile(MesDialect::ClassicDM, 0x9D72)
                                    : raw.dcpc ? mes_opcode_profile(MesDialect::DCPC, kDcpcMesVersion)
                                    : mes_opcode_profile(MesDialect::ClassicDC2, classic_ver);
@@ -112,9 +213,9 @@ MesCommand mes_engine_command(const MesCommand& raw) {
     case OperandTransform::ByteAudio:
         c.words[0] = raw.p1;
         c.words[1] = raw.p2;
-        if (raw.dcpc && raw.op == 0x05) {
+        if ((raw.dcpc || raw.dc3pp) && raw.op == 0x05) {
             if (raw.p1 == 255) c.words[0] = 0xFFFF;
-            c.words[1] = uint16_t(raw.p2 != 0);
+            if (raw.dcpc) c.words[1] = uint16_t(raw.p2 != 0);
         }
         break;
     case OperandTransform::ButtonSource:

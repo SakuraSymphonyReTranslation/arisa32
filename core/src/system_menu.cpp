@@ -2080,6 +2080,10 @@ bool SystemMenu::load(const std::string& data_dir,std::string* error) {
         if (error) *error = "Dal Segno uses scripted in-game menu flow";
         return false;
     }
+    if (main && dc4::is_dc3_version(main->version)) {
+        if (error) *error = "D.C. III uses scripted in-game menu flow";
+        return false;
+    }
     if (main && main->dc2dm) {
         p_->dc2dm = true;
         p_->profile = &DC2DMMenu;
