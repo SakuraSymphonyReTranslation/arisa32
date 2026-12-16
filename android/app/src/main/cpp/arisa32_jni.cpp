@@ -4,6 +4,7 @@
 #include "arisa32/diag_trail.h"
 #include "arisa32/log_screen.h"
 #include "arisa32/save_screen.h"
+#include "arisa32/scenario_titles.h"
 #include "arisa32/scene.h"
 #include "arisa32/voice.h"
 #include "arisa32/resource.h"
@@ -85,9 +86,10 @@ struct Engine {
     bool log_cursor_enabled = false;
     int log_mx = -1, log_my = -1;
     int log_drag_y = -1, log_drag_base = 0;
-    bool log_drag_thumb = false, log_drag_moved = false;
+    bool log_drag_thumb = false, log_drag_preview = false, log_drag_moved = false;
     int dialogue_index = -1;
     dc4ui::SaveScreen save_screen;
+    std::string save_screen_overlay;
     std::vector<dc4ui::SaveSlot> save_slots =
         std::vector<dc4ui::SaveSlot>(dc4ui::SaveScreen::kSlotCount);
     dc4ui::SaveSlot quick_slot, latest_slot, auto_slot;
@@ -481,8 +483,32 @@ bool dc2dm_script(const Engine* e, const std::string& script, const char* expect
     return e->menu.is_dc2dm() && name == expected;
 }
 
+bool is_dc3wy_or_dd(const Engine* e) {
+    if (!e || !e->scene) return false;
+    const auto ver = e->scene->save_format_version();
+    return dc4::is_dc3wy_version(ver) || dc4::is_dc3dd_version(ver);
+}
+
+bool dc3wy_break_enabled(const Engine* e) {
+    return is_dc3wy_or_dd(e) && e->scene->visual_effect_level() > 0;
+}
+
+void capture_clean_save_frame(Engine* e, std::vector<uint8_t>* frame) {
+    const bool message_visible = e->scene->message_visible();
+    e->scene->set_message_visible(false);
+    e->scene->set_wait_marker(false);
+    e->scene->draw(-1);
+    e->scene->set_message_visible(message_visible);
+    *frame = e->scene->frame();
+    e->save_screen.draw(e->save_slots, -1, -1, false, e->font, frame);
+}
+
 void capture_presentation(Engine* e, std::vector<uint8_t>* frame, bool outgoing = false) {
-    if (outgoing && e->save_frame_visible && !e->save_frame.empty()) *frame = e->save_frame;
+    if (outgoing && e->save_frame_visible) {
+        if (e->save_screen.loaded() && e->scene) capture_clean_save_frame(e, frame);
+        else if (!e->save_frame.empty()) *frame = e->save_frame;
+        else { e->scene->draw(reveal_count(e)); *frame = e->scene->frame(); }
+    }
     else if (e->menu_open) e->menu.draw(-1,-1,false,e->font,frame);
     else if (e->menu.is_dc2dm() && (e->movie.active() || e->movie_playing_in_java))
         e->movie.draw_rgba(frame,dc4scene::kScreenW,dc4scene::kScreenH);
@@ -506,11 +532,15 @@ void begin_dc2pc_boundary(Engine* e, uint32_t wait_ms, bool reveal, std::functio
     bool black = true;
     for (size_t i=0; i+3<outgoing.size(); i+=4)
         if (outgoing[i] || outgoing[i+1] || outgoing[i+2]) { black=false; break; }
-    if (title_particles && (e->menu.is_dc2ty() || e->menu.is_dc2fl() || e->menu.is_dc2sc()) &&
+    if (title_particles && (e->menu.is_dc2pc() || e->menu.is_dc2ty() || e->menu.is_dc2fl() || e->menu.is_dc2sc()) &&
         e->scene->start_dc2ty_title_exit(outgoing, particle_param))
         e->presentation.start_custom_outgoing(std::move(outgoing),e->menu.variable(99,12),wait_ms,
             [e](uint32_t elapsed) { return e->scene->update_classic_menu_exit(elapsed); },
             [e](std::vector<uint8_t>* pixels) { e->scene->draw_classic_menu_exit(pixels); });
+    else if (title_particles && dc3wy_break_enabled(e)) {
+        auto sheet = dc4ui::dc3wy_break_particle_sheet(e->data_dir);
+        e->presentation.start_dc3wy_break(std::move(outgoing), std::move(sheet));
+    }
     else if (title_particles && (e->menu.is_dc2dm() ||
              (e->scene && dc4::is_dc3pp_version(e->scene->save_format_version()))))
         e->presentation.start_dc2dm_title(std::move(outgoing),dc4ui::dc2dm_title_particle_sheet(e->data_dir));
@@ -614,7 +644,7 @@ void sync_quick_save_availability(Engine* e) {
         const std::string lower = dc4::save_lower(entry.path().filename().string());
         if (lower == "dc3pp01.dat" || lower == "dc3pp01.dat.arisa" ||
             lower == "dc3wy01.dat" || lower == "dc3wy01.dat.arisa" ||
-            lower == "dc3dd01.dat" || lower == "dc3dd01.dat.arisa" ||
+            lower == "dc3dd02.dat" || lower == "dc3dd02.dat.arisa" ||
             lower == "quick.arisa") {
             has_quick = true;
             break;
@@ -645,11 +675,12 @@ std::string restore_save(Engine* e, const std::string& path,
         if (!next->load_state(path)) return "Load failed: " + next->last_error();
         e->pending_scene = std::move(next);
         e->pending_audio = std::move(audio);
-        const bool particle_load = e->menu.is_dc2sc() || e->menu.is_dc2fl();
+        const bool particle_load = e->menu.is_dc2pc() || e->menu.is_dc2ty() || e->menu.is_dc2sc() || e->menu.is_dc2fl();
         // Play the load confirmation voice BEFORE starting the particle boundary
         // so VOICE.DAT decode latency does not spike the first transition frame,
         // and let the particle animation run smoothly alongside the voice.
         if (particle_load) play_system_voice(e, 23);
+        const int load_param = (e->menu.is_dc2ty() || e->menu.is_dc2fl()) ? 4 : 5;
         begin_dc2pc_boundary(e,0,true,[e] {
             e->movie.close(); e->movie_suspended = false;
             e->audio.adopt_channels_from(*e->pending_audio);
@@ -662,11 +693,11 @@ std::string restore_save(Engine* e, const std::string& path,
             apply_config(e);
             finish_restore(e,true);
             e->menu.set_in_game(true);
-        }, particle_load, e->menu.is_dc2fl() ? 4 : 5);
-        if (e->menu.is_dc2dm() || e->menu.is_dc2ty()) e->presentation_wait_voice = play_system_voice(e,23);
+        }, particle_load, load_param);
+        if (e->menu.is_dc2dm()) e->presentation_wait_voice = play_system_voice(e,23);
         return {};
     }
-    if (dc4::is_dc3pp_version(e->scene->save_format_version())) {
+    if (dc4::is_dc3_version(e->scene->save_format_version())) {
         auto probe = std::make_unique<dc4scene::SceneRunner>(e->data_dir);
         if (!probe->load_state(path)) return "Load failed: " + probe->last_error();
         e->audio.stop_group(dc4::AudioGroup::Bgm, 500);
@@ -802,10 +833,17 @@ void return_to_title(Engine* e) {
         return_to_title_now(e, true);
         return;
     }
-    if (e->in_game && dc4::is_dc3pp_version(e->scene->save_format_version())) {
+    if (e->in_game && dc4::is_dc3_version(e->scene->save_format_version())) {
+        if (is_dc3wy_or_dd(e) && !e->save_frame_visible &&
+            dc4::save_lower(e->scene->script_name()) == "main.mes") {
+            return;
+        }
         const bool movie = e->movie.active() || e->movie_playing_in_java || !e->scene->pending_movie().empty();
         e->audio.stop_group(dc4::AudioGroup::Bgm, 500);
-        begin_dc2pc_boundary(e, 0, true, [e] { return_to_title_now(e); }, !movie);
+        begin_dc2pc_boundary(e, 0, !is_dc3wy_or_dd(e), [e] {
+            e->save_frame_visible = false;
+            return_to_title_now(e);
+        }, !movie);
         return;
     }
     if (e->menu.is_dc2dm() && e->in_game) {
@@ -1135,7 +1173,9 @@ void tick_engine(Engine* e) {
     if (e->scene->dalsegno_replay_active() && e->scene->dalsegno_confirmation_active())
         e->line_start += std::chrono::milliseconds(delta);
     const uint16_t scene_ver = uint16_t(e->scene->save_format_version() & 0xFFFF);
-    const uint32_t scene_step = ((scene_ver == 0x9C69 || scene_ver == 0x3B69) &&
+    const bool clamp_scene_step = scene_ver == 0x9C69 || scene_ver == 0x3B69 ||
+        dc4::is_dalsegno_version(scene_ver) || dc4::is_dc3_version(scene_ver);
+    const uint32_t scene_step = (clamp_scene_step &&
         (e->scene->animating() || e->scene->waiting_for_time()))
         ? std::min<uint32_t>(elapsed, 50) : elapsed;
     e->scene->update(scene_step);
@@ -1205,12 +1245,51 @@ Java_org_dc4engine_Dc4Activity_dc4ValidateSaveFile(JNIEnv* env,jobject,jstring b
 JNIEXPORT void JNICALL
 Java_org_dc4engine_Arisa32Activity_dc4ConfigureDisplay(JNIEnv*, jobject, jint font_size, jint visual_effect_level) {
     g_config.visual_effect_level = std::clamp(int(visual_effect_level), 0, 3);
+    const int clamped_font = std::clamp(int(font_size), 18, 22);
     if (g_engine) {
         g_engine->menu.set_visual_effects_enabled(g_config.visual_effects_enabled());
-        if (g_engine->scene) g_engine->scene->set_visual_effect_level(g_config.visual_effect_level);
+        if (g_engine->scene) {
+            g_engine->scene->set_visual_effect_level(g_config.visual_effect_level);
+            if (dc4::is_dc3_version(g_engine->scene->save_format_version())) {
+                g_config.font_size = clamped_font;
+                g_engine->scene->set_dialogue_font_size(clamped_font);
+                g_engine->log.set_font_size(clamped_font);
+            }
+        }
         return;
     }
-    g_config.font_size = std::clamp(int(font_size), 18, 22);
+    g_config.font_size = clamped_font;
+}
+
+JNIEXPORT jobjectArray JNICALL
+Java_org_dc4engine_Arisa32Activity_dc4ExtractOverlayScenarioTitles(JNIEnv* env, jclass, jstring overlayDir) {
+    const auto titles = dc4::extract_overlay_scenario_titles(jstr_to_std(env, overlayDir));
+    if (titles.empty()) return nullptr;
+    jclass byte_arr_cls = env->FindClass("[B");
+    if (!byte_arr_cls) return nullptr;
+    jobjectArray result = env->NewObjectArray(jsize(titles.size() * 2), byte_arr_cls, nullptr);
+    env->DeleteLocalRef(byte_arr_cls);
+    if (!result) return nullptr;
+    jsize idx = 0;
+    for (const auto& entry : titles) {
+        jbyteArray key = env->NewByteArray(jsize(entry.first.size()));
+        jbyteArray val = env->NewByteArray(jsize(entry.second.size()));
+        if (!key || !val) {
+            if (key) env->DeleteLocalRef(key);
+            if (val) env->DeleteLocalRef(val);
+            env->DeleteLocalRef(result);
+            return nullptr;
+        }
+        if (!entry.first.empty())
+            env->SetByteArrayRegion(key, 0, jsize(entry.first.size()), reinterpret_cast<const jbyte*>(entry.first.data()));
+        if (!entry.second.empty())
+            env->SetByteArrayRegion(val, 0, jsize(entry.second.size()), reinterpret_cast<const jbyte*>(entry.second.data()));
+        env->SetObjectArrayElement(result, idx++, key);
+        env->SetObjectArrayElement(result, idx++, val);
+        env->DeleteLocalRef(key);
+        env->DeleteLocalRef(val);
+    }
+    return result;
 }
 
 JNIEXPORT jboolean JNICALL
@@ -1268,15 +1347,39 @@ Java_org_dc4engine_Dc4Activity_dc4Init(JNIEnv* env, jobject thiz, jstring data_d
     bool font_ok = false;
     if (!g_config.font.empty()) {
         dc4::MesFile main_script;
-        const bool dc2dm = main_script.load_file(dc4::resolve_asset(e->data_dir + "/MES/main.mes")) &&
-                            main_script.dialect == dc4::MesDialect::ClassicDM;
-        const int face_index = dc2dm ? 0 : dc4::is_latin() && e->menu.scene_ui_script() == "start.mes" ? 2 : 1;
-        font_ok = e->font.load(g_config.font, face_index, 22.0f);
-        if (!font_ok) font_ok = e->font.load(g_config.font, 0, 22.0f);
+        const bool main_ok = main_script.load_file(dc4::resolve_asset(e->data_dir + "/MES/main.mes"));
+        const bool dc2dm_or_dc3 = main_ok &&
+            (main_script.dialect == dc4::MesDialect::ClassicDM || dc4::is_dc3_version(main_script.version));
+        const int face_index = dc2dm_or_dc3 ? 0 : dc4::is_latin() && e->menu.scene_ui_script() == "start.mes" ? 2 : 1;
+        std::vector<uint8_t> asset_font;
+        if (g_config.font.rfind("asset://", 0) == 0) {
+            jclass activity_cls = env->GetObjectClass(thiz);
+            jmethodID read_asset = env->GetMethodID(activity_cls, "readAssetBytes", "(Ljava/lang/String;)[B");
+            env->DeleteLocalRef(activity_cls);
+            if (read_asset) {
+                jstring asset_path = env->NewStringUTF(g_config.font.c_str() + 8);
+                auto raw = static_cast<jbyteArray>(env->CallObjectMethod(thiz, read_asset, asset_path));
+                env->DeleteLocalRef(asset_path);
+                if (env->ExceptionCheck()) env->ExceptionClear();
+                if (raw) {
+                    const jsize len = env->GetArrayLength(raw);
+                    if (len > 0) {
+                        asset_font.resize(size_t(len));
+                        env->GetByteArrayRegion(raw, 0, len, reinterpret_cast<jbyte*>(asset_font.data()));
+                    }
+                    env->DeleteLocalRef(raw);
+                }
+            }
+        }
+        auto load_font = [&](dc4scene::FontRenderer& target, int index) {
+            if (!asset_font.empty()) return target.load_memory(asset_font, index, 22.0f);
+            return target.load(g_config.font, index, 22.0f);
+        };
+        font_ok = load_font(e->font, face_index) || load_font(e->font, 0);
         if (font_ok) LOGI("font: %s", g_config.font.c_str());
         if (font_ok && (scripted_dcpc || dc4::is_dc4_or_dc4ph_game(e->data_dir))) {
             auto textbox_font = std::make_unique<dc4scene::FontRenderer>();
-            if (textbox_font->load(g_config.font, 0, 22.0f))
+            if (load_font(*textbox_font, 0))
                 e->textbox_font = std::move(textbox_font);
         }
     }
@@ -1368,7 +1471,8 @@ Java_org_dc4engine_Dc4Activity_dc4Init(JNIEnv* env, jobject thiz, jstring data_d
     e->scene->set_use_system_menu(menu_ok);
     e->scene->set_latin_mode(dc4::is_latin());
     e->scene->set_font(&e->font, e->textbox_font.get());
-    e->scene->set_dialogue_font_size(e->textbox_font ? g_config.font_size : 22);
+    e->scene->set_dialogue_font_size((e->textbox_font || is_dc3_family) ? g_config.font_size : 22);
+    e->log.set_font_size(g_config.font_size);
     e->scene->set_visual_effect_level(g_config.visual_effect_level);
     if (!scripted_dcpc || e->audio.device_ready())
         e->scene->set_audio(&e->audio, &e->voice);
@@ -1634,7 +1738,10 @@ Java_org_dc4engine_Dc4Activity_dc4OpenMenu(JNIEnv* env,jobject,jstring name) {
         }
         return env->NewStringUTF(e->scene->last_error().c_str());
     }
-    if (e->scene && e->scene->dalsegno_replay_active() && page == "title") return env->NewStringUTF("");
+    if (e->scene && e->scene->dalsegno_replay_active() && page == "title") {
+        if (is_dc3wy_or_dd(e)) e->scene->handle_dacapo_action(":dsreplayexit");
+        return env->NewStringUTF("");
+    }
     if (e->scene && e->scene->save_format_version() == dc4::kDcpcMesVersion && page == "config") {
         if (!e->scene->open_dcpc_config()) return env->NewStringUTF(e->scene->last_error().c_str());
         advance_scene(e);
@@ -1738,7 +1845,10 @@ JNIEXPORT jstring JNICALL
 Java_org_dc4engine_Dc4Activity_dc4RequestConfirm(JNIEnv* env,jobject,jstring requested) {
     Engine* e=g_engine;if(!e||e->paused||e->presentation.active())return env->NewStringUTF("");
     const auto action=jstr_to_std(env,requested);
-    if (action == "title" && e->scene->dalsegno_replay_active()) return env->NewStringUTF("");
+    if (action == "title" && e->scene->dalsegno_replay_active()) {
+        if (is_dc3wy_or_dd(e)) e->scene->handle_dacapo_action(":dsreplayexit");
+        return env->NewStringUTF("");
+    }
     if ((action=="quick-save" || action=="quick-load") && !e->scene->save_load_allowed())
         return env->NewStringUTF("");
     dc4ui::ConfirmKind kind;
@@ -1904,8 +2014,9 @@ static std::string dispatch_touch_tag(Engine* e, const std::string& tag, bool* r
             return request_confirm(e, dc4ui::ConfirmKind::Quit, [] { return std::string("quit"); });
         }
     }
-    if (e->scene->handle_dalsegno_action(tag)) {
+    if (e->scene->handle_dacapo_action(tag) || e->scene->handle_dalsegno_action(tag)) {
         if (e->pressed_action != ":dsreplayno" && tag != ":dsconfirmdontask") begin_line(e);
+        e->tick = Clock::now();
         return {};
     }
     if (tag == ":voice" || tag == ":torisetu" || tag == ":t") {
@@ -1989,7 +2100,9 @@ Java_org_dc4engine_Dc4Activity_dc4Touch(JNIEnv* env, jobject thiz, jint action, 
             e->scene->set_pointer(-1, -1, false);
         }
         if (!slider_action.empty()) {
-            if (!e->scene->handle_dalsegno_action(slider_action) && e->scene->has_label(slider_action)) {
+            if (!e->scene->handle_dacapo_action(slider_action) &&
+                !e->scene->handle_dalsegno_action(slider_action) &&
+                e->scene->has_label(slider_action)) {
                 e->scene->jump_to_label(slider_action);
                 advance_scene(e);
             }
@@ -2240,8 +2353,10 @@ Java_org_dc4engine_Dc4Activity_dc4SlotsOpen(JNIEnv* env, jobject, jboolean loadi
     if (e->presentation.active()) return env->NewStringUTF("Scene transition in progress");
     if (!e->scene->save_load_allowed()) return env->NewStringUTF("Save/Load unavailable during scene replay");
     std::string error;
-    if (!e->save_screen.loaded() && !e->save_screen.load(e->data_dir, &error))
+    if ((!e->save_screen.loaded() || e->save_screen_overlay != g_config.overlay) &&
+        !e->save_screen.load(e->data_dir, &error))
         LOGE("save screen artwork: %s", error.c_str());
+    e->save_screen_overlay = g_config.overlay;
     e->save_screen.set_language(dc4::get_language());
     e->save_screen.set_mode(loading ? dc4ui::SaveMode::Load : dc4ui::SaveMode::Save);
     e->save_screen.set_shortcuts(latest, e->auto_slot.occupied, quick);
@@ -2379,6 +2494,7 @@ Java_org_dc4engine_Dc4Activity_dc4SlotsTouch(JNIEnv* env, jobject, jint action, 
         case Action::Mode:
             return env->NewStringUTF(selected.index == 1 ? "load" : "save");
         case Action::Back:
+            e->save_frame_visible = false;
             play_system_voice(e, 11);
             return env->NewStringUTF("close");
         case Action::LatestLoad: return env->NewStringUTF("latest");
@@ -2412,7 +2528,7 @@ Java_org_dc4engine_Dc4Activity_dc4LogSetCursorEnabled(JNIEnv*, jobject, jboolean
     e->log_cursor_enabled = bool(enabled);
     e->log_mx = e->log_my = -1;
     e->log_drag_y = -1;
-    e->log_drag_moved = e->log_drag_thumb = false;
+    e->log_drag_moved = e->log_drag_thumb = e->log_drag_preview = false;
     e->log_pressed = 0;
 }
 
@@ -2425,7 +2541,7 @@ Java_org_dc4engine_Dc4Activity_dc4LogOpen(JNIEnv*, jobject) {
     if (!e->log_cursor_enabled) e->log.select_top(e->log_scroll, e->log_rows.size());
     e->log_mx = e->log_my = -1;
     e->log_drag_y = -1;
-    e->log_drag_moved = false;
+    e->log_drag_moved = e->log_drag_thumb = e->log_drag_preview = false;
     e->log_pressed = 0;
     e->tick = Clock::now();
 }
@@ -2461,6 +2577,7 @@ Java_org_dc4engine_Dc4Activity_dc4LogFrame(JNIEnv* env, jobject, jobject bitmap)
     const size_t row_bytes = size_t(dc4scene::kScreenW) * 4;
     std::vector<uint8_t> overlay(e->scene->frame().begin(), e->scene->frame().end());
     e->log.set_latin_mode(dc4::is_latin());
+    e->log.set_font_size(g_config.font_size);
     e->log.draw(e->log_rows, e->log_scroll, e->log_thumbs, e->log_mx, e->log_my, e->font, &overlay);
     for (int row = 0; row < dc4scene::kScreenH; ++row)
         std::memcpy(static_cast<uint8_t*>(pixels) + size_t(row) * info.stride,
@@ -2489,18 +2606,27 @@ Java_org_dc4engine_Dc4Activity_dc4LogTouch(JNIEnv* env, jobject, jint action, ji
         return voice >= 0 ? 10000+voice : 0;
     };
     if (action == 0) {
-        e->log.select_at(x, y, e->log_scroll, count);
-        e->log_pressed = control_at(x,y);
+        const int vh = e->log.voice_hit(x, y, e->log_scroll, count);
+        const bool on_voice = vh >= 0 && size_t(vh) < count && !e->log_rows[size_t(vh)].voice.empty();
+        e->log_drag_preview = e->log_thumbs && !on_voice && e->log.preview_drag_hit(x, y, count);
+        if (e->log_drag_preview) e->log.select_preview_y(y, e->log_scroll, count);
+        else e->log.select_at(x, y, e->log_scroll, count);
+        e->log_pressed = e->log_drag_preview ? 0 : control_at(x,y);
         e->log_drag_y = y;
         e->log_drag_base = e->log_scroll;
         e->log_drag_moved = false;
-        e->log_drag_thumb = e->log.thumb_hit(x, y, e->log_scroll, count);
+        e->log_drag_thumb = !e->log_drag_preview && e->log.thumb_hit(x, y, e->log_scroll, count);
         if (e->log_drag_thumb) e->log_scroll = e->log.thumb_scroll(y, count);
         return env->NewStringUTF("");
     }
     if (action == 2) {
         if (e->log_drag_y < 0) {
             e->log.select_at(x, y, e->log_scroll, count);
+            return env->NewStringUTF("");
+        }
+        if (e->log_drag_preview) {
+            if (std::abs(y - e->log_drag_y) > 12) e->log_drag_moved = true;
+            e->log.select_preview_y(y, e->log_scroll, count);
             return env->NewStringUTF("");
         }
         if (std::abs(y - e->log_drag_y) > 12) e->log_drag_moved = true;
@@ -2515,9 +2641,19 @@ Java_org_dc4engine_Dc4Activity_dc4LogTouch(JNIEnv* env, jobject, jint action, ji
         return env->NewStringUTF("");
     }
     const bool had_press = e->log_drag_y >= 0;
-    if (action == 1 && had_press) e->log.select_at(x, y, e->log_scroll, count);
+    const bool was_preview_drag = e->log_drag_preview;
+    if (action == 1 && had_press) {
+        if (was_preview_drag) e->log.select_preview_y(y, e->log_scroll, count);
+        else e->log.select_at(x, y, e->log_scroll, count);
+    }
     e->log_drag_y = -1;
+    e->log_drag_preview = false;
     e->log_mx = e->log_my = -1;
+    if (was_preview_drag) {
+        e->log_drag_thumb = false;
+        e->log_pressed = 0;
+        return env->NewStringUTF("");
+    }
     if (action != 1 || !e->log_drag_moved) {
         e->log_drag_thumb = false;
         if (action != 1) {
@@ -2744,6 +2880,7 @@ Java_org_dc4engine_Arisa32Activity_dc4BackOrSidemenu(JNIEnv* env, jobject thiz, 
     if (Java_org_dc4engine_Arisa32Activity_dc4CancelConfirmation(env, thiz)) return env->NewStringUTF("");
     if (slots) {
         if (e->save_screen.choosing_icon()) { e->save_screen.cancel_confirm(); return env->NewStringUTF(""); }
+        e->save_frame_visible = false;
         if (e->menu_return) { open_menu(e,e->return_page); e->menu_return=false; }
         e->tick=Clock::now(); return env->NewStringUTF("close");
     }
@@ -2751,11 +2888,12 @@ Java_org_dc4engine_Arisa32Activity_dc4BackOrSidemenu(JNIEnv* env, jobject thiz, 
     const auto ds_back = e->scene->dalsegno_back_action();
     if (!ds_back.empty()) {
         if (resume_dalsegno_config(e)) return env->NewStringUTF("");
-        if (e->scene->handle_dalsegno_action(ds_back)) {
+        if (e->scene->handle_dacapo_action(ds_back) || e->scene->handle_dalsegno_action(ds_back)) {
             e->pointer_down = false;
             e->pressed_action.clear(); e->pressed_widget = false; e->pressed_choice = -1;
             e->scene->set_pointer(-1, -1, false);
             save_profile(e);
+            e->tick = Clock::now();
             return env->NewStringUTF("");
         }
         if (ds_back == ":nameedit") return env->NewStringUTF(":nameedit");

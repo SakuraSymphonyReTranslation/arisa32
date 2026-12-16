@@ -242,7 +242,7 @@ void title_exit(const fs::path& root) {
 
     Script pc; pc.bytes[9] = 0x99; pc.begin();
     auto other = load(root, pc);
-    CHECK(!other->start_dc2ty_title_exit(other->frame()));
+    CHECK(other->start_dc2ty_title_exit(other->frame(), 5));
 }
 
 void lifecycle(const fs::path& root) {

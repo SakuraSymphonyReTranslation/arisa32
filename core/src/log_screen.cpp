@@ -130,8 +130,8 @@ LogRow capture_log_row(dc4scene::SceneRunner& scene, int line) {
 
 std::vector<std::u16string> LogScreen::text_lines(const std::u16string& text, bool latin, bool dc2dm,
                                               const dc4scene::FontRenderer* font,
-                                              bool force_proportional) {
-    const int size = dc2dm ? (force_proportional ? 20 : 22) : (latin ? 18 : 22);
+                                              bool force_proportional, int custom_size) {
+    const int size = custom_size > 0 ? custom_size : (dc2dm ? (force_proportional ? 20 : 22) : (latin ? 18 : 22));
     const bool proportional = dc2dm && font && (force_proportional || font->is_pretendard_jp_bold());
     // The Japanese MES already lays out its lines. Only wrap unusually long
     // lines at the row's right edge; 545px incorrectly split a 25-cell line.
@@ -575,7 +575,7 @@ bool LogScreen::back_hit(int x, int y) const {
 
 bool LogScreen::checkbox_hit(int x, int y) const {
     if (dalsegno_if_) return x >= 12 && x < 265 && y >= 62 && y < 100;
-    if (dc3dd_) return dm_hit(x, y, 8, 80, 194, 36);
+    if (dc3dd_) return dm_hit(x, y, 8, 80, 192, 36);
     if(dc2dm_ || dc3wy_ || dalsegno_)return false;
     return x >= 327 && x < 666 && y >= 38 && y < 76;
 }
@@ -681,7 +681,33 @@ int LogScreen::scroll_button(int x, int y, int scroll, size_t row_count) const {
     return 0;
 }
 
+bool LogScreen::preview_drag_hit(int x, int y, size_t row_count) const {
+    if (!dc3dd_ || row_count == 0) return false;
+    if (checkbox_hit(x, y)) return false;
+    return dm_hit(x, y, 8, 116, 192, 460);
+}
+
+void LogScreen::select_preview_y(int y, int scroll, size_t row_count) {
+    if (!dc3dd_ || row_count == 0) return;
+    scroll = std::clamp(scroll, 0, last_scroll(row_count));
+    const int visible = std::min(4, int(row_count) - scroll);
+    if (visible <= 0) return;
+    const int ny = y * 4 / 5;
+    const int slot = ny < 156 ? 0 : ny < 294 ? 1 : ny < 432 ? 2 : 3;
+    dc3dd_preview_row_ = scroll + std::clamp(slot, 0, visible - 1);
+}
+
 void LogScreen::select_at(int x, int y, int scroll, size_t row_count) {
+    if (dc3dd_) {
+        if (row_count == 0) return;
+        const int hit = jump_hit(x, y, scroll, row_count);
+        if (hit >= 0) {
+            dc3dd_preview_row_ = hit;
+            return;
+        }
+        if (preview_drag_hit(x, y, row_count)) select_preview_y(y, scroll, row_count);
+        return;
+    }
     if (!dc2dm_) return;
     scroll = std::clamp(scroll, 0, last_scroll(row_count));
     const int row = dm_row_at(x, y, scroll, row_count);
@@ -773,6 +799,10 @@ void LogScreen::draw_dalsegno(const std::vector<LogRow>& rows, int scroll, bool 
 }
 
 void LogScreen::select_top(int scroll, size_t row_count) {
+    if (dc3dd_) {
+        dc3dd_preview_row_ = -1;
+        return;
+    }
     if (!dc2dm_) return;
     scroll = std::clamp(scroll, 0, last_scroll(row_count));
     dc2dm_selected_reverse_ = std::max(0, std::min(visible_rows(), int(row_count) - scroll) - 1);
@@ -782,7 +812,9 @@ void LogScreen::draw_dc2dm(const std::vector<LogRow>& rows, int scroll,
                           int mouse_x, int mouse_y, const dc4scene::FontRenderer& font,
                           std::vector<uint8_t>* frame) {
     constexpr int width = 1024, height = 576;
-    const bool proportional = dc3pp_ || font.is_pretendard_jp_bold();
+    const bool proportional = font.is_pretendard_jp_bold();
+    const int body_size = dc3pp_ ? font_size_ : 22;
+    const int latin_raster = dc3pp_ ? std::max(12, int(std::lround(body_size * 15.0 / 19.0))) : 17;
     std::vector<uint8_t> native(size_t(width) * height * 4, 0);
     struct OutputText {
         std::u16string value;
@@ -867,11 +899,12 @@ void LogScreen::draw_dc2dm(const std::vector<LogRow>& rows, int scroll,
             native_blit(chip_, 84, 120, 24, 24, 208, body_top - 4);
         const bool latin = latin_text(row.text);
         int y = body_top;
-        for (const auto& line : text_lines(row.text, latin, true, &font, dc3pp_)) {
-            if (y + 22 > top + 116) break;
-            render_text(line,364,y+(latin ? 18 : 22),dc3pp_ ? 20 : 22,latin ? (dc3pp_ ? 20 : 17) : 22,
-                        latin,rgb,top,top+116);
-            y += latin ? 24 : 32;
+        for (const auto& line : text_lines(row.text, latin, true, &font, false, dc3pp_ ? body_size : 0)) {
+            if (y + body_size > top + 116) break;
+            render_text(line, 364, y + (latin ? body_size - 4 : body_size), body_size,
+                        latin ? latin_raster : body_size, latin, rgb, top, top + 116);
+            y += latin ? (dc3pp_ ? std::max(21, body_size + 3) : 24)
+                       : (dc3pp_ ? std::max(26, body_size + 8) : 32);
         }
     }
     if (!rows.empty())
@@ -904,7 +937,7 @@ void LogScreen::draw_dc2dm(const std::vector<LogRow>& rows, int scroll,
         const auto end = frame->begin()+size_t(bottom)*dc4scene::kScreenW*4;
         std::vector<uint8_t> strip(begin,end);
         font.rasterize_line(run.value,run.x,run.baseline-top,&strip,dc4scene::kScreenW,
-                            bottom-y,float(run.size),run.rgb,false,0u,!run.proportional,
+                            bottom-y,float(run.size),run.rgb,false,dc3pp_ ? 0x182848u : 0u,!run.proportional,
                             run.proportional ? 0 : -1,float(run.raster_size),1.25f);
         if (run.voice_after) {
             const int icon_top = run.top+8;
@@ -967,12 +1000,15 @@ void LogScreen::draw_dc3wy(const std::vector<LogRow>& rows, int scroll, bool thu
     native_blit(back_, 0, 0, back_.w, back_.h, 0, 0);
 
     const int hovered_voice = voice_hit(mouse_x, mouse_y, scroll, rows.size());
-    struct TextRun { std::u16string text; int dx; int baseline; int size; };
+    const bool proportional = font.is_pretendard_jp_bold();
+    const int body_size = font_size_;
+    struct TextRun { std::u16string text; int nx; int baseline; int size; float raster_size; };
     std::vector<TextRun> text_runs;
 
     if (rows.empty()) {
+        const float empty_raster = (!proportional && latin_mode_) ? float(body_size) * 15.0f / 19.0f : float(body_size);
         text_runs.push_back({latin_mode_ ? u"No dialogue history yet." : u"履歴はありません。",
-                             452, 62, 24});
+                             362, 50, body_size, empty_raster});
     }
 
     for (int slot = 0; slot < 4; ++slot) {
@@ -996,12 +1032,13 @@ void LogScreen::draw_dc3wy(const std::vector<LogRow>& rows, int scroll, bool thu
         }
 
         const bool latin = latin_text(row.text);
+        const float raster_size = (!proportional && latin) ? float(body_size) * 15.0f / 19.0f : float(body_size);
+        const int line_pitch = latin ? std::max(21, body_size + 4) : std::max(26, body_size + 7);
         int ny = top + 12;
-        for (const auto& line : text_lines(row.text, latin, true, &font, true)) {
-            if (ny + 22 > top + 118) break;
-            text_runs.push_back({line, int(std::lround(362 * 1.25f)),
-                                 int(std::lround((ny + 18) * 1.25f)), 24});
-            ny += latin ? 25 : 28;
+        for (const auto& line : text_lines(row.text, latin, true, &font, false, body_size)) {
+            if (ny + body_size > top + 118) break;
+            text_runs.push_back({line, 362, ny + (latin ? body_size - 2 : body_size), body_size, raster_size});
+            ny += line_pitch;
         }
     }
 
@@ -1020,8 +1057,9 @@ void LogScreen::draw_dc3wy(const std::vector<LogRow>& rows, int scroll, bool thu
     }
 
     if (dc3dd_ && chip_.h >= 840) {
-        if (thumbnails) native_blit(chip_, 696, 770, 219, 35, 10, 80);
-        else native_blit(chip_, 696, 806, 186, 30, 10, 83);
+        const bool cb_active = thumbnails || checkbox_hit(mouse_x, mouse_y);
+        native_blit(chip_, 696, cb_active ? 775 : 806, 186, 30, 10, 83);
+        if (thumbnails) native_blit(chip_, 885, 776, 23, 22, 14, 86);
     }
 
     if (dc3dd_ && chip_.h >= 535) {
@@ -1044,11 +1082,18 @@ void LogScreen::draw_dc3wy(const std::vector<LogRow>& rows, int scroll, bool thu
     }
     if (dc3dd_ && thumbnails && chip_.h >= 625) {
         int preview_row = jump_hit(mouse_x, mouse_y, scroll, rows.size());
-        if (preview_row < 0) {
+        if (preview_row >= 0) {
+            dc3dd_preview_row_ = preview_row;
+        } else if (dc3dd_preview_row_ >= scroll && dc3dd_preview_row_ < scroll + 4 &&
+                   dc3dd_preview_row_ < int(rows.size()) &&
+                   !rows[size_t(dc3dd_preview_row_)].thumb.empty()) {
+            preview_row = dc3dd_preview_row_;
+        } else {
             for (int slot = 3; slot >= 0; --slot) {
                 const int idx = scroll + slot;
                 if (idx >= 0 && idx < int(rows.size()) && !rows[size_t(idx)].thumb.empty()) {
                     preview_row = idx;
+                    dc3dd_preview_row_ = idx;
                     break;
                 }
             }
@@ -1085,8 +1130,9 @@ void LogScreen::draw_dc3wy(const std::vector<LogRow>& rows, int scroll, bool thu
         }
     }
     for (const auto& run : text_runs) {
-        font.rasterize_line(run.text, run.dx, run.baseline, frame, dc4scene::kScreenW,
-                            dc4scene::kScreenH, float(run.size), 0xFFFFFF, false, 0x182848u);
+        font.rasterize_line(run.text, run.nx, run.baseline, frame, dc4scene::kScreenW,
+                            dc4scene::kScreenH, float(run.size), 0xFFFFFF, false, 0x182848u,
+                            !proportional, proportional ? 0 : -1, run.raster_size, 1.25f);
     }
 }
 

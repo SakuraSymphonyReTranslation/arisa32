@@ -1,13 +1,17 @@
 package org.dc4engine.profile;
 
+import java.io.BufferedReader;
+import java.io.DataInputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
-import java.io.FileInputStream;
-import java.io.DataInputStream;
 import java.text.Normalizer;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
@@ -38,6 +42,81 @@ public final class ScenarioTitles {
             return "D.C.";
         }
         return resolved;
+    }
+
+    public static List<File> collectIniCandidates(File base, File parent, File overlayDir, String language) {
+        List<File> dirs = new ArrayList<>();
+        if (overlayDir != null) dirs.add(overlayDir);
+        String[] subs = "id".equalsIgnoreCase(language)
+                ? new String[]{"id_Data", "id_data", "ID_DATA"}
+                : "en".equalsIgnoreCase(language)
+                        ? new String[]{"eng_data", "eng_Data", "ENG_DATA", "en_Data", "en_data"}
+                        : new String[0];
+        for (String sub : subs) {
+            if (base != null) dirs.add(new File(base, sub));
+            if (parent != null) dirs.add(new File(parent, sub));
+        }
+        if ("id".equalsIgnoreCase(language)) {
+            if (base != null) dirs.add(base);
+            if (parent != null) dirs.add(parent);
+        }
+        List<File> files = new ArrayList<>();
+        for (File dir : dirs) {
+            files.add(new File(dir, "scenario_titles.ini"));
+            files.add(new File(dir, "scenario.ini"));
+        }
+        return files;
+    }
+
+    public static void parseScenarioIni(File iniFile, String language, Map<String, String> out) {
+        if (iniFile == null || !iniFile.isFile() || out == null || "jp".equalsIgnoreCase(language)) return;
+        String langKey = "en".equalsIgnoreCase(language) ? "en=" : "id=";
+        String altLangSection = "en".equalsIgnoreCase(language) ? "[ScenarioTitles_EN]" : "[ScenarioTitles_ID]";
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(
+                new FileInputStream(iniFile), detectIniCharset(iniFile)))) {
+            String line;
+            String curJp = null;
+            boolean keyValueSection = false;
+            while ((line = reader.readLine()) != null) {
+                if (!line.isEmpty() && line.charAt(0) == '\uFEFF') line = line.substring(1);
+                line = line.trim();
+                if (line.isEmpty() || line.startsWith(";") || line.startsWith("#")) continue;
+                if (line.startsWith("[")) {
+                    curJp = null;
+                    keyValueSection = line.equalsIgnoreCase("[ScenarioTitles]")
+                            || line.equalsIgnoreCase(altLangSection);
+                    continue;
+                }
+                if (keyValueSection) {
+                    putIniPair(line, out);
+                    continue;
+                }
+                if (line.startsWith("jp=")) curJp = line.substring(3).trim();
+                else if (line.startsWith(langKey) && curJp != null) {
+                    String value = line.substring(langKey.length()).trim();
+                    if (!value.isEmpty()) out.put(curJp, value);
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static void putIniPair(String line, Map<String, String> out) {
+        int eq = line.indexOf('=');
+        if (eq <= 0) return;
+        String jp = line.substring(0, eq).trim();
+        String tr = line.substring(eq + 1).trim();
+        if (!jp.isEmpty() && !tr.isEmpty()) out.put(jp, tr);
+    }
+
+    private static Charset detectIniCharset(File iniFile) throws IOException {
+        byte[] bom = new byte[3];
+        int read;
+        try (FileInputStream probe = new FileInputStream(iniFile)) {
+            read = probe.read(bom);
+        }
+        if (read >= 2 && (bom[0] & 0xFF) == 0xFF && (bom[1] & 0xFF) == 0xFE) return StandardCharsets.UTF_16LE;
+        if (read >= 2 && (bom[0] & 0xFF) == 0xFE && (bom[1] & 0xFF) == 0xFF) return StandardCharsets.UTF_16BE;
+        return StandardCharsets.UTF_8;
     }
     private static int u32(byte[] b, int p) {
         return (b[p] & 255) | (b[p+1] & 255) << 8 | (b[p+2] & 255) << 16 | (b[p+3] & 255) << 24;
@@ -127,7 +206,8 @@ public final class ScenarioTitles {
                 if (raw >= b.length) continue;
                 String title = string(b, (int)raw, 256, sjis);
                 if (japanese(title) || name.startsWith("dc4_") && title.matches("[Ａ-Ｚａ-ｚ][Ａ-Ｚａ-ｚ０-９．　]*")
-                        || (dmScript(name) || name.startsWith("ds_") || name.startsWith("dc3pp_"))
+                        || (dmScript(name) || name.startsWith("ds_") || name.startsWith("fd_")
+                                || name.startsWith("dc3pp_") || name.startsWith("wy_") || name.startsWith("dd_"))
                                 && title.matches("[A-Za-z][A-Za-z0-9 ,.!?'#():/\\-]{2,150}"))
                     titles.put(name, title);
             }

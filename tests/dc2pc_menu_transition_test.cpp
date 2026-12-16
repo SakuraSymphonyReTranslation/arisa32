@@ -60,6 +60,16 @@ int main() {
     transition.start(scene,1); transition.update(160); transition.draw(&frame);
     check(frame[0]==127 && frame[4000]==127);
     transition.finish();
+    // DC3WY/DC3DD 0E 16, 4 break: 0 ms wait, 480 ms circle shrink to black.
+    transition.start_dc3wy_break(scene, {});
+    check(!transition.update(60)); transition.draw(&frame);
+    const auto wy_first = visible(frame);
+    check(wy_first > 0 && wy_first < 1280u * 720u);
+    check(!transition.update(180)); transition.draw(&frame);
+    check(visible(frame) < wy_first);
+    check(transition.update(240)); transition.draw(&frame);
+    check(visible(frame) == 0);
+    transition.finish();
     if (failures) std::cerr << failures << " DC2PC presentation checks failed\n";
     return failures ? 1 : 0;
 }

@@ -73,6 +73,7 @@ public:
     FontRenderer(const FontRenderer&) = delete;
     FontRenderer& operator=(const FontRenderer&) = delete;
     bool load(const std::string& path, int font_index, float pixel_size, bool native = true);
+    bool load_memory(std::vector<uint8_t> data, int font_index, float pixel_size);
     bool is_pretendard_jp_bold() const { return pretendard_jp_bold_; }
     bool is_ms_gothic() const { return ms_gothic_; }
     // Renders white glyphs starting at x0 with the given baseline.
@@ -436,6 +437,7 @@ public:
     const std::string& dalsegno_family_name() const { return ds_family_name_; }
     const std::string& dalsegno_given_name() const { return ds_given_name_; }
     bool set_dalsegno_name(const std::string& family, const std::string& given);
+    bool handle_dacapo_action(const std::string& action);
     bool handle_dalsegno_action(const std::string& action);
     bool dalsegno_replay_active() const { return ds_replay_active_; }
     int dalsegno_replay_route() const { return ds_replay_route_; }
@@ -679,6 +681,10 @@ private:
     void start_dalsegno_break(int parameter = 4);
     void finish_dalsegno_break();
     void draw_dalsegno_break();
+    void start_dc3_break(int parameter = 4);
+    void finish_dc3_break();
+    void draw_dc3_break();
+    void exit_dc3_replay_with_break();
     void start_dalsegno_shake(int mode, int parameter);
     void start_dalsegno_sprite_reaction(int mode, uint8_t mask);
     void draw_dalsegno_shake();
@@ -1117,8 +1123,10 @@ private:
         std::vector<DsBreakTile> tiles;
         Image atlas;
         double elapsed_ms = 0;
+        int cell_size = tile_size;
         int total_ticks = ticks;
         int parameter = 4;
+        std::string pending_script;
         bool active() const { return !source.empty(); }
     } ds_break_;
     // DC2PC raw0D presents a pending composition. Keep the displayed pixels

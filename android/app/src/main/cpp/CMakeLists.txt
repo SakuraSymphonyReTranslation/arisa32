@@ -23,6 +23,7 @@ set(DC4_CORE_SRC
     ${DC4_CORE}/src/audio.cpp
     ${DC4_CORE}/src/scene_audio.cpp
     ${DC4_CORE}/src/scene.cpp
+    ${DC4_CORE}/src/scene_dacapo.cpp
     ${DC4_CORE}/src/scene_dalsegno.cpp
     ${DC4_CORE}/src/scene_sprite_motion.cpp
     ${DC4_CORE}/src/scene_dc4_effects.cpp
@@ -34,6 +35,7 @@ set(DC4_CORE_SRC
     ${DC4_CORE}/src/log_screen.cpp
     ${DC4_CORE}/src/save_paths.cpp
     ${DC4_CORE}/src/save_screen.cpp
+    ${DC4_CORE}/src/scenario_titles.cpp
     ${DC4_CORE}/src/resource.cpp
     ${DC4_CORE}/src/system_menu.cpp
     ${DC4_CORE}/src/movie_ffmpeg.cpp
@@ -85,8 +87,13 @@ target_link_libraries(arisa32 PRIVATE
     ${jnigraphics-lib}
 )
 
-# Support 16 KB page sizes for Android 15 and Android 16 (Baklava)
-target_link_options(arisa32 PRIVATE "-Wl,-z,max-page-size=16384")
+# Support 16 KB page sizes for Android 15 and Android 16 (Baklava) and strip unused code sections.
+target_link_options(arisa32 PRIVATE
+    "-Wl,-z,max-page-size=16384"
+    "-Wl,--gc-sections"
+    "-Wl,--icf=safe"
+    "-Wl,--exclude-libs,ALL"
+)
 
 # Built once with android/build_ffmpeg.sh; Android Studio then builds normally.
 set(FFMPEG_ROOT "${DC4_ROOT}/third_party/ffmpeg/android/${ANDROID_ABI}")

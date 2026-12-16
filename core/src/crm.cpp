@@ -435,6 +435,10 @@ bool bst_load(const std::string& grp_dir, const std::string& ref,
         CrmArchive arc;
         if (!arc.open(grp_dir + "/" + file, err)) return false;
         const CrmArchive::Entry* e = arc.find(r.entry);
+        if (!e && preserve_variant && r.entry.size() > 2 &&
+            upper(r.entry).compare(r.entry.size() - 2, 2, "_B") == 0) {
+            e = arc.find(r.entry.substr(0, r.entry.size() - 2));
+        }
         if (!e) {
             if (err) *err = "no entry " + r.entry + " in " + file;
             return false;

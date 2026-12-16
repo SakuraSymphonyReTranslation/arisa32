@@ -17,14 +17,15 @@ android {
         manifestPlaceholders = [appLabel: '@string/app_name']
         minSdk arisaAbi == null ? 21 : 23
         targetSdk 36       // Android 16 (Baklava)
-        versionCode 31
-        versionName '0.8.3'
+        versionCode 32
+        versionName '0.8.4'
         testInstrumentationRunner 'org.dc4engine.UpdateDialogChecks'
         externalNativeBuild {
             cmake {
                 // Scene save/lifecycle snapshots use C++17 exceptions.
-                cppFlags '-std=c++17 -O2'
-                arguments '-DANDROID_STL=c++_shared'
+                cFlags '-Os -ffunction-sections -fdata-sections -fvisibility=hidden'
+                cppFlags '-std=c++17 -Os -ffunction-sections -fdata-sections -fvisibility=hidden -fvisibility-inlines-hidden'
+                arguments '-DANDROID_STL=c++_static'
             }
         }
         ndk { abiFilters.addAll(arisaAbi == null ? ['arm64-v8a', 'armeabi-v7a'] : [arisaAbi]) }

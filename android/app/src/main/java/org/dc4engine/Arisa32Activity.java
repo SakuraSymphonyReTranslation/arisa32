@@ -117,6 +117,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     private static native String dc4MigrateDcpcSaves(String dataDir, String saveDir, String internalDir);
     private native void dc4Configure(String saveDir, String overlayDir, String textEncoding, String fontPath, String language);
     private native void dc4ConfigureDisplay(int fontSize, int visualEffectLevel);
+    private static native byte[][] dc4ExtractOverlayScenarioTitles(String overlayDir);
     private native String dc4OpenMenu(String name);
     private native boolean dc4MenuActive();
     private native boolean dc4GalleryPreviewActive();
@@ -637,71 +638,62 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     /** MS932, matching Windows CP932 rather than strict JIS-only decoding. */
     public String decodeSjis(byte[] bytes) { return new String(bytes, SJIS); }
 
+    /** Reads an APK asset directly into memory so bundled fonts never duplicate onto app storage. */
+    public byte[] readAssetBytes(String assetPath) {
+        if (assetPath == null || assetPath.isEmpty()) return null;
+        try (InputStream in = getAssets().open(assetPath);
+             java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream()) {
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) >= 0) out.write(buf, 0, n);
+            return out.toByteArray();
+        } catch (IOException e) {
+            Log.w(TAG, "Cannot read bundled asset " + assetPath + ": " + e.getMessage());
+            return null;
+        }
+    }
+
     private void notifyUser(String message) {
         if (message != null && !message.isEmpty())
             runOnUiThread(() -> Toast.makeText(this, message, Toast.LENGTH_LONG).show());
     }
 
-    private File ensureDefaultFont() {
-        return ensureBundledFont("MSGOTHIC.TTC", "fonts");
-    }
-
-    private File ensureBundledFont(String name, String directory) {
-        File fontsDir = new File(getFilesDir(), directory);
-        if (!fontsDir.isDirectory()) fontsDir.mkdirs();
-        File dest = new File(fontsDir, name);
-        if (!dest.isFile() || dest.length() < 1000) {
-            File temp = new File(fontsDir, UUID.randomUUID() + ".tmp");
-            try {
-                try (InputStream in = getAssets().open("fonts/" + name);
-                     FileOutputStream out = new FileOutputStream(temp)) {
-                    byte[] buf = new byte[65536];
-                    int n;
-                    while ((n = in.read(buf)) >= 0) out.write(buf, 0, n);
-                    out.getFD().sync();
+    private void cleanupLegacyExtractedBundledFonts() {
+        File legacyGothic = new File(getFilesDir(), "fonts/MSGOTHIC.TTC");
+        File legacyPretendardDir = new File(getFilesDir(), "fonts/bundled");
+        File legacyPretendard = new File(legacyPretendardDir, "PretendardJP-Bold.ttf");
+        boolean changed = false;
+        if (library != null) {
+            for (GameLibrary.Entry entry : library.entries) {
+                if (entry.font == null || entry.font.isEmpty()) continue;
+                if (entry.font.equalsIgnoreCase(legacyGothic.getAbsolutePath())) {
+                    entry.font = "";
+                    changed = true;
+                } else if (entry.font.equalsIgnoreCase(legacyPretendard.getAbsolutePath())) {
+                    entry.font = GameFonts.BUNDLED_PRETENDARD;
+                    changed = true;
                 }
-                if (!temp.renameTo(dest)) throw new IOException("Cannot install bundled font.");
-                Log.i(TAG, "Extracted bundled " + name + " to " + dest.getAbsolutePath());
-            } catch (IOException e) {
-                Log.w(TAG, "Cannot extract bundled " + name + ": " + e.getMessage());
-                return null;
-            } finally {
-                temp.delete();
             }
+            if (changed) persistLibrary();
         }
-        return dest.isFile() ? dest : null;
-    }
-
-    private boolean sameFontFile(File left, File right) {
-        if (left == null || right == null || left.length() != right.length()) return false;
-        if (left.equals(right)) return true;
-        try (FileInputStream a = new FileInputStream(left); FileInputStream b = new FileInputStream(right)) {
-            byte[] first = new byte[65536], second = new byte[first.length];
-            int count;
-            while ((count = a.read(first)) != -1) {
-                int read = 0;
-                while (read < count) {
-                    int n = b.read(second, read, count - read);
-                    if (n < 0) return false;
-                    read += n;
-                }
-                for (int i = 0; i < count; ++i) if (first[i] != second[i]) return false;
-            }
-            return b.read() == -1;
-        } catch (IOException error) {
-            return false;
-        }
+        if (legacyGothic.isFile()) legacyGothic.delete();
+        if (legacyPretendard.isFile()) legacyPretendard.delete();
+        if (legacyPretendardDir.isDirectory()) legacyPretendardDir.delete();
     }
 
     private String effectiveFont(GameLibrary.Entry game) {
         if (game == null) return "";
         File data = new File(game.path);
         GameProfile profile = game.profile();
-        File fallback = new File(getFilesDir(), "fonts/MSGOTHIC.TTC");
-        String path = GameFonts.resolve(profile, data, game.font, fallback);
-        if (!path.equals(fallback.getAbsolutePath())) return path;
-        File installed = ensureDefaultFont();
-        return installed != null ? installed.getAbsolutePath() : "";
+        String selectedFont = game.font;
+        File legacyGothic = new File(getFilesDir(), "fonts/MSGOTHIC.TTC");
+        File legacyPretendard = new File(getFilesDir(), "fonts/bundled/PretendardJP-Bold.ttf");
+        if (selectedFont != null && selectedFont.equalsIgnoreCase(legacyGothic.getAbsolutePath())) {
+            selectedFont = GameFonts.BUNDLED_MS_GOTHIC;
+        } else if (selectedFont != null && selectedFont.equalsIgnoreCase(legacyPretendard.getAbsolutePath())) {
+            selectedFont = GameFonts.BUNDLED_PRETENDARD;
+        }
+        return GameFonts.resolveWithAssetDefault(profile, data, selectedFont);
     }
 
     @Override
@@ -735,6 +727,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         }
         try { library = new GameLibrary(getFilesDir()); }
         catch (IOException error) { notifyUser(error.getMessage()); finish(); return; }
+        cleanupLegacyExtractedBundledFonts();
         if (savedInstanceState != null) {
             documentGame = library.find(savedInstanceState.getString("documentGameId", ""));
             documentLanguage = savedInstanceState.getString("documentLanguage");
@@ -1875,12 +1868,35 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         if (game == null || game.path == null) return;
         String lang = game.language == null ? "jp" : game.language;
         String overlay = game.overlay();
-        String cacheKey = game.path + "|" + lang + "|" + overlay;
+        String encoding = game.encoding();
+        String cacheKey = game.path + "|" + lang + "|" + overlay + "|" + encoding;
         if (cacheKey.equals(currentTitleGamePath)) return;
         currentTitleGamePath = cacheKey;
         scriptTitles.clear();
         jpToIdTitles.clear();
         String profileId = currentProfile().getId();
+        loadBundledScenarioTitles(profileId);
+
+        File base = new File(game.path);
+        File parent = base.getParentFile();
+        File overlayDir = overlay.isEmpty() ? null : new File(overlay);
+
+        if (!"jp".equalsIgnoreCase(lang)) {
+            loadOverlayScenarioTitles(base, parent, overlayDir, lang, encoding);
+        }
+
+        // DM patches can put translated titles in a new executable section.
+        // Other profiles can use the bundled table without scanning an EXE.
+        if (!scriptTitles.isEmpty() && !"dc2dm".equals(profileId)) return;
+
+        // 2. Scan for game executable (*.exe)
+        List<File> exeCandidates = collectExeCandidates(base, parent);
+        for (File exe : exeCandidates) {
+            if (extractTitlesFromExe(exe)) break;
+        }
+    }
+
+    private void loadBundledScenarioTitles(String profileId) {
         String titleTable = DalSegnoProfile.ALL_AGE_ID.equals(profileId) ? DalSegnoProfile.ID : profileId;
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(
                 getAssets().open("scenario-titles/" + titleTable + ".tsv"), StandardCharsets.UTF_8))) {
@@ -1890,23 +1906,22 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                 if (tab > 0) scriptTitles.put(line.substring(0, tab), line.substring(tab + 1));
             }
         } catch (IOException ignored) {}
+    }
 
-        File base = new File(game.path);
-        File parent = base.getParentFile();
-        File overlayDir = overlay.isEmpty() ? null : new File(overlay);
-
-        // 1. Scan active overlay and language-appropriate folders for scenario_titles.ini / scenario.ini
-        if (!"jp".equalsIgnoreCase(lang)) {
-            List<File> iniCandidates = collectScenarioIniCandidates(base, parent, overlayDir, lang);
-            for (File iniFile : iniCandidates) {
-                if (!iniFile.isFile()) continue;
-                parseScenarioIni(iniFile);
-                if (!jpToIdTitles.isEmpty()) break;
-            }
+    private void loadOverlayScenarioTitles(File base, File parent, File overlayDir, String lang, String encoding) {
+        // 1. Extract localized titles directly from the active patch's MES/sce_*.mes scripts.
+        if (overlayDir != null && overlayDir.isDirectory()) {
+            loadOverlayMesScenarioTitles(overlayDir, encoding);
         }
-
-        // If an overlay provides a patched executable (e.g. Eng/Id patch without INI), read its titles.
-        if (overlayDir != null && !"jp".equalsIgnoreCase(lang) && jpToIdTitles.isEmpty()) {
+        // 2. Supplement with scenario_titles.ini / scenario.ini when available for this patch language.
+        List<File> iniCandidates = org.dc4engine.profile.ScenarioTitles.collectIniCandidates(base, parent, overlayDir, lang);
+        for (File iniFile : iniCandidates) {
+            if (!iniFile.isFile()) continue;
+            org.dc4engine.profile.ScenarioTitles.parseScenarioIni(iniFile, lang, jpToIdTitles);
+            if (!jpToIdTitles.isEmpty()) break;
+        }
+        // 3. If an overlay provides a patched executable (e.g. Eng/Id patch without INI), read its titles.
+        if (overlayDir != null && jpToIdTitles.isEmpty()) {
             File[] overlayExes = overlayDir.listFiles((dir, name) -> name.toLowerCase(Locale.ROOT).endsWith(".exe"));
             if (overlayExes != null) {
                 for (File exe : overlayExes) {
@@ -1914,12 +1929,25 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                 }
             }
         }
+    }
 
-        // DM patches can put translated titles in a new executable section.
-        // Other profiles can use the bundled table without scanning an EXE.
-        if (!scriptTitles.isEmpty() && !"dc2dm".equals(profileId)) return;
+    private void loadOverlayMesScenarioTitles(File overlayDir, String encoding) {
+        try {
+            byte[][] pairs = dc4ExtractOverlayScenarioTitles(overlayDir.getAbsolutePath());
+            if (pairs == null || pairs.length < 2) return;
+            java.nio.charset.Charset charset;
+            try { charset = java.nio.charset.Charset.forName(encoding == null || encoding.isEmpty() ? "windows-31j" : encoding); }
+            catch (Exception ignored) { charset = java.nio.charset.Charset.forName("windows-31j"); }
+            for (int i = 0; i + 1 < pairs.length; i += 2) {
+                if (pairs[i] == null || pairs[i + 1] == null) continue;
+                String key = new String(pairs[i], StandardCharsets.US_ASCII);
+                String title = new String(pairs[i + 1], charset).trim();
+                if (!key.isEmpty() && !title.isEmpty()) scriptTitles.put(key, title);
+            }
+        } catch (UnsatisfiedLinkError | RuntimeException ignored) {}
+    }
 
-        // 2. Scan for game executable (*.exe)
+    private static List<File> collectExeCandidates(File base, File parent) {
         List<File> exeCandidates = new ArrayList<>();
         String[] knownExes = new String[]{"DC2DM.EXE", "dc2dm.exe", "DC4.EXE", "dc4.exe", "DC4PHDL.exe", "dc4phdl.exe", "DC4Launcher.exe", "DC4PHLauncher.exe"};
         for (String kn : knownExes) {
@@ -1936,74 +1964,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         }
         File[] listBase = base.listFiles((dir, name) -> name.toLowerCase(Locale.ROOT).endsWith(".exe"));
         if (listBase != null) for (File f : listBase) if (!exeCandidates.contains(f)) exeCandidates.add(f);
-
-        for (File exe : exeCandidates) {
-            if (extractTitlesFromExe(exe)) break;
-        }
-    }
-
-    private static List<File> collectScenarioIniCandidates(File base, File parent, File overlayDir, String lang) {
-        List<File> dirs = new ArrayList<>();
-        if (overlayDir != null) dirs.add(overlayDir);
-        String[] subs = "id".equalsIgnoreCase(lang)
-                ? new String[]{"id_Data", "id_data"}
-                : "en".equalsIgnoreCase(lang) ? new String[]{"eng_data", "ENG_DATA", "en_Data", "en_data"}
-                : new String[0];
-        for (String sub : subs) {
-            dirs.add(new File(base, sub));
-            if (parent != null) dirs.add(new File(parent, sub));
-        }
-        if ("id".equalsIgnoreCase(lang)) {
-            dirs.add(base);
-            if (parent != null) dirs.add(parent);
-        }
-        List<File> files = new ArrayList<>();
-        for (File dir : dirs) {
-            files.add(new File(dir, "scenario_titles.ini"));
-            files.add(new File(dir, "scenario.ini"));
-        }
-        return files;
-    }
-
-    private static java.nio.charset.Charset detectIniCharset(File iniFile) throws IOException {
-        byte[] bom = new byte[3];
-        int read;
-        try (FileInputStream probe = new FileInputStream(iniFile)) {
-            read = probe.read(bom);
-        }
-        if (read >= 2 && (bom[0] & 0xFF) == 0xFF && (bom[1] & 0xFF) == 0xFE) return StandardCharsets.UTF_16LE;
-        if (read >= 2 && (bom[0] & 0xFF) == 0xFE && (bom[1] & 0xFF) == 0xFF) return StandardCharsets.UTF_16BE;
-        return StandardCharsets.UTF_8;
-    }
-
-    private void parseScenarioIni(File iniFile) {
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(
-                new FileInputStream(iniFile), detectIniCharset(iniFile)))) {
-            String line;
-            String curJp = null;
-            boolean keyValueSection = false;
-            while ((line = reader.readLine()) != null) {
-                if (!line.isEmpty() && line.charAt(0) == '\uFEFF') line = line.substring(1);
-                line = line.trim();
-                if (line.isEmpty() || line.startsWith(";") || line.startsWith("#")) continue;
-                if (line.startsWith("[")) {
-                    curJp = null;
-                    keyValueSection = line.equalsIgnoreCase("[ScenarioTitles]");
-                    continue;
-                }
-                if (keyValueSection) {
-                    int eq = line.indexOf('=');
-                    if (eq <= 0) continue;
-                    String jp = line.substring(0, eq).trim();
-                    String tr = line.substring(eq + 1).trim();
-                    if (!jp.isEmpty() && !tr.isEmpty()) jpToIdTitles.put(jp, tr);
-                    continue;
-                }
-                if (line.startsWith("jp=")) curJp = line.substring(3).trim();
-                else if ((line.startsWith("id=") || line.startsWith("en=")) && curJp != null)
-                    jpToIdTitles.put(curJp, line.substring(3).trim());
-            }
-        } catch (Throwable ignored) {}
+        return exeCandidates;
     }
 
     private boolean extractTitlesFromExe(File exe) {
@@ -3284,7 +3245,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     }
     private void showGameSettings(GameLibrary.Entry game) {
         String profileId = game.profile().getId();
-        boolean dc4 = isDc4DisplaySettings(profileId);
+        boolean hasFontSize = supportsDialogueFontSize(profileId);
         ArrayList<String> items = new ArrayList<>(Arrays.asList(tr("Game language: ", "Bahasa game: ", "ゲーム言語：") + contentName(game.language),
                         tr("Import language pack", "Impor paket bahasa", "翻訳パックを追加"),
                         tr("Choose dialogue font", "Pilih font dialog", "台詞フォントを選択"),
@@ -3293,12 +3254,12 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                         tr("Import saves", "Impor simpanan", "セーブをインポート"),
                         tr("Rename game", "Ubah nama game", "ゲーム名を変更"),
                         tr("Remove from library", "Hapus dari koleksi", "ライブラリから削除")));
-        if (dc4) {
+        if (hasFontSize) {
             items.add(4, tr("Dialogue font size: ", "Ukuran font dialog: ", "台詞フォントサイズ：")
                     + game.fontSize);
         }
         final boolean supportsVfx = supportsVisualEffects(profileId);
-        final int visualEffectIndex = supportsVfx ? (dc4 ? 5 : items.size()) : -1;
+        final int visualEffectIndex = supportsVfx ? (hasFontSize ? 5 : items.size()) : -1;
         if (supportsVfx)
             items.add(visualEffectIndex, visualEffectTitle() + ": " + visualEffectLevelName(game.visualEffectLevel));
         final int fullscreenIndex = items.size();
@@ -3312,9 +3273,9 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                     if (which == cursorIndex) { chooseCursorMode(game); return; }
                     if (which == screenModeIndex) { chooseScreenMode(game); return; }
                     if (which == fullscreenIndex) { chooseFullscreen(game); return; }
-                    if (dc4 && which == 4) { chooseDialogueFontSize(game); return; }
+                    if (hasFontSize && which == 4) { chooseDialogueFontSize(game); return; }
                     if (which == visualEffectIndex) { chooseVisualEffect(game); return; }
-                    if (dc4 && which > 5) which -= 2;
+                    if (hasFontSize && which > 5) which -= 2;
                     switch (which) {
                         case 0: chooseContent(game); break;
                         case 1: chooseOverlayLanguage(game); break;
@@ -3403,6 +3364,9 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     private boolean isDc4DisplaySettings(String id) {
         return "dc4".equals(id) || "dc4ph".equals(id);
     }
+    private boolean supportsDialogueFontSize(String id) {
+        return isDc4DisplaySettings(id) || Dc3Profile.isFamily(id);
+    }
     private boolean supportsVisualEffects(String id) {
         if (isDc4DisplaySettings(id)
                 || org.dc4engine.profile.DcPlusCommunicationProfile.ID.equals(id)
@@ -3415,12 +3379,22 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                 || org.dc4engine.profile.Dc2DearestMarriageProfile.ID.equals(id);
     }
     private void chooseDialogueFontSize(GameLibrary.Entry game) {
-        settingsDialog = dialog().setTitle(tr("Dialogue font size (next launch)", "Ukuran font dialog (buka ulang game)", "台詞フォントサイズ（次回起動時）"))
+        final boolean liveApply = selected == game && Dc3Profile.isFamily(game.profile().getId());
+        settingsDialog = dialog().setTitle(liveApply
+                        ? tr("Dialogue font size", "Ukuran font dialog", "台詞フォントサイズ")
+                        : tr("Dialogue font size (next launch)", "Ukuran font dialog (buka ulang game)", "台詞フォントサイズ（次回起動時）"))
                 .setSingleChoiceItems(new String[]{"18", "19", "20", "21", "22"}, game.fontSize - 18, (d, which) -> {
                     game.fontSize = 18 + which;
                     persistLibrary();
+                    if (liveApply) {
+                        final int size = game.fontSize;
+                        final int level = game.visualEffectLevel;
+                        menuCommands.add(() -> dc4ConfigureDisplay(size, level));
+                    }
                     d.dismiss();
-                    notifyUser(tr("Size saved. Reopen the game to apply it.", "Ukuran tersimpan. Buka ulang game untuk menerapkannya.", "サイズを保存しました。ゲームを再起動すると適用されます。"));
+                    notifyUser(liveApply
+                            ? tr("Font size updated.", "Ukuran font diperbarui.", "フォントサイズを更新しました。")
+                            : tr("Size saved. Reopen the game to apply it.", "Ukuran tersimpan. Buka ulang game untuk menerapkannya.", "サイズを保存しました。ゲームを再起動すると適用されます。"));
                 }).setNegativeButton(tr("Cancel", "Batal", "キャンセル"), null).show();
     }
     private String visualEffectTitle() {
@@ -3504,43 +3478,36 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         File data = new File(game.path);
         GameProfile profile = game.profile();
         File nativeFont = profile.resolveDefaultFont(data);
-        File defaultFont = GameFonts.defaultFont(profile, data, ensureDefaultFont());
-        File pretendard = ensureBundledFont("PretendardJP-Bold.ttf", "fonts/bundled");
+        String defaultValue = nativeFont != null ? nativeFont.getAbsolutePath() : "";
         File root = new File(getFilesDir(), "fonts");
         File[] files = root.listFiles();
-        ArrayList<File> customFonts = new ArrayList<>();
+        ArrayList<String> fontValues = new ArrayList<>();
         ArrayList<String> labels = new ArrayList<>();
         labels.add(nativeFont != null ? tr("M+ 1c Heavy (Game default)", "M+ 1c Heavy (Bawaan game)", "M+ 1c Heavy（標準フォント）") :
                 tr("MS Gothic (Game default)", "MS Gothic (Bawaan game / default)", "MS ゴシック（標準フォント）"));
         labels.add(tr("System default", "Bawaan sistem", "システム標準"));
-        boolean selectedPretendard = false;
-        if (pretendard != null) {
-            customFonts.add(pretendard);
-            labels.add("Pretendard JP Bold");
-        }
+        fontValues.add(GameFonts.BUNDLED_PRETENDARD);
+        labels.add("Pretendard JP Bold");
         if (files != null) {
             for (File file : files) {
-                if (file.isFile() && (nativeFont != null || !file.getName().equalsIgnoreCase("MSGOTHIC.TTC"))) {
-                    if (sameFontFile(file, pretendard)) {
-                        if (file.getAbsolutePath().equals(game.font)) selectedPretendard = true;
-                        continue;
-                    }
-                    customFonts.add(file);
-                    labels.add(file.getName());
-                }
+                if (!file.isFile()) continue;
+                if (nativeFont == null && file.getName().equalsIgnoreCase("MSGOTHIC.TTC")) continue;
+                fontValues.add(file.getAbsolutePath());
+                labels.add(file.getName());
             }
         }
         int checked = 0;
         if ("SYSTEM_DEFAULT".equals(game.font)) {
             checked = 1;
-        } else if (selectedPretendard) {
+        } else if (GameFonts.BUNDLED_PRETENDARD.equals(game.font)) {
             checked = 2;
         } else if (game.font == null || game.font.isEmpty() ||
-                   (defaultFont != null && game.font.equalsIgnoreCase(defaultFont.getAbsolutePath()))) {
+                   GameFonts.BUNDLED_MS_GOTHIC.equals(game.font) ||
+                   (!defaultValue.isEmpty() && game.font.equalsIgnoreCase(defaultValue))) {
             checked = 0;
         } else {
-            for (int i = 0; i < customFonts.size(); i++) {
-                if (customFonts.get(i).getAbsolutePath().equals(game.font)) {
+            for (int i = 0; i < fontValues.size(); i++) {
+                if (fontValues.get(i).equals(game.font)) {
                     checked = i + 2;
                     break;
                 }
@@ -3549,11 +3516,11 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         settingsDialog = dialog().setTitle(tr("Dialogue font (applies on next launch)", "Font dialog (berlaku saat game dibuka ulang)", "台詞フォント（次回起動時に適用）"))
                 .setSingleChoiceItems(labels.toArray(new String[0]), checked, (d, which) -> {
                     if (which == 0) {
-                        game.font = defaultFont != null ? defaultFont.getAbsolutePath() : "";
+                        game.font = defaultValue;
                     } else if (which == 1) {
                         game.font = "SYSTEM_DEFAULT";
                     } else {
-                        game.font = customFonts.get(which - 2).getAbsolutePath();
+                        game.font = fontValues.get(which - 2);
                     }
                     persistLibrary();
                     d.dismiss();

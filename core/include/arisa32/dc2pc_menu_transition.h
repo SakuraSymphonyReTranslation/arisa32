@@ -17,6 +17,7 @@ public:
         outgoing_update_ = {};
         outgoing_draw_ = {};
         circles_ = false;
+        circle_tick_ms_ = 40.0;
         circle_sheet_.clear();
         frame_ = std::move(outgoing);
         step_ = 1 << std::clamp(native_speed, 0, 3);
@@ -40,6 +41,15 @@ public:
         circles_ = frame_.size() == 1280u * 720u * 4u;
         circle_sheet_ = std::move(sheet);
         out_duration_ = 1000;
+        circle_tick_ms_ = 40.0;
+    }
+    // DC3WY/DC3DD 0E 16, 4 breaks the outgoing screen into 32x18 EFFBREAK circles over 480 ms (24 ticks @ 20 ms).
+    void start_dc3wy_break(std::vector<uint8_t> outgoing, std::vector<uint8_t> sheet) {
+        start(std::move(outgoing), 1, 0);
+        circles_ = frame_.size() == 1280u * 720u * 4u;
+        circle_sheet_ = std::move(sheet);
+        out_duration_ = 480;
+        circle_tick_ms_ = 20.0;
     }
     // True exactly once, when the host may replace the scene behind black.
     bool update(uint32_t elapsed_ms) {
@@ -82,7 +92,8 @@ public:
         }
         *output = frame_;
         if (circles_ && phase_ == Phase::Out && elapsed_ > wait_) {
-            draw_circles(output, std::min(24u, (elapsed_ - wait_) / 40));
+            const unsigned tick = std::min(24u, unsigned(double(elapsed_ - wait_) / circle_tick_ms_));
+            draw_circles(output, tick);
             return true;
         }
         int level = 0;
@@ -132,6 +143,7 @@ private:
     uint32_t wait_ = 0, elapsed_ = 0, duration_ = 320, out_duration_ = 320;
     int step_ = 2;
     bool circles_ = false;
+    double circle_tick_ms_ = 40.0;
     std::vector<uint8_t> circle_sheet_;
     std::function<bool(uint32_t)> outgoing_update_;
     std::function<void(std::vector<uint8_t>*)> outgoing_draw_;

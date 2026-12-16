@@ -21,6 +21,7 @@ add_library(arisa32_core STATIC
     core/src/circus_vq.cpp
     core/src/bgm.cpp
     core/src/scene.cpp
+    core/src/scene_dacapo.cpp
     core/src/scene_dalsegno.cpp
     core/src/scene_sprite_motion.cpp
     core/src/scene_dc4_effects.cpp
@@ -32,6 +33,7 @@ add_library(arisa32_core STATIC
     core/src/log_screen.cpp
     core/src/save_paths.cpp
     core/src/save_screen.cpp
+    core/src/scenario_titles.cpp
     core/src/resource.cpp
     core/src/system_menu.cpp
     core/src/movie.cpp

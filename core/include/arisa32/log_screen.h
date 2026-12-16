@@ -47,6 +47,8 @@ public:
     // Touch events can finish before draw sees their pointer coordinates.
     void select_at(int x, int y, int scroll, size_t row_count);
     void select_top(int scroll, size_t row_count);
+    bool preview_drag_hit(int x, int y, size_t row_count) const;
+    void select_preview_y(int y, int scroll, size_t row_count);
 
     bool back_hit(int x, int y) const;
     bool checkbox_hit(int x, int y) const;
@@ -75,10 +77,12 @@ public:
 
     void set_latin_mode(bool latin) { latin_mode_ = latin; }
     bool latin_mode() const { return latin_mode_; }
+    void set_font_size(int size) { font_size_ = std::clamp(size, 18, 22); }
+    int font_size() const { return font_size_; }
     // Japanese preserves authored lines/indentation; translations reflow words.
     static std::vector<std::u16string> text_lines(const std::u16string& text, bool latin, bool dc2dm = false,
                                                 const dc4scene::FontRenderer* font = nullptr,
-                                                bool force_proportional = false);
+                                                bool force_proportional = false, int custom_size = 0);
 
 private:
     void draw_dalsegno(const std::vector<LogRow>& rows, int scroll, bool thumbnails,
@@ -117,6 +121,8 @@ private:
     uint32_t dc2dm_text_rgb_ = 0xC8A0DC;
     uint32_t dc2dm_selected_rgb_ = 0xFFFFFF;
     int dc2dm_selected_reverse_ = 0;
+    int dc3dd_preview_row_ = -1;
+    int font_size_ = 22;
 };
 
 }  // namespace dc4ui

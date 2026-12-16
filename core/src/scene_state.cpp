@@ -1585,7 +1585,12 @@ bool SceneRunner::capture_dalsegno_pc_save(std::vector<uint8_t>* destination, st
         }
         auto renderer = [&](int record,const Image& image,float x,float y,float scale,int alpha,int priority,float pivot_x,float pivot_y) {
             const size_t at=layout.records+size_t(record)*layout.record_stride;
-            number(at,x); number(at+4,y); number(at+0x18,x); number(at+0x1C,y);
+            if (is_dc3wy_profile_ || is_dc3dd_profile_) {
+                number(at-0x14,x); number(at-0x10,y);
+            } else {
+                number(at,x); number(at+4,y);
+            }
+            number(at+0x18,x); number(at+0x1C,y);
             int texture=1; while (texture<std::max(image.w,image.h)) texture*=2;
             for (size_t field : {0x20u,0x24u,0x70u,0x74u,0x78u,0x7Cu}) number(at+field,float(texture));
             number(at+0x28,float(image.w)); number(at+0x2C,float(image.h));
@@ -1804,7 +1809,17 @@ bool SceneRunner::restore_dalsegno_pc_save(const std::vector<uint8_t>& bytes, st
                 }
             }
             const float raw_scale = number(at+0x54)/100.f;
-            sprite.cur_x=int(std::lround(number(at)+number(at+0xC))); sprite.cur_y=int(std::lround(number(at+4)+number(at+0x10)));
+            if (is_dc3wy_profile_ || is_dc3dd_profile_) {
+                float sx = number(at+0x18), sy = number(at+0x1C);
+                if (sx == 0.f && sy == 0.f && at >= 0x14) {
+                    sx = number(at-0x14);
+                    sy = number(at-0x10);
+                }
+                sprite.cur_x = int(std::lround(sx));
+                sprite.cur_y = int(std::lround(sy));
+            } else {
+                sprite.cur_x=int(std::lround(number(at)+number(at+0xC))); sprite.cur_y=int(std::lround(number(at+4)+number(at+0x10)));
+            }
             sprite.scale = raw_scale > 0 ? raw_scale : 1.0f;
             sprite.x=int(std::lround(number(at+0x60))); sprite.y=int(std::lround(number(at+0x64)));
             sprite.alpha=int(std::lround(std::clamp(number(at+0x50),0.f,1.f)*255));

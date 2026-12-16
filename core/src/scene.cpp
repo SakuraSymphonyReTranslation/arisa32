@@ -280,20 +280,20 @@ Image scale_opaque_background(const Image& src) {
 
 // ---------------------------------------------------------------------------
 
-bool FontRenderer::load(const std::string& path, int font_index, float pixel_size, bool native) {
+bool FontRenderer::load_memory(std::vector<uint8_t> data, int font_index, float pixel_size) {
     pretendard_jp_bold_ = false;
     ms_gothic_ = false;
-    if (!read_file(path, &font_data_)) return false;
-    int offset = stbtt_GetFontOffsetForIndex(font_data_.data(), font_index);
+    if (data.empty()) return false;
+    int offset = stbtt_GetFontOffsetForIndex(data.data(), font_index);
     if (offset < 0) return false;
     stbtt_fontinfo* f = new stbtt_fontinfo();
-    if (!stbtt_InitFont(f, font_data_.data(), offset)) {
+    if (!stbtt_InitFont(f, data.data(), offset)) {
         delete f;
         return false;
     }
+    font_data_ = std::move(data);
     delete static_cast<stbtt_fontinfo*>(font_);
     font_ = f;
-    // Imported fonts can be renamed, so identify this face from its name table.
     int face_name_length = 0;
     const char* face_name = stbtt_GetFontNameString(f, &face_name_length,
         STBTT_PLATFORM_ID_MICROSOFT, STBTT_MS_EID_UNICODE_BMP, STBTT_MS_LANG_ENGLISH, 6);
@@ -310,6 +310,19 @@ bool FontRenderer::load(const std::string& path, int font_index, float pixel_siz
     if (native_dc_) DeleteDC(static_cast<HDC>(native_dc_));
     native_dc_ = nullptr;
     native_family_.clear();
+#endif
+    pixel_size_ = pixel_size;
+    scale_ = stbtt_ScaleForPixelHeight(f, pixel_size);
+    return true;
+}
+
+bool FontRenderer::load(const std::string& path, int font_index, float pixel_size, bool native) {
+    pretendard_jp_bold_ = false;
+    ms_gothic_ = false;
+    std::vector<uint8_t> data;
+    if (!read_file(path, &data) || !load_memory(std::move(data), font_index, pixel_size))
+        return false;
+#ifdef _WIN32
     // Use the same GDI rasterizer as DC4 for the bundled Windows MS Gothic.
     // Arbitrary caller-supplied fonts retain the portable stb path.
     std::string filename = std::filesystem::path(path).filename().string();
@@ -321,8 +334,6 @@ bool FontRenderer::load(const std::string& path, int font_index, float pixel_siz
     }
 #endif
     (void)native;
-    pixel_size_ = pixel_size;
-    scale_ = stbtt_ScaleForPixelHeight(f, pixel_size);
     return true;
 }
 
@@ -579,6 +590,12 @@ void SceneRunner::set_latin_mode(bool latin) {
         layout_.text_baseline = latin ? 480 : 484;
         layout_.text_w = 660;
         layout_.line_spacing = latin ? 28 : 32;
+        return;
+    }
+    if (is_dc3_profile_) {
+        layout_.font_size = dialogue_font_size_;
+        layout_.name_font = dialogue_font_size_;
+        layout_.line_spacing = dialogue_font_size_ + (latin ? 6 : 8);
         return;
     }
     if (is_dc4_or_dc4ph_) layout_.name_font = dialogue_font_size_;
@@ -1252,6 +1269,9 @@ bool SceneRunner::jump_to_label(std::string label) {
         const bool accepted_yes = label == ds_modal_buttons_.front().action;
         if (accepted_yes) commit_dalsegno_confirmation_dont_ask();
         clear_dalsegno_modal();
+        // Refresh the rendered frame before jumping so an immediate 0E 16 break
+        // captures the clean menu screen without the dismissed modal dialog.
+        if (accepted_yes && (is_dalsegno_profile_ || is_dc3_profile_)) draw(-1);
     }
     if ((is_dalsegno_profile_ || is_dc3_profile_) && label == "sce_set" && ds_callbacks_[0] == label) {
         ds_replay_route_ = variable(3, 5);
@@ -2112,9 +2132,13 @@ void SceneRunner::handle_transition_command(const dc4::MesCommand& c, bool moder
             scene_dirty_ = true;
             return;
         }
-        if (c.p1 == 3 || c.p1 == 4 || c.p1 == 6 || c.p1 == 17) { start_dalsegno_shake(c.p1, c.p2); return; }
+        if (c.p1 == 3 || c.p1 == 4 || c.p1 == 6 || c.p1 == 17) {
+            ds_screen_black_ = false;
+            start_dalsegno_shake(c.p1, c.p2);
+            return;
+        }
         if (c.p1 == 16) {
-            start_dalsegno_break(c.p2);
+            start_dc3_break(c.p2);
             if (!dalsegno_dialogue_controls()) buttons_.clear();
             scene_chips_.clear();
             ds_captions_.clear();
@@ -2917,8 +2941,14 @@ bool SceneRunner::advance_to_next_text() {
             ? "sce_end" : "sc_end";
         std::string cur_stem = std::filesystem::path(script_name_).stem().string();
         for (char& ch : cur_stem) ch = char(std::tolower((unsigned char)ch));
-        if (cur_stem != replay_end && load_script(data_ + "/MES/" + replay_end + ".mes"))
-            return advance_to_next_text();
+        if (cur_stem != replay_end) {
+            if (is_dc3_profile_) {
+                exit_dc3_replay_with_break();
+                return !current_line_.empty();
+            }
+            if (load_script(data_ + "/MES/" + replay_end + ".mes"))
+                return advance_to_next_text();
+        }
     }
     if (!last_error_.empty()) printf("VM: %s\n", last_error_.c_str());
     scene_end_ = true;
@@ -3208,9 +3238,9 @@ bool SceneRunner::load_ui_script(const std::string& mes_path) {
             ui_bar_top_ = 480;
             layout_.gear_x = 902; layout_.gear_y = 447;
         }
-        layout_.name_font = 20;
-        layout_.font_size = 20;
-        layout_.line_spacing = 28;
+        layout_.name_font = dialogue_font_size_;
+        layout_.font_size = dialogue_font_size_;
+        layout_.line_spacing = dialogue_font_size_ + (latin_mode_ ? 6 : 8);
         layout_.max_lines = 4;
         layout_.gear_w = layout_.gear_h = 24;
         open_button_ = UiButton{};
@@ -3532,6 +3562,8 @@ bool SceneRunner::load_layer(int layer, const std::string& path) {
         } else {
             img.native_scale = 1;
         }
+    } else if (layer == 1 && (is_dc3wy_profile_ || is_dc3dd_profile_)) {
+        ds_screen_black_ = false;
     }
     layers_[layer] = std::move(img);
     dc4::diag_trail_log("load_layer OK layer=%d path=%s size=%dx%d native=%d alpha=%d layers=%zu",
@@ -3862,8 +3894,9 @@ void SceneRunner::load_bst(int idx, const std::string& name, int slot) {
         ((mes_.dialect == dc4::MesDialect::ClassicDM || dc4::is_dc3pp_version(mes_.version) || dc4_message_faces()) && (idx == 8 || idx == 9));
     s.visible = false;
     s.img = Image{};
-    if (!bst_load(data_ + (message_face ? "/GRP/FACE" : "/GRP/BST"), name, &s.img.rgba, &info, &err, dc2pc, ds) &&
-        (message_face || !bst_load(data_ + "/GRP/FACE", name, &s.img.rgba, &info, &err, dc2pc, ds))) {
+    const bool preserve_variant = ds || dc4::is_dc3_version(mes_.version);
+    if (!bst_load(data_ + (message_face ? "/GRP/FACE" : "/GRP/BST"), name, &s.img.rgba, &info, &err, dc2pc, preserve_variant) &&
+        (message_face || !bst_load(data_ + "/GRP/FACE", name, &s.img.rgba, &info, &err, dc2pc, preserve_variant))) {
         if (debug_) printf("  bst: %s\n", err.c_str());
         return;
     }
@@ -3970,8 +4003,9 @@ void SceneRunner::load_preload(int slot, const std::string& name) {
     std::string err;
     const bool dc2pc = dc4::mes_uses_classic_dc2(mes_.dialect, mes_.version);
     const bool ds = dc4::is_dalsegno_version(mes_.version);
-    if (!bst_load(data_ + "/GRP/BST", name, &img.rgba, &info, &err, dc2pc, ds) &&
-        !bst_load(data_ + "/GRP/FACE", name, &img.rgba, &info, &err, dc2pc, ds)) {
+    const bool preserve_variant = ds || dc4::is_dc3_version(mes_.version);
+    if (!bst_load(data_ + "/GRP/BST", name, &img.rgba, &info, &err, dc2pc, preserve_variant) &&
+        !bst_load(data_ + "/GRP/FACE", name, &img.rgba, &info, &err, dc2pc, preserve_variant)) {
         if (debug_) printf("  preload bst: %s\n", err.c_str());
         return;
     }
@@ -4249,7 +4283,8 @@ bool SceneRunner::Dc2tyCircleTile::advance() {
 }
 
 bool SceneRunner::start_dc2ty_title_exit(const std::vector<uint8_t>& outgoing, int parameter) {
-    if ((mes_.version != 0x5F69 && mes_.version != 0x9C69 && mes_.version != 0x3B69) || outgoing.size() != frame_.size()) return false;
+    if ((mes_.version != 0x9969 && mes_.version != 0x5F69 && mes_.version != 0x9C69 && mes_.version != 0x3B69) ||
+        outgoing.size() != frame_.size()) return false;
     finish_dc2pc_transition();
     dc2pc_displayed_frame_ = outgoing;
     return start_dc2ty_transition(14, parameter);
@@ -5120,8 +5155,10 @@ void SceneRunner::update(uint32_t elapsed_ms) {
         script_wait_ms_ = std::max(0.0, script_wait_ms_ - elapsed_ms);
     if (ds_break_.active()) {
         ds_break_.elapsed_ms += elapsed_ms;
-        if (ds_break_.elapsed_ms >= ds_break_.total_ticks * DsBreakTransition::tick_ms)
-            finish_dalsegno_break();
+        if (ds_break_.elapsed_ms >= ds_break_.total_ticks * DsBreakTransition::tick_ms) {
+            if (is_dc3_profile_) finish_dc3_break();
+            else finish_dalsegno_break();
+        }
     }
     if (dc3_bg_pan_.active) {
         dc3_bg_pan_.elapsed_ms = std::min(dc3_bg_pan_.duration_ms, dc3_bg_pan_.elapsed_ms + elapsed_ms);
@@ -5437,7 +5474,11 @@ void SceneRunner::compose_scene() {
 }
 
 void SceneRunner::draw(int reveal_chars) {
-    if (ds_break_.active()) { draw_dalsegno_break(); return; }
+    if (ds_break_.active()) {
+        if (is_dc3_profile_) draw_dc3_break();
+        else draw_dalsegno_break();
+        return;
+    }
     if (dalsegno_gallery_active()) {
         frame_ = dalsegno_gallery_frame(kScreenW, kScreenH);
         if (transition_active_) draw_transition(frame_.data());
@@ -5487,6 +5528,72 @@ void SceneRunner::draw(int reveal_chars) {
         return;
     }
     draw_dalsegno_lens();
+    const bool ds = dc4::is_dalsegno_version(mes_.version) || dc4::is_dc3_version(mes_.version);
+    const bool ds_menu_mode = ds && current_line_.empty() && !waiting_for_choice();
+    const bool dc3_fandisk = is_dc3wy_profile_ || is_dc3dd_profile_;
+    const auto draw_button = [&](const UiButton& b, int state) {
+        if (ds && !b.layers[state].empty()) {
+            for (const auto& chip : b.layers[state]) {
+                if (ds_music_active_ && b.is_slider && chip.src_x == 236 && chip.src_y == 312) continue;
+                blit_chip(chip, 255);
+            }
+        } else if (ds && !b.layers[0].empty()) {
+            for (const auto& chip : b.layers[0]) blit_chip(chip, 255);
+        } else {
+            blit_chip(b.state[state].valid ? b.state[state] : b.state[0], 255);
+        }
+    };
+    const auto draw_ds_menu = [&]() {
+        const bool hide_menu = (is_dc3pp_profile_ &&
+            (dc2dm_transition_.active || dc2dm_transition_.black || ds_quit_requested_)) ||
+            (dc3_fandisk && ds_screen_black_);
+        int active_button = -1;
+        if (!hide_menu && ds_modal_buttons_.empty()) {
+            active_button = ds_focus_;
+            if (active_button < 0) {
+                const auto hit = std::find_if(buttons_.begin(), buttons_.end(), [&](const UiButton& b) {
+                    return pointer_x_ >= b.x && pointer_x_ < b.x + b.w &&
+                           pointer_y_ >= b.y && pointer_y_ < b.y + b.h;
+                });
+                if (hit != buttons_.end()) active_button = int(hit - buttons_.begin());
+            }
+        }
+        if (!hide_menu && !dalsegno_dialogue_controls()) for (size_t i = 0; i < buttons_.size(); ++i) {
+            const auto& b = buttons_[i];
+            const bool hover = active_button == int(i);
+            const bool captured = captured_slider_ == int(i);
+            draw_button(b, hover ? (pointer_down_ ? 2 : 1) : 0);
+            if (b.is_slider && (b.has_knob || b.slider_fill.valid)) {
+                const int count = std::max(b.slider_count - 1, 1);
+                const int value = std::clamp(variable(b.slider_bank, b.slider_index), 0, count);
+                if (b.slider_fill.valid && value > 0) {
+                    UiChip fill = b.slider_fill;
+                    fill.w = std::max(1, fill.w * value / count);
+                    blit_chip(fill, 255);
+                }
+                if (b.has_knob) {
+                    UiChip knob = (hover || captured) && b.knob[1].valid ? b.knob[1] : b.knob[0];
+                    knob.dst_x = b.slider_left + value * (b.slider_right - b.slider_left) / count - knob.w / 2;
+                    blit_chip(knob, 255);
+                }
+                if ((hover || captured) && b.slider_caption.valid) blit_chip(b.slider_caption, 255);
+            }
+        }
+        if (!hide_menu && dc3dd_grid_.active) draw_dc3dd_grid();
+        if (!hide_menu) {
+            const int caption_btn = (active_button >= 0) ? active_button
+                : (dc3_fandisk ? dc3_last_caption_button_ : -1);
+            const int caption_state = (active_button >= 0) ? (pointer_down_ ? 2 : 1) : 1;
+            draw_dalsegno_captions(caption_btn, caption_state);
+        }
+        if (!hide_menu && ds_music_active_) draw_dalsegno_music();
+        if (!hide_menu && dc3pp_music_.active) draw_dc3pp_music();
+        if (!hide_menu && dc3pp_pub_view_.active) draw_dc3pp_pub_viewer();
+    };
+    // For DC3WY/DC3DD menus fading in from black, compose menu UI into the incoming
+    // frame before draw_transition so background and buttons fade in together.
+    const bool fade_menu_with_bg = ds_menu_mode && dc3_fandisk && transition_active_ && !ds_screen_black_;
+    if (fade_menu_with_bg) draw_ds_menu();
     if (transition_active_) draw_transition(frame_.data());
     if (dc2dm_trans) draw_dc2dm_transition();
     draw_screen_effect();
@@ -5515,64 +5622,8 @@ void SceneRunner::draw(int reveal_chars) {
         }
     }
 #endif
-    const bool ds = dc4::is_dalsegno_version(mes_.version) || dc4::is_dc3_version(mes_.version);
-    const auto draw_button = [&](const UiButton& b, int state) {
-        if (ds && !b.layers[state].empty()) {
-            for (const auto& chip : b.layers[state]) {
-                if (ds_music_active_ && b.is_slider && chip.src_x == 236 && chip.src_y == 312) continue;
-                blit_chip(chip, 255);
-            }
-        } else if (ds && !b.layers[0].empty()) {
-            for (const auto& chip : b.layers[0]) blit_chip(chip, 255);
-        } else {
-            blit_chip(b.state[state].valid ? b.state[state] : b.state[0], 255);
-        }
-    };
-    if (ds && current_line_.empty() && !waiting_for_choice()) {
-        const bool hide_dc3pp_menu = is_dc3pp_profile_ &&
-            (dc2dm_transition_.active || dc2dm_transition_.black || ds_quit_requested_);
-        int active_button = -1;
-        if (!hide_dc3pp_menu && ds_modal_buttons_.empty()) {
-            active_button = ds_focus_;
-            if (active_button < 0) {
-                const auto hit = std::find_if(buttons_.begin(), buttons_.end(), [&](const UiButton& b) {
-                    return pointer_x_ >= b.x && pointer_x_ < b.x + b.w &&
-                           pointer_y_ >= b.y && pointer_y_ < b.y + b.h;
-                });
-                if (hit != buttons_.end()) active_button = int(hit - buttons_.begin());
-            }
-        }
-        if (!hide_dc3pp_menu && !dalsegno_dialogue_controls()) for (size_t i = 0; i < buttons_.size(); ++i) {
-            const auto& b = buttons_[i];
-            const bool hover = active_button == int(i);
-            const bool captured = captured_slider_ == int(i);
-            draw_button(b, hover ? (pointer_down_ ? 2 : 1) : 0);
-            if (b.is_slider && (b.has_knob || b.slider_fill.valid)) {
-                const int count = std::max(b.slider_count - 1, 1);
-                const int value = std::clamp(variable(b.slider_bank, b.slider_index), 0, count);
-                if (b.slider_fill.valid && value > 0) {
-                    UiChip fill = b.slider_fill;
-                    fill.w = std::max(1, fill.w * value / count);
-                    blit_chip(fill, 255);
-                }
-                if (b.has_knob) {
-                    UiChip knob = (hover || captured) && b.knob[1].valid ? b.knob[1] : b.knob[0];
-                    knob.dst_x = b.slider_left + value * (b.slider_right - b.slider_left) / count - knob.w / 2;
-                    blit_chip(knob, 255);
-                }
-                if ((hover || captured) && b.slider_caption.valid) blit_chip(b.slider_caption, 255);
-            }
-        }
-        if (dc3dd_grid_.active) draw_dc3dd_grid();
-        if (!hide_dc3pp_menu) {
-            const int caption_btn = (active_button >= 0) ? active_button
-                : ((is_dc3wy_profile_ || is_dc3dd_profile_) ? dc3_last_caption_button_ : -1);
-            const int caption_state = (active_button >= 0) ? (pointer_down_ ? 2 : 1) : 1;
-            draw_dalsegno_captions(caption_btn, caption_state);
-        }
-        if (ds_music_active_) draw_dalsegno_music();
-        if (!hide_dc3pp_menu && dc3pp_music_.active) draw_dc3pp_music();
-        if (dc3pp_pub_view_.active) draw_dc3pp_pub_viewer();
+    if (ds_menu_mode) {
+        if (!fade_menu_with_bg) draw_ds_menu();
         draw_dalsegno_confirmation();
         return;
     }
@@ -6201,8 +6252,9 @@ void SceneRunner::draw_message_window(int reveal_chars) {
             int size = layout_.name_font;
             const int name_height = layout_.name_font;
             const int name_baseline = layout_.name_baseline;
-            const bool dm_proportional = dc2dm_ui_ && textbox_font_->is_pretendard_jp_bold();
-            const bool dm_fixed_grid = dc2dm_ui_ && !dm_proportional;
+            const bool dm_style = dc2dm_ui_ || dc3;
+            const bool dm_proportional = dm_style && textbox_font_->is_pretendard_jp_bold();
+            const bool dm_fixed_grid = dm_style && !dm_proportional;
             const bool fixed_grid = dm_fixed_grid;
             const int tracking = dm_fixed_grid ? -1 : 0;
             if (dc2pc_ui_) while (size > 6 && textbox_font_->text_width(text, float(size)) > 184) --size;
@@ -6227,7 +6279,7 @@ void SceneRunner::draw_message_window(int reveal_chars) {
             textbox_font_->rasterize_line(text, dc2pc_ui_ ? std::max(2, (name.w - width) / 2) : 0,
                                   name_height + 2, &name.rgba, name.w,
                                   name.h, float(size), 0xFFFFFF, false, 0, fixed_grid,
-                                  tracking, dm_latin && !dm_proportional ? size * 15.0f / 19.0f : 0);
+                                  tracking, (dm_latin || dc3_latin) && !dm_proportional ? size * 15.0f / 19.0f : 0);
             const float scale = narrow_viewport ? 1.2f : (dc2dm_ui_ || dc3) ? 1.25f : 1.0f;
             blit(&frame_, kScreenW, kScreenH, (narrow_viewport ? 160 : 0) + int(std::lround((name_x - (dc2pc_ui_ ? name.w / 2 : 0)) * scale)),
                  int(std::lround((name_baseline - name_height - 2) * scale)), name, scale,
@@ -6440,8 +6492,9 @@ void SceneRunner::draw_text_line(const std::string& sjis, int reveal) {
     const bool dcpc_latin = dcpc_ui_ && is_latin();
     // D.C.P.C.'s translation packs use up to 49 visible halfwidth characters per row.
     const int wrap_width = dcpc_latin ? 49 * 14 : layout_.text_w;
-    const bool dm_proportional = dc2dm_ui_ && textbox_font_->is_pretendard_jp_bold();
-    const bool dm_fixed_grid = dc2dm_ui_ && !dm_proportional;
+    const bool dm_style = dc2dm_ui_ || is_dc3_profile_;
+    const bool dm_proportional = dm_style && textbox_font_->is_pretendard_jp_bold();
+    const bool dm_fixed_grid = dm_style && !dm_proportional;
     const bool fixed_grid = dcpc_ui_ || dm_fixed_grid;
     const int tracking = dm_fixed_grid ? -1 : 0;
     const auto parsed = display_text(sjis, layout_.font_size, dm_latin || dc3_latin, is_dalsegno_profile_, dcpc_ui_);
@@ -6583,7 +6636,7 @@ void SceneRunner::draw_text_line(const std::string& sjis, int reveal) {
             while (end < shown_end && parsed.styles[end] == style) ++end;
             textbox_font_->rasterize_line(parsed.text.substr(at, end - at), 2 + x, baseline,
                 &text_img.rgba, text_img.w, text_img.h, float(style.size), style.rgb, style.wide,
-                0, fixed_grid, tracking, dm_latin && !dm_proportional ? style.size * 15.0f / 19.0f : 0,
+                0, fixed_grid, tracking, (dm_latin || dc3_latin) && !dm_proportional ? style.size * 15.0f / 19.0f : 0,
                 1, true, inline_dash, inline_note);
             for (; at < end; ++at) x += advance_at(at);
         }
@@ -6610,7 +6663,7 @@ void SceneRunner::draw_text_line(const std::string& sjis, int reveal) {
     const bool dc3 = dc4::is_dc3_version(mes_.version);
     const float scale = narrow_viewport ? 1.2f : (dc2dm_ui_ || dc3) ? 1.25f : 1.0f;
     const int available_height = text_bottom - y;
-    float fit = (dm_proportional || ds_multiline) && text_img.h > available_height && available_height > 0 ?
+    float fit = (dm_proportional || is_dc3_profile_ || ds_multiline) && text_img.h > available_height && available_height > 0 ?
         float(available_height) / text_img.h : 1.0f;
     if (dcpc_latin) {
         using dc4ui::dcpc_canvas::frame_x;

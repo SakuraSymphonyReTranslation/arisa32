@@ -1564,7 +1564,7 @@ int run(const Options& o) {
     };
     auto action = [&](const std::string& tag) {
         if (!scene) return;
-        if (scene->handle_dalsegno_action(tag)) return;
+        if (scene->handle_dacapo_action(tag) || scene->handle_dalsegno_action(tag)) return;
         if (!tag.empty() && tag[0] != ':') {
             const std::string target = tag;
             if (scripted_dcpc && dc4::save_lower(scene->script_name()) == "main.mes") {

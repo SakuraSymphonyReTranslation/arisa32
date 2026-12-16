@@ -266,7 +266,8 @@ bool SaveScreen::load(const std::string& data_dir, std::string* error) {
     dc4::MesFile main;
     const bool main_ok = main.load_file(data_dir + "/MES/main.mes");
     dc3pp_ = main_ok && dc4::is_dc3pp_version(main.version);
-    dc3wy_ = main_ok && (dc4::is_dc3wy_version(main.version) || dc4::is_dc3dd_version(main.version));
+    dc3dd_ = main_ok && dc4::is_dc3dd_version(main.version);
+    dc3wy_ = main_ok && (dc4::is_dc3wy_version(main.version) || dc3dd_);
     dc2dm_ = main_ok && main.dialect == dc4::MesDialect::ClassicDM && main.version == 0x009D72;
     const auto ds_version = dc4::dalsegno_game_version(data_dir);
     dalsegno_ = ds_version != 0;
@@ -417,8 +418,10 @@ int SaveScreen::dc2dm_slot_index(int visible) const {
 }
 
 int SaveScreen::dc3wy_slot_index(int visible) const {
-    // DC3WY/DC3DD reserve page 1 slot 0 for Quick Save Data.
-    const int index = page_ * kSlotsPerPage + visible - 1;
+    // DC3DD has a dedicated QLOAD button on the left so all 10 cards on page 1 are manual slots;
+    // DC3WY reserves page 1 slot 0 for Quick Save Data.
+    const int offset = dc3dd_ ? 0 : 1;
+    const int index = page_ * kSlotsPerPage + visible - offset;
     return visible >= 0 && visible < kSlotsPerPage && index >= 0 && index < slot_count() ? index : -1;
 }
 
@@ -441,7 +444,7 @@ SaveAction SaveScreen::visible_slot_action(int visible) const {
         if (visible == 1) return automatic_ ? SaveAction{SaveActionType::AutoLoad} : SaveAction{};
         return quick_ ? SaveAction{SaveActionType::QuickLoad} : SaveAction{};
     }
-    if (dc3wy_ && page_ == 0 && visible == 0) {
+    if (dc3wy_ && !dc3dd_ && page_ == 0 && visible == 0) {
         if (mode_ == SaveMode::Save) return {SaveActionType::QuickSave};
         return quick_ ? SaveAction{SaveActionType::QuickLoad} : SaveAction{};
     }
@@ -527,13 +530,19 @@ SaveAction SaveScreen::dcpc_hit_test(int x, int y) const {
 
 SaveAction SaveScreen::dc3wy_hit_test(int x, int y) const {
     const int nx = x * 4 / 5, ny = y * 4 / 5;
-    if (page_ == 0 && contains(nx, ny, 248, 60, 580, 135)) {
+    if (!dc3dd_ && page_ == 0 && contains(nx, ny, 248, 60, 580, 135)) {
         if (mode_ == SaveMode::Save) return {SaveActionType::QuickSave};
         return quick_ ? SaveAction{SaveActionType::QuickLoad} : SaveAction{};
     }
     if (mode_ == SaveMode::Load) {
-        if (latest_ && contains(nx, ny, 52, 128, 126, 164)) return {SaveActionType::LatestLoad};
-        if (automatic_ && contains(nx, ny, 140, 128, 214, 164)) return {SaveActionType::AutoLoad};
+        if (dc3dd_) {
+            if (latest_ && contains(nx, ny, 72, 90, 236, 146)) return {SaveActionType::LatestLoad};
+            if (automatic_ && contains(nx, ny, 72, 146, 236, 202)) return {SaveActionType::AutoLoad};
+            if (quick_ && contains(nx, ny, 72, 202, 236, 258)) return {SaveActionType::QuickLoad};
+        } else {
+            if (latest_ && contains(nx, ny, 52, 128, 126, 164)) return {SaveActionType::LatestLoad};
+            if (automatic_ && contains(nx, ny, 140, 128, 214, 164)) return {SaveActionType::AutoLoad};
+        }
     }
     if (contains(nx, ny, 52, 460, 131, 504))
         return {SaveActionType::Page, (page_ + page_count() - 1) % page_count()};
@@ -1282,12 +1291,12 @@ void SaveScreen::draw_dc3wy(const std::vector<SaveSlot>& slots, int mx, int my, 
         return down && (!pointer_held_ || same_action(pressed_, action)) ? 2 : 1;
     };
 
-    const bool dd_atlas = chip_.w < 1000;
+    const bool dd_atlas = dc3dd_ || chip_.w < 1000;
     // 2x5 = 10 slots matching LOAD.mes / SAVE.mes exact coordinates.
     for (int visible = 0; visible < kSlotsPerPage; ++visible) {
         const int nx = visible < 5 ? 248 : 584;
         const int ny = 60 + (visible % 5) * 84;
-        const bool is_quick = page_ == 0 && visible == 0;
+        const bool is_quick = !dd_atlas && page_ == 0 && visible == 0;
         const int index = dc3wy_slot_index(visible);
         const SaveSlot* slot = is_quick ? &quick_slot_
             : (index >= 0 && size_t(index) < slots.size() ? &slots[size_t(index)] : nullptr);
@@ -1297,8 +1306,11 @@ void SaveScreen::draw_dc3wy(const std::vector<SaveSlot>& slots, int mx, int my, 
         const int col = st == 2 ? 2 : st == 1 ? 1 : 0;
         const int row_y = is_quick ? 4 : 88;
         if (loaded_) {
-            if (dd_atlas) native_blit(chip_, mode_ == SaveMode::Save ? 336 : 0, 4 + col * 84, 332, 75, nx, ny);
+            if (dd_atlas) native_blit(chip_, 0, 4 + col * 84, 332, 75, nx, ny);
             else native_blit(chip_, col * 336, row_y, 332, 75, nx, ny);
+        }
+        if (dd_atlas && occupied && valid_image(slot->thumbnail)) {
+            draw_scaled_thumbnail(slot->thumbnail, scale(nx + 6), scale(ny + 25), 80, 45, frame);
         }
         const std::u16string ts = occupied && !slot->timestamp.empty()
             ? dc2dm_timestamp(slot->timestamp) : u"---- --/-- --:--:--";
@@ -1313,19 +1325,23 @@ void SaveScreen::draw_dc3wy(const std::vector<SaveSlot>& slots, int mx, int my, 
                   occupied ? occupied_excerpt_size(excerpt) : 18, frame, 0xFFFFFF, 0x0A1C3A);
     }
 
-    // Left column: NEW / AUTO shortcuts (LOAD mode only, disabled chips in SAVE mode).
+    // Left column: NEW / AUTO / QLOAD shortcuts (LOAD mode only, disabled chips in SAVE mode).
     const bool new_en = mode_ == SaveMode::Load && latest_;
     const bool auto_en = mode_ == SaveMode::Load && automatic_;
+    const bool quick_en = mode_ == SaveMode::Load && quick_;
     const int new_st = new_en ? state({SaveActionType::LatestLoad}) : -1;
     const int auto_st = auto_en ? state({SaveActionType::AutoLoad}) : -1;
+    const int quick_st = quick_en ? state({SaveActionType::QuickLoad}) : -1;
     if (loaded_) {
         if (dd_atlas) {
-            native_blit(chip_, (new_en ? new_st : 3) * 164, 252, 128, 50, 28, 122);
-            native_blit(chip_, (auto_en ? auto_st : 3) * 164, 324, 128, 50, 28, 178);
+            native_blit(chip_, (new_en ? new_st : 3) * 164, 252, 163, 71, 72, 90);
+            native_blit(chip_, (auto_en ? auto_st : 3) * 164, 324, 163, 71, 72, 146);
+            native_blit(chip_, (quick_en ? quick_st : 3) * 164, 396, 163, 71, 72, 202);
+            // DC3DD LOAD.mes: page 1..9 at (96,340) pitch 64, page 10 at (92,340) src 640; "10p" is baked in LOADBACK.
             const int cur_page = std::clamp(page_ + 1, 1, 10);
-            const int digit_w = cur_page == 10 ? 64 : 56;
-            native_blit(chip_, cur_page * 62, 684, digit_w, 60, 92, 340);
-            native_blit(chip_, 620, 684, 68, 60, 128, 404);
+            const int digit_x = cur_page == 10 ? 92 : 96;
+            const int digit_w = cur_page == 10 ? 71 : 63;
+            native_blit(chip_, cur_page * 64, 684, digit_w, 64, digit_x, 340);
             const int prev_st = state({SaveActionType::Page, (page_ + page_count() - 1) % page_count()});
             const int next_st = state({SaveActionType::Page, (page_ + 1) % page_count()});
             native_blit(chip_, 658 + prev_st * 79, 252, 78, 44, 52, 460);
