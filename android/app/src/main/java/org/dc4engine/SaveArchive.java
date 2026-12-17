@@ -27,6 +27,7 @@ final class SaveArchive {
         if (name == null || name.isEmpty() || name.contains("..") || name.indexOf('/') >= 0 || name.indexOf('\\') >= 0 || name.indexOf('\0') >= 0) return false;
         String lower = name.toLowerCase(Locale.ROOT);
         if (lower.endsWith(".dc4sav") || lower.endsWith(".dc4sav.png") || lower.endsWith(".dc4sav.txt")) return true;
+        if (lower.endsWith(".preview.bmp") || lower.endsWith(".preview.txt") || lower.endsWith(".icon")) return true;
         if (lower.equals("system-profile.dat") || lower.equals("read-lines.txt") || lower.equals("system.dat")) return true;
         if (lower.endsWith(".dat") || lower.endsWith(".png") || lower.endsWith(".txt")) {
             if (lower.startsWith("license") || lower.equals("readme.txt") || lower.startsWith("uinst")) return false;

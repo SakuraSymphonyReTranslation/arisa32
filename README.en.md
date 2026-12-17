@@ -4,7 +4,7 @@
 
 Arisa32 is a C++17 reimplementation of the CIRCUS adv32 visual novel runtime for the Da Capo and Dal Segno series. It runs on Windows with SDL2 and on Android with NativeActivity + JNI, reading MES scripts, CRX/CRM artwork, and XPCM audio directly from an installed game.
 
-Arisa32 **v0.8.3** adds dedicated profile support for **D.C. III P.P. ～Da Capo III Platinum Partner～**, **D.C. III With You ～Da Capo III With You～**, and **D.C. III Dream Days ～Da Capo III Dream Days～**, expands particle and transition visual effects across the **Da Capo II** and **Da Capo III** series, and introduces integer-optimized particle rendering with budget-friendly **Visual effect** intensity levels. [Latest release](https://github.com/SakuraSymphonyReTranslation/arisa32/releases/tag/v0.8.3) · [Release notes](docs/releases/v0.8.3/en.md) · [Version history](CHANGELOG.md)
+Arisa32 **v0.8.5** introduces **encrypted Google Drive Cloud Save (AES-256-GCM)** with one-tap Android sign-in, cloud and local save cleanup tools, one-tap library list reset, and **ARM NEON** native blitting/transition optimizations alongside cleaner **D.C. III** module separation. [Latest release](https://github.com/SakuraSymphonyReTranslation/arisa32/releases/tag/v0.8.5) · [Release notes](docs/releases/v0.8.5/en.md) · [Version history](CHANGELOG.md) · [Privacy policy](PRIVACY.md)
 
 > [!IMPORTANT]
 > Large Language Models (LLMs) generated all source code, system architecture, adv32 MES opcode reverse engineering, asset decoders, Android/JNI interfaces, and documentation in this repository.

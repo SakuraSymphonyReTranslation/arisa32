@@ -265,37 +265,18 @@ constexpr int ds_bgm_ids[] = {1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20
 constexpr int dsif_bgm_ids[] = {1,2,4,5,7,8,10,11,12,13,14,16,17,18,19,20,21,22,24,25,
     27,28,31,32,33,35,36,37,39,50,51,52,53,54,55,56,57,58,59,60};
 
-// DC3WY: 74 Music Mode tracks matching AdvData/MUSIC/NNN.pcm.
-constexpr int dc3wy_bgm_ids[] = {
-    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15, 16, 17, 18, 19, 20, 21,
-    22, 23, 24, 25, 27, 29, 30, 31, 32, 33, 34, 35, 36, 40, 80, 81, 83, 84, 85, 110,
-    111, 116, 129, 142, 143, 144, 149, 150, 151, 152, 153, 154, 156, 158, 159, 162, 163, 170, 174, 175,
-    176, 177, 199, 260, 261, 262, 263, 264, 265, 270, 271, 272, 273, 274
-};
-// DC3DD: 88 Music Mode tracks matching AdvData/MUSIC/NNN.pcm.
-constexpr int dc3dd_bgm_ids[] = {
-    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15, 16, 17, 18, 19, 20, 21,
-    22, 23, 27, 28, 29, 31, 32, 33, 34, 35, 36, 40, 80, 81, 82, 83, 84, 85, 109, 110,
-    112, 113, 115, 116, 121, 122, 130, 131, 132, 133, 134, 136, 138, 142, 143, 144, 146, 148, 149, 150,
-    151, 152, 153, 155, 156, 160, 162, 163, 173, 175, 176, 178, 184, 185, 187, 188, 191, 193, 199, 260,
-    261, 262, 263, 265, 280, 281, 282, 283
-};
-
-int ds_music_track_count(bool is_dsif, bool is_dc3wy = false, bool is_dc3dd = false) {
-    if (is_dc3wy) return 74;
-    if (is_dc3dd) return 88;
-    return is_dsif ? 40 : 42;
+int ds_music_track_count(bool is_dsif, int dc3_count) {
+    return dc3_count > 0 ? dc3_count : (is_dsif ? 40 : 42);
 }
-int ds_music_visible_rows(bool is_dc3wy = false, bool is_dc3dd = false) {
-    return (is_dc3wy || is_dc3dd) ? 8 : 6;
+int ds_music_visible_rows(int dc3_rows) {
+    return dc3_rows > 0 ? dc3_rows : 6;
 }
-int ds_music_max_scroll(bool is_dsif, bool is_dc3wy = false, bool is_dc3dd = false) {
-    return ds_music_track_count(is_dsif, is_dc3wy, is_dc3dd) - ds_music_visible_rows(is_dc3wy, is_dc3dd);
+int ds_music_max_scroll(bool is_dsif, int dc3_count, int dc3_rows) {
+    return ds_music_track_count(is_dsif, dc3_count) - ds_music_visible_rows(dc3_rows);
 }
-int ds_music_bgm_id(bool is_dsif, int track, bool is_dc3wy = false, bool is_dc3dd = false) {
-    const int clamped = std::clamp(track, 0, ds_music_track_count(is_dsif, is_dc3wy, is_dc3dd) - 1);
-    if (is_dc3wy) return dc3wy_bgm_ids[clamped];
-    if (is_dc3dd) return dc3dd_bgm_ids[clamped];
+int ds_music_bgm_id(bool is_dsif, int track, int dc3_id) {
+    if (dc3_id > 0) return dc3_id;
+    const int clamped = std::clamp(track, 0, (is_dsif ? 40 : 42) - 1);
     return is_dsif ? dsif_bgm_ids[clamped] : ds_bgm_ids[clamped];
 }
 
@@ -308,12 +289,8 @@ std::string catalogue_key(std::string name) {
 }
 
 void SceneRunner::award_dalsegno_scene(const std::string& script) {
-    const bool match_prefix = is_dc3pp_profile_
-        ? script.rfind("dc3pp_", 0) == 0
-        : is_dc3wy_profile_
-        ? script.rfind("wy_", 0) == 0
-        : is_dc3dd_profile_
-        ? script.rfind("dd_", 0) == 0
+    const bool match_prefix = is_dc3_profile_
+        ? dc3_scene_prefix_matches(script)
         : is_dalsegno_if_profile_
         ? script.rfind("fd_", 0) == 0
         : script.rfind("ds_", 0) == 0;
@@ -461,9 +438,9 @@ bool SceneRunner::dispatch_dalsegno_music(const dc4::MesCommand& c) {
     using K = dc4::CmdKind;
     const bool dc3_music = is_dc3wy_profile_ || is_dc3dd_profile_;
     if (c.raw_op == 0x1C && c.kind == K::Param2 && c.p1 >= 200 && c.p1 <= 202) {
-        const int track_count = ds_music_track_count(is_dalsegno_if_profile_, is_dc3wy_profile_, is_dc3dd_profile_);
-        const int visible = ds_music_visible_rows(is_dc3wy_profile_, is_dc3dd_profile_);
-        const int max_scroll = ds_music_max_scroll(is_dalsegno_if_profile_, is_dc3wy_profile_, is_dc3dd_profile_);
+        const int track_count = ds_music_track_count(is_dalsegno_if_profile_, dc3_music_track_count());
+        const int visible = ds_music_visible_rows(dc3_music_visible_rows());
+        const int max_scroll = ds_music_max_scroll(is_dalsegno_if_profile_, dc3_music_track_count(), dc3_music_visible_rows());
         if (!ds_music_active_) {
             ds_music_active_ = true;
             ds_music_track_ = std::clamp(variable(7,98),0,track_count - 1);
@@ -586,7 +563,7 @@ bool SceneRunner::play_dalsegno_music() {
     music.dc3wy = is_dc3wy_profile_;
     music.dc3dd = is_dc3dd_profile_;
     music.kind = dc4::CmdKind::Words4;
-    music.words[0] = uint16_t(ds_music_bgm_id(is_dalsegno_if_profile_, ds_music_track_, is_dc3wy_profile_, is_dc3dd_profile_));
+    music.words[0] = uint16_t(ds_music_bgm_id(is_dalsegno_if_profile_, ds_music_track_, dc3_music_bgm_id(ds_music_track_)));
     music.words[1] = ds_music_repeat_var() == 0 ? 0 : 2;
     if (!scene_audio_.dispatch(music) || !scene_audio_.last_error().empty()) {
         last_error_ = scene_audio_.last_error(); vm_.write_variable(3,11,1); return false;
@@ -601,7 +578,7 @@ bool SceneRunner::play_dalsegno_music() {
 }
 
 void SceneRunner::step_dalsegno_music(int direction) {
-    const int track_count = ds_music_track_count(is_dalsegno_if_profile_, is_dc3wy_profile_, is_dc3dd_profile_);
+    const int track_count = ds_music_track_count(is_dalsegno_if_profile_, dc3_music_track_count());
     std::vector<int> tracks;
     const bool playlist = ds_music_playlist_var() != 0;
     for (int track = 0; track < track_count; ++track)
@@ -662,7 +639,7 @@ bool SceneRunner::touch_dalsegno_music_scroll(int action, int x, int y) {
     if (action == 0 && x >= x0 && x < x1 && y >= y0 && y <= y1) ds_music_drag_ = true;
     if (!ds_music_drag_) return false;
     if (action == 3) { ds_music_drag_ = false; return true; }
-    const int max_scroll = ds_music_max_scroll(is_dalsegno_if_profile_, is_dc3wy_profile_, is_dc3dd_profile_);
+    const int max_scroll = ds_music_max_scroll(is_dalsegno_if_profile_, dc3_music_track_count(), dc3_music_visible_rows());
     const int scroll = std::clamp(int(std::lround(double(y - y0) * max_scroll / double(y1 - y0))), 0, max_scroll);
     if (scroll != ds_music_scroll_) { ds_music_scroll_ = scroll; refresh_dalsegno_music(); }
     if (action == 1) ds_music_drag_ = false;
@@ -671,8 +648,8 @@ bool SceneRunner::touch_dalsegno_music_scroll(int action, int x, int y) {
 
 void SceneRunner::draw_dalsegno_music() {
     const bool dc3_music = is_dc3wy_profile_ || is_dc3dd_profile_;
-    const int track_count = ds_music_track_count(is_dalsegno_if_profile_, is_dc3wy_profile_, is_dc3dd_profile_);
-    const int max_scroll = ds_music_max_scroll(is_dalsegno_if_profile_, is_dc3wy_profile_, is_dc3dd_profile_);
+    const int track_count = ds_music_track_count(is_dalsegno_if_profile_, dc3_music_track_count());
+    const int max_scroll = ds_music_max_scroll(is_dalsegno_if_profile_, dc3_music_track_count(), dc3_music_visible_rows());
     const int music_sheet = is_dc3dd_profile_ ? 19 : is_dc3wy_profile_ ? 14 : is_dalsegno_if_profile_ ? 15 : 14;
     if (ds_music_titles_.size() != size_t(track_count)) return;
     if (dc3_music) {
@@ -1188,14 +1165,14 @@ bool SceneRunner::handle_dalsegno_action(const std::string& action) {
     if (!is_dc3pp_profile_ && ds_modal_buttons_.empty() && open_dalsegno_gallery(action)) return true;
     if (action == ":sidebarclose") return set_sidebar_visible(false);
     if (ds_music_active_ && action.compare(0, 8, ":dsmusic") == 0) {
-        const int max_scroll = ds_music_max_scroll(is_dalsegno_if_profile_, is_dc3wy_profile_, is_dc3dd_profile_);
+        const int max_scroll = ds_music_max_scroll(is_dalsegno_if_profile_, dc3_music_track_count(), dc3_music_visible_rows());
         if (action == ":dsmusicup" || action == ":dsmusicdown") {
             ds_music_scroll_ = std::clamp(ds_music_scroll_ + (action == ":dsmusicup" ? -1 : 1), 0, max_scroll);
         } else {
             int slot = -1;
             const char* p = action.c_str() + 8;
             auto parsed = std::from_chars(p, action.c_str() + action.size(), slot);
-            if (parsed.ec != std::errc{} || slot < 0 || slot >= ds_music_visible_rows(is_dc3wy_profile_, is_dc3dd_profile_)) return false;
+            if (parsed.ec != std::errc{} || slot < 0 || slot >= ds_music_visible_rows(dc3_music_visible_rows())) return false;
             ds_music_track_ = ds_music_scroll_ + slot;
             vm_.write_variable(99, 254, ds_music_track_);
             vm_.write_variable(7, 98, ds_music_track_);

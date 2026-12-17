@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.8.5 - 2026-12-17
+
+[Bahasa Indonesia](docs/releases/v0.8.5/id.md) | [English](docs/releases/v0.8.5/en.md)
+
+- **Cloud Save Google Drive terenkripsi (AES-256-GCM, login 1-tap)**: sinkronisasi dua arah, upload/download manual dengan pencadangan lokal otomatis, dua mode enkripsi (**Otomatis** bawaan & **Passphrase Kustom** E2EE), pilihan jaringan **Wi-Fi & Paket Data** atau **Hanya Wi-Fi**, antrean offline otomatis (`JobScheduler`) disertai notifikasi jelas saat internet bermasalah atau layanan sibuk, pindah akun tanpa menghapus save lokal, serta **`Manage cloud saves`** untuk melihat dan menghapus sebagian/semua save di Google Drive (membedakan **D.S. -Dal Segno- (All Age)** vs **D.S. -Dal Segno- (Uncensored)**).
+- **Manajemen save lokal & daftar koleksi**: menambahkan **`MANAGE` → `Delete local saves`**, **`SETTINGS` → `Delete all local saves`**, dan **`SETTINGS` → `Clear game library`** (hanya mengosongkan daftar di Arisa32 tanpa menyentuh file game & save di penyimpanan), merapikan menu `MANAGE` tanpa opsi `Rename game`, serta menambahkan kebijakan privasi bilingual [PRIVACY.md](PRIVACY.md).
+- **Optimasi native ARM NEON & struktur modul C++**: akselerasi ARM NEON bit-exact pada `blit_row_unit()` dan `blend_fade_row()`, `blit_subrect()`/`blit_chip()` *zero-allocation*, pemisahan modul `scene_dc3series.cpp`, serta opsi desktop `-DARISA32_ASAN=ON`.
+
+## 0.8.4 - 2026-12-16
+
+[Bahasa Indonesia](docs/releases/v0.8.4/id.md) | [English](docs/releases/v0.8.4/en.md)
+
+- **Seri D.C. III Fandisk (`dc3pp`, `dc3wy`, `dc3dd`)**: perbaikan koordinat/varian sprite `_B` pada save native, pembersihan status layar hitam, transisi bola-bola `EFFBREAK.CRX`/`EFF.CRX`, pengaturan ukuran font live (`18`–`22`) dengan 3 varian font ala DC2DM, perbaikan Save/Load & Backlog DC3DD, dan judul skenario sesuai patch aktif.
+- **Seri D.C. II & optimasi ukuran aplikasi**: transisi lingkaran `0D 14` saat muat save untuk DC2PC dan DC2TY, pemisahan modul Da Capo dari Dal Segno, pemuatan font bawaan langsung dari aset APK ke memori, serta kompilasi native `-Os` + `c++_static`.
+
 ## 0.8.3 - 2026-12-16
 
 [Bahasa Indonesia](docs/releases/v0.8.3/id.md) | [English](docs/releases/v0.8.3/en.md)

@@ -4,7 +4,7 @@
 
 Arisa32 adalah implementasi ulang runtime visual novel CIRCUS adv32 dalam C++17 untuk seri Da Capo dan Dal Segno. Arisa32 berjalan di Windows dengan SDL2 dan di Android dengan NativeActivity + JNI, serta membaca skrip MES, gambar CRX/CRM, dan audio XPCM langsung dari instalasi game.
 
-Arisa32 **v0.8.3** menambahkan dukungan profil khusus untuk **D.C. III P.P. ～Da Capo III Platinum Partner～**, **D.C. III With You ～Da Capo III With You～**, dan **D.C. III Dream Days ～Da Capo III Dream Days～**, memperluas efek visual partikel & transisi untuk seri **Da Capo II** dan **Da Capo III**, serta menghadirkan optimasi partikel integer dengan pilihan intensitas **Visual effect** yang ramah perangkat spek rendah. [Rilis terbaru](https://github.com/SakuraSymphonyReTranslation/arisa32/releases/tag/v0.8.3) · [Catatan rilis](docs/releases/v0.8.3/id.md) · [Riwayat versi](CHANGELOG.md)
+Arisa32 **v0.8.5** menghadirkan **Cloud Save Google Drive terenkripsi (AES-256-GCM)** dengan login 1-tap, pengelola daftar & hapus save di cloud maupun lokal, pembersihan daftar koleksi, serta optimasi komposisi grafis native **ARM NEON** dan pemisahan modul seri **D.C. III**. [Rilis terbaru](https://github.com/SakuraSymphonyReTranslation/arisa32/releases/tag/v0.8.5) · [Catatan rilis](docs/releases/v0.8.5/id.md) · [Riwayat versi](CHANGELOG.md) · [Kebijakan privasi](PRIVACY.md)
 
 > [!IMPORTANT]
 > Seluruh kode sumber, arsitektur sistem, rekayasa balik opcode MES adv32, dekoder aset, antarmuka Android/JNI, dan dokumentasi repositori ini dibuat oleh Large Language Model (LLM).

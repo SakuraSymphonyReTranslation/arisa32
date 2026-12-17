@@ -611,6 +611,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     private static boolean updateCheckedThisSession = false;
     private boolean checkingUpdate;
     private UpdateUi updateUi;
+    private CloudSaveUi cloudSaveUi;
     private AlertDialog updateOffer;
     private static final String ACTION_UPDATE = "org.dc4engine.CHECK_UPDATE";
     private SimpleDateFormat dateFormat;
@@ -718,6 +719,28 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         preferences = getSharedPreferences("launcher", MODE_PRIVATE);
         uiLanguage = preferences.getString("uiLanguage", "en");
         updateUi = new UpdateUi(this);
+        cloudSaveUi = new CloudSaveUi(new CloudSaveUi.Host() {
+            @Override public Arisa32Activity activity() { return Arisa32Activity.this; }
+            @Override public String appLanguage() { return uiLanguage; }
+            @Override public String tr(String en, String id, String jp) { return Arisa32Activity.this.tr(en, id, jp); }
+            @Override public void notifyUser(String message) { Arisa32Activity.this.notifyUser(message); }
+            @Override public void refreshLibraryIfVisible() { if (inLibrary) showLibrary(); }
+            @Override public File resolveSavesDir(GameLibrary.Entry game) throws IOException {
+                return savesDir(game, game.language);
+            }
+            @Override public String displayTitle(GameLibrary.Entry game) { return Arisa32Activity.this.displayTitle(game); }
+            @Override public List<GameLibrary.Entry> libraryEntries() {
+                return library != null ? library.entries : Collections.emptyList();
+            }
+            @Override public AlertDialog.Builder dialog() { return Arisa32Activity.this.dialog(); }
+            @Override public void showSheet(String title, LinearLayout body) {
+                if (settingsDialog != null) settingsDialog.dismiss();
+                sheet(title, body);
+            }
+            @Override public void dismissSettings() {
+                if (settingsDialog != null) { settingsDialog.dismiss(); settingsDialog = null; }
+            }
+        });
         retainSession = preferences.getBoolean("retainSession", true);
         showFps = preferences.getBoolean("showFps", true);
         textureFilter = FrameFilter.normalize(preferences.getInt(FrameFilter.PREFERENCE, FrameFilter.DEFAULT));
@@ -2369,10 +2392,50 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         });
         LinearLayout heading = new LinearLayout(this); heading.setGravity(Gravity.CENTER_VERTICAL);
         TextView title = text(tr("Game Library", "Daftar Game", "ゲーム一覧"), 24, TEXT);
-        title.setTypeface(Typeface.create("sans-serif-bold", Typeface.BOLD)); heading.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-        if (!library.entries.isEmpty()) heading.addView(button(tr("+ Add game", "+ Tambah game", "＋ 追加"), this::chooseAddMethod));
+        title.setTypeface(Typeface.create("sans-serif-bold", Typeface.BOLD));
+        heading.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout headerActions = new LinearLayout(this);
+        headerActions.setOrientation(LinearLayout.HORIZONTAL);
+        headerActions.setGravity(Gravity.CENTER_VERTICAL);
+        Button cloudBtn = cloudSaveUi != null ? cloudSaveUi.createLibraryButton() : null;
+        Button addBtn = !library.entries.isEmpty()
+                ? button(tr("+ Add game", "+ Tambah game", "＋ 追加"), this::chooseAddMethod) : null;
+        if (cloudBtn != null) headerActions.addView(cloudBtn);
+        if (addBtn != null) {
+            LinearLayout.LayoutParams addLp = new LinearLayout.LayoutParams(-2, -2);
+            if (cloudBtn != null) addLp.leftMargin = dp(8);
+            headerActions.addView(addBtn, addLp);
+        }
+        heading.addView(headerActions);
         body.addView(heading); ArisaUi.gap(body, 4);
         body.addView(text(tr("CIRCUS Visual Novel Runtime & Script VM", "Runtime Skrip & Visual Novel CIRCUS", "CIRCUS ビジュアルノベル スクリプト実行環境"), 12, MUTED));
+        LinearLayout narrowActions = new LinearLayout(this);
+        narrowActions.setOrientation(LinearLayout.HORIZONTAL);
+        narrowActions.setVisibility(View.GONE);
+        narrowActions.setPadding(0, dp(10), 0, 0);
+        body.addView(narrowActions, new LinearLayout.LayoutParams(-1, -2));
+        shell.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            int avail = r - l - shell.getPaddingLeft() - shell.getPaddingRight();
+            int colWidth = avail < dp(600) ? avail : Math.min(dp(640), (int)(avail * .64f));
+            boolean compact = colWidth < dp(430) && cloudBtn != null && addBtn != null;
+            if (compact && headerActions.getChildCount() > 0) {
+                headerActions.removeAllViews();
+                narrowActions.removeAllViews();
+                LinearLayout.LayoutParams lpLeft = new LinearLayout.LayoutParams(0, -2, 1f);
+                lpLeft.rightMargin = dp(8);
+                narrowActions.addView(cloudBtn, lpLeft);
+                narrowActions.addView(addBtn, new LinearLayout.LayoutParams(0, -2, 1f));
+                narrowActions.setVisibility(View.VISIBLE);
+            } else if (!compact && narrowActions.getChildCount() > 0) {
+                narrowActions.removeAllViews();
+                narrowActions.setVisibility(View.GONE);
+                headerActions.removeAllViews();
+                headerActions.addView(cloudBtn, new LinearLayout.LayoutParams(-2, -2));
+                LinearLayout.LayoutParams addLp = new LinearLayout.LayoutParams(-2, -2);
+                addLp.leftMargin = dp(8);
+                headerActions.addView(addBtn, addLp);
+            }
+        });
         ArisaUi.gap(body, 14);
         if (library.entries.isEmpty()) {
             LinearLayout empty = panel();
@@ -2461,6 +2524,16 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         setting(body, tr("Storage access", "Akses penyimpanan", "ストレージ権限"), tr("Required for reading external AdvData folders", "Diperlukan untuk membaca folder AdvData eksternal", "外部 AdvData 読み取りに必要"), () -> {
             if (ensureStorageAccess()) notifyUser(tr("Storage access is already enabled.", "Akses penyimpanan sudah aktif.", "ストレージへのアクセスは許可されています。"));
         });
+        setting(body, tr("Clear game library", "Hapus semua game dari koleksi", "ライブラリ一覧をクリア"),
+                tr("Remove all games from Arisa32's list only (keeps game files & saves on storage)",
+                   "Hapus daftar game di menu utama Arisa32 saja (folder game & save di penyimpanan tetap utuh)",
+                   "Arisa32の一覧からのみ全ゲームを削除（ストレージ上の本体とセーブは保持）"),
+                this::confirmClearGameLibrary);
+        setting(body, tr("Delete all local saves", "Hapus semua save lokal", "端末のセーブをすべて削除"),
+                tr("Cleanly wipe all local save files on this device (keeps games & Cloud Save)",
+                   "Hapus bersih semua save lokal di HP ini (game & Cloud Save tetap aman)",
+                   "端末内のローカルセーブをすべて削除（ゲーム本体とクラウドセーブは保持）"),
+                this::confirmDeleteAllLocalSaves);
         section(body, tr("UPDATES", "PEMBARUAN", "アップデート"));
         setting(body, tr("Auto check updates", "Cek pembaruan otomatis", "自動アップデート確認"),
                 autoCheckUpdate
@@ -2961,18 +3034,24 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
             notifyUser(tr("The selected language pack is unavailable.", "Paket bahasa yang dipilih tidak tersedia.", "選択された翻訳パックを読み取れません。")); return;
         }
         if (initialized || renderThread != null) leaveGame(false);
-        // Emulate Japanese system environment (Locale Emulator)
-        Locale.setDefault(Locale.JAPAN);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            Locale.setDefault(Locale.Category.DISPLAY, Locale.JAPAN);
-            Locale.setDefault(Locale.Category.FORMAT, Locale.JAPAN);
-        }
-        selected = game; inLibrary = false; initializationFailed = false; surfaceReady = false;
-        stretchToScreen = game.stretchToScreen;
-        lastLineSerial = -1; wasEnded = wasRevealed = choiceNotified = false; pickerLatestFile = pickerLatestCopy = null;
-        createGameSurface();
+        Runnable proceed = () -> {
+            // Emulate Japanese system environment (Locale Emulator)
+            Locale.setDefault(Locale.JAPAN);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                Locale.setDefault(Locale.Category.DISPLAY, Locale.JAPAN);
+                Locale.setDefault(Locale.Category.FORMAT, Locale.JAPAN);
+            }
+            selected = game; inLibrary = false; initializationFailed = false; surfaceReady = false;
+            stretchToScreen = game.stretchToScreen;
+            lastLineSerial = -1; wasEnded = wasRevealed = choiceNotified = false; pickerLatestFile = pickerLatestCopy = null;
+            createGameSurface();
+        };
+        if (cloudSaveUi != null) cloudSaveUi.checkBeforeLaunch(game, proceed);
+        else proceed.run();
     }
     private void leaveGame(boolean show) {
+        final GameLibrary.Entry closingGame = selected;
+        final File closingSaves = activeSaveDir;
         quitAfterMenuVoice = false;
         if (navigation != null) { navigation.dispose(); navigation = null; }
         stopRendering(!isDcpc());
@@ -2987,6 +3066,9 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         if (surface != null) { surface.setVisibility(View.GONE); surface = null; }
         if (gameLayout != null) { gameLayout.removeAllViews(); gameLayout = null; }
         if (show) showLibrary();
+        if (show && cloudSaveUi != null && closingGame != null && closingSaves != null) {
+            cloudSaveUi.onGameClosed(closingGame, closingSaves);
+        }
     }
     private void showLaunchOverlay(String error) {
         if (gameLayout == null || inLibrary || destroyed) return;
@@ -3245,48 +3327,261 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     }
     private void showGameSettings(GameLibrary.Entry game) {
         String profileId = game.profile().getId();
-        boolean hasFontSize = supportsDialogueFontSize(profileId);
-        ArrayList<String> items = new ArrayList<>(Arrays.asList(tr("Game language: ", "Bahasa game: ", "ゲーム言語：") + contentName(game.language),
-                        tr("Import language pack", "Impor paket bahasa", "翻訳パックを追加"),
-                        tr("Choose dialogue font", "Pilih font dialog", "台詞フォントを選択"),
-                        tr("Import font (.ttf / .otf / .ttc)", "Impor font (.ttf / .otf / .ttc)", "フォントを追加（.ttf / .otf / .ttc）"),
-                        tr("Export saves", "Ekspor simpanan", "セーブをエクスポート"),
-                        tr("Import saves", "Impor simpanan", "セーブをインポート"),
-                        tr("Rename game", "Ubah nama game", "ゲーム名を変更"),
-                        tr("Remove from library", "Hapus dari koleksi", "ライブラリから削除")));
-        if (hasFontSize) {
-            items.add(4, tr("Dialogue font size: ", "Ukuran font dialog: ", "台詞フォントサイズ：")
-                    + game.fontSize);
+        ArrayList<String> labels = new ArrayList<>();
+        ArrayList<Runnable> actions = new ArrayList<>();
+        addManageItem(labels, actions,
+                tr("Game language: ", "Bahasa game: ", "ゲーム言語：") + contentName(game.language),
+                () -> chooseContent(game));
+        addManageItem(labels, actions,
+                tr("Import language pack", "Impor paket bahasa", "翻訳パックを追加"),
+                () -> chooseOverlayLanguage(game));
+        addManageItem(labels, actions,
+                tr("Choose dialogue font", "Pilih font dialog", "台詞フォントを選択"),
+                () -> chooseFont(game));
+        addManageItem(labels, actions,
+                tr("Import font (.ttf / .otf / .ttc)", "Impor font (.ttf / .otf / .ttc)", "フォントを追加（.ttf / .otf / .ttc）"),
+                () -> { documentGame = game; pickDocument(PICK_FONT, "*/*", null); });
+        if (supportsDialogueFontSize(profileId)) {
+            addManageItem(labels, actions,
+                    tr("Dialogue font size: ", "Ukuran font dialog: ", "台詞フォントサイズ：") + game.fontSize,
+                    () -> chooseDialogueFontSize(game));
         }
-        final boolean supportsVfx = supportsVisualEffects(profileId);
-        final int visualEffectIndex = supportsVfx ? (hasFontSize ? 5 : items.size()) : -1;
-        if (supportsVfx)
-            items.add(visualEffectIndex, visualEffectTitle() + ": " + visualEffectLevelName(game.visualEffectLevel));
-        final int fullscreenIndex = items.size();
-        items.add(fullscreenTitle() + ": " + fullscreenName(game.fullscreen));
-        final int screenModeIndex = items.size();
-        items.add(screenModeTitle() + ": " + screenModeName(game.stretchToScreen));
-        final int cursorIndex = items.size();
-        items.add(cursorTitle() + ": " + fullscreenName(game.cursorEnabled));
+        if (supportsVisualEffects(profileId)) {
+            addManageItem(labels, actions,
+                    visualEffectTitle() + ": " + visualEffectLevelName(game.visualEffectLevel),
+                    () -> chooseVisualEffect(game));
+        }
+        addManageItem(labels, actions,
+                fullscreenTitle() + ": " + fullscreenName(game.fullscreen),
+                () -> chooseFullscreen(game));
+        addManageItem(labels, actions,
+                screenModeTitle() + ": " + screenModeName(game.stretchToScreen),
+                () -> chooseScreenMode(game));
+        addManageItem(labels, actions,
+                cursorTitle() + ": " + fullscreenName(game.cursorEnabled),
+                () -> chooseCursorMode(game));
+        if (cloudSaveUi != null) {
+            addManageItem(labels, actions,
+                    tr("Cloud Save (Google Drive)", "Cloud Save (Google Drive)", "クラウドセーブ（Googleドライブ）"),
+                    () -> cloudSaveUi.showGameCloudDialog(game));
+        }
+        addManageItem(labels, actions,
+                tr("Export saves", "Ekspor simpanan", "セーブをエクスポート"),
+                () -> chooseSaveExport(game));
+        addManageItem(labels, actions,
+                tr("Import saves", "Impor simpanan", "セーブをインポート"),
+                () -> confirmImport(game));
+        addManageItem(labels, actions,
+                tr("Delete local saves", "Hapus save lokal", "ローカルセーブを削除"),
+                () -> confirmDeleteLocalSaves(game));
+        addManageItem(labels, actions,
+                tr("Remove from library", "Hapus dari koleksi", "ライブラリから削除"),
+                () -> removeGame(game));
+
         settingsDialog = dialog().setTitle(displayTitle(game))
-                .setItems(items.toArray(new String[0]), (d, which) -> {
-                    if (which == cursorIndex) { chooseCursorMode(game); return; }
-                    if (which == screenModeIndex) { chooseScreenMode(game); return; }
-                    if (which == fullscreenIndex) { chooseFullscreen(game); return; }
-                    if (hasFontSize && which == 4) { chooseDialogueFontSize(game); return; }
-                    if (which == visualEffectIndex) { chooseVisualEffect(game); return; }
-                    if (hasFontSize && which > 5) which -= 2;
-                    switch (which) {
-                        case 0: chooseContent(game); break;
-                        case 1: chooseOverlayLanguage(game); break;
-                        case 2: chooseFont(game); break;
-                        case 3: documentGame = game; pickDocument(PICK_FONT, "*/*", null); break;
-                        case 4: chooseSaveExport(game); break;
-                        case 5: confirmImport(game); break;
-                        case 6: renameGame(game); break;
-                        case 7: removeGame(game); break;
-                    }
+                .setItems(labels.toArray(new String[0]), (d, which) -> {
+                    if (which >= 0 && which < actions.size()) actions.get(which).run();
                 }).show();
+    }
+
+    private static void addManageItem(ArrayList<String> labels, ArrayList<Runnable> actions,
+                                      String label, Runnable action) {
+        labels.add(label);
+        actions.add(action);
+    }
+
+    private void confirmDeleteLocalSaves(GameLibrary.Entry game) {
+        if (game == null) return;
+        String title = displayTitle(game);
+        settingsDialog = dialog()
+                .setTitle(tr("Delete local saves?", "Hapus save lokal?", "ローカルセーブを削除しますか？"))
+                .setMessage(tr(
+                        "Cleanly delete all local save files for " + title + " on this device?\n\n"
+                                + "Your game files and Google Drive Cloud Saves will NOT be deleted. "
+                                + "You can start fresh or restore from Cloud Save anytime.",
+                        "Hapus bersih semua berkas save lokal untuk " + title + " di HP ini?\n\n"
+                                + "Berkas game utama dan Cloud Save di Google Drive TIDAK ikut terhapus. "
+                                + "Kamu bisa mulai dari awal atau unduh ulang dari Cloud Save kapan saja.",
+                        title + " の端末内ローカルセーブをすべて削除しますか？\n\n"
+                                + "ゲーム本体や Google ドライブのクラウドセーブは削除されません。"))
+                .setPositiveButton(tr("Delete", "Hapus", "削除"), (d, w) -> runDeleteLocalSaves(game))
+                .setNegativeButton(tr("Cancel", "Batal", "キャンセル"), null)
+                .show();
+    }
+
+    private void runDeleteLocalSaves(GameLibrary.Entry game) {
+        final String title = displayTitle(game);
+        final int[] removed = {0};
+        runFileTask(tr("Deleting local saves…", "Menghapus save lokal…", "ローカルセーブを削除中…"), () -> {
+            removed[0] = deleteLocalSavesForGame(game);
+        }, () -> {
+            notifyUser(removed[0] > 0
+                    ? tr("Deleted " + removed[0] + " local save file(s) for " + title + ".",
+                         removed[0] + " berkas save lokal untuk " + title + " berhasil dihapus bersih.",
+                         title + " のローカルセーブ " + removed[0] + " 件を削除しました。")
+                    : tr("No local save files found for " + title + ".",
+                         "Tidak ada berkas save lokal ditemukan untuk " + title + ".",
+                         title + " のローカルセーブは見つかりませんでした。"));
+            if (inLibrary) showLibrary();
+        });
+    }
+
+    private void confirmClearGameLibrary() {
+        if (library == null || library.entries.isEmpty()) {
+            notifyUser(tr("Game library is already empty.",
+                    "Daftar koleksi game sudah kosong.", "ライブラリ一覧はすでに空です。"));
+            return;
+        }
+        int count = library.entries.size();
+        settingsDialog = dialog()
+                .setTitle(tr("Clear game library?", "Hapus semua game dari koleksi?", "ライブラリ一覧をクリアしますか？"))
+                .setMessage(tr(
+                        "Remove all " + count + " game(s) from Arisa32's main list?\n\n"
+                                + "Your game folders on storage, local saves, and Google Drive Cloud Saves will NOT be deleted — you can scan and add them back anytime.",
+                        "Hapus semua " + count + " game dari daftar menu utama Arisa32?\n\n"
+                                + "Folder game di penyimpanan lokal, save lokal, dan Cloud Save di Google Drive TIDAK ikut terhapus — kamu bisa scan ulang kapan saja.",
+                        "Arisa32のメイン一覧から全 " + count + " タイトルを削除しますか？\n\n"
+                                + "端末内のゲームデータ、ローカルセーブ、クラウドセーブは削除されず、いつでも再スキャンできます。"))
+                .setPositiveButton(tr("Clear List", "Kosongkan Daftar", "一覧をクリア"), (d, w) -> clearGameLibraryOnly())
+                .setNegativeButton(tr("Cancel", "Batal", "キャンセル"), null)
+                .show();
+    }
+
+    private void clearGameLibraryOnly() {
+        if (library == null || library.entries.isEmpty()) return;
+        int count = library.entries.size();
+        library.entries.clear();
+        persistLibrary();
+        preferences.edit().remove("pausedGame").remove("pausedLanguage").apply();
+        notifyUser(tr(
+                "Cleared " + count + " game(s) from library list. Game files and saves remain on storage.",
+                count + " game dihapus dari daftar Arisa32. Berkas game & save di penyimpanan tetap aman.",
+                "一覧から " + count + " タイトルをクリアしました。ゲーム本体とセーブは保持されています。"));
+        if (inLibrary) showLibrary();
+    }
+
+    private void confirmDeleteAllLocalSaves() {
+        int gameCount = library != null ? library.entries.size() : 0;
+        settingsDialog = dialog()
+                .setTitle(tr("Delete ALL local saves?", "Hapus SEMUA save lokal?", "すべてのローカルセーブを削除しますか？"))
+                .setMessage(tr(
+                        "Cleanly delete all local save files across all " + gameCount
+                                + " game(s) and internal save folders on this device?\n\n"
+                                + "Game data (AdvData), your library list, and Google Drive Cloud Saves will NOT be deleted.",
+                        "Hapus bersih seluruh berkas save lokal dari semua " + gameCount
+                                + " game serta folder save internal di HP ini?\n\n"
+                                + "Data game (AdvData), daftar koleksi, dan Cloud Save di Google Drive TIDAK ikut terhapus.",
+                        "端末内にある全 " + gameCount + " タイトルと内部セーブフォルダのローカルセーブをすべて削除しますか？\n\n"
+                                + "ゲーム本体（AdvData）、ライブラリ一覧、Googleドライブのクラウドセーブは保持されます。"))
+                .setPositiveButton(tr("Delete All", "Hapus Semua", "すべて削除"), (d, w) -> runDeleteAllLocalSaves())
+                .setNegativeButton(tr("Cancel", "Batal", "キャンセル"), null)
+                .show();
+    }
+
+    private void runDeleteAllLocalSaves() {
+        final int[] removed = {0};
+        runFileTask(tr("Deleting all local saves…", "Menghapus semua save lokal…", "すべてのローカルセーブを削除中…"), () -> {
+            removed[0] = deleteAllLocalSavesOnDevice();
+        }, () -> {
+            notifyUser(removed[0] > 0
+                    ? tr("Deleted " + removed[0] + " local save file(s) from this device.",
+                         removed[0] + " berkas save lokal berhasil dihapus bersih dari HP ini.",
+                         "端末から " + removed[0] + " 件のローカルセーブを削除しました。")
+                    : tr("No local save files found on this device.",
+                         "Tidak ada berkas save lokal ditemukan di HP ini.",
+                         "端末内にローカルセーブは見つかりませんでした。"));
+            if (inLibrary) showLibrary();
+        });
+    }
+
+    private int deleteLocalSavesForGame(GameLibrary.Entry game) {
+        if (game == null) return 0;
+        GameProfile profile = game.profile();
+        HashSet<String> cleanedDirs = new HashSet<>();
+        int deleted = 0;
+        String[] langs = {"jp", "en", "id"};
+        for (String lang : langs) {
+            File internalDir = new File(getFilesDir(), "games/" + game.id + "/saves/" + lang);
+            deleted += cleanSaveDirOnce(internalDir, profile, cleanedDirs);
+            try {
+                File activeDir = savesDir(game, lang);
+                deleted += cleanSaveDirOnce(activeDir, profile, cleanedDirs);
+            } catch (IOException ignored) { }
+            File pause = new File(getFilesDir(), "games/" + game.id + "/pause-" + lang + ".dc4save");
+            if (pause.isFile() && pause.delete()) deleted++;
+        }
+        String pausedId = preferences.getString("pausedGame", "");
+        if (game.id != null && game.id.equals(pausedId)) {
+            preferences.edit().remove("pausedGame").remove("pausedLanguage").apply();
+        }
+        String titleId = game.gameTitle != null ? game.gameTitle.id : profile.getId();
+        deleteCloudBackupFilesForPrefix(titleId);
+        if (cloudSaveUi != null) {
+            for (String lang : langs) {
+                cloudSaveUi.manager().clearSyncStateFor(titleId, profile.getId(), lang);
+                cloudSaveUi.manager().removePending(game.id, lang);
+            }
+        }
+        return deleted;
+    }
+
+    private int deleteAllLocalSavesOnDevice() {
+        int deleted = 0;
+        if (library != null) {
+            for (GameLibrary.Entry game : new ArrayList<>(library.entries)) {
+                deleted += deleteLocalSavesForGame(game);
+            }
+        }
+        File gamesRoot = new File(getFilesDir(), "games");
+        File[] gameFolders = gamesRoot.isDirectory() ? gamesRoot.listFiles() : null;
+        if (gameFolders != null) {
+            HashSet<String> seen = new HashSet<>();
+            for (File folder : gameFolders) {
+                if (!folder.isDirectory()) continue;
+                File savesRoot = new File(folder, "saves");
+                File[] langDirs = savesRoot.isDirectory() ? savesRoot.listFiles() : null;
+                if (langDirs != null) {
+                    for (File langDir : langDirs) {
+                        deleted += cleanSaveDirOnce(langDir, null, seen);
+                    }
+                }
+                File[] children = folder.listFiles();
+                if (children != null) {
+                    for (File child : children) {
+                        if (child.isFile() && child.getName().startsWith("pause-") && child.getName().endsWith(".dc4save")) {
+                            if (child.delete()) deleted++;
+                        }
+                    }
+                }
+            }
+        }
+        File cloudBackups = new File(getFilesDir(), "cloud_backups");
+        if (cloudBackups.isDirectory()) SaveArchive.removeTree(cloudBackups);
+        preferences.edit().remove("pausedGame").remove("pausedLanguage").apply();
+        if (cloudSaveUi != null) {
+            cloudSaveUi.manager().clearPendingQueue();
+            cloudSaveUi.manager().clearAllSyncStateForCurrentAccount();
+        }
+        return deleted;
+    }
+
+    private int cleanSaveDirOnce(File dir, GameProfile profile, HashSet<String> seen) {
+        if (dir == null || !dir.isDirectory()) return 0;
+        String key;
+        try { key = dir.getCanonicalPath(); } catch (IOException e) { key = dir.getAbsolutePath(); }
+        if (!seen.add(key)) return 0;
+        return CloudSavePackager.deleteLocalSaveFiles(dir, profile);
+    }
+
+    private void deleteCloudBackupFilesForPrefix(String titleId) {
+        if (titleId == null || titleId.isEmpty()) return;
+        File backupRoot = new File(getFilesDir(), "cloud_backups");
+        File[] files = backupRoot.isDirectory() ? backupRoot.listFiles() : null;
+        if (files == null) return;
+        String prefix = CloudSavePackager.sanitizeKey(titleId) + "_";
+        for (File f : files) {
+            if (f.isFile() && f.getName().startsWith(prefix)) f.delete();
+        }
     }
 
     private String cursorTitle() {
@@ -3526,41 +3821,6 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                     d.dismiss();
                     notifyUser(tr("Font saved. Reopen the game to apply it.", "Font tersimpan. Buka ulang game untuk menerapkannya.", "フォントを保存しました。ゲームを再起動すると適用されます。"));
                 }).setNegativeButton(tr("Cancel", "Batal", "キャンセル"), null).show();
-    }
-    private void renameGame(GameLibrary.Entry game) {
-        final GameTitle[] allTitles = GameTitle.all();
-        String[] presets = new String[allTitles.length + 1];
-        for (int i = 0; i < allTitles.length; i++) {
-            presets[i] = allTitles[i].localizedTitle(uiLanguage);
-        }
-        presets[allTitles.length] = tr("Custom name…", "Nama kustom…", "カスタム名…");
-        settingsDialog = dialog().setTitle(tr("Choose title preset or edit", "Pilih preset judul atau edit", "タイトルを選択または編集"))
-                .setItems(presets, (d, which) -> {
-                    if (which < allTitles.length) {
-                        game.title = allTitles[which].displayName;
-                        persistLibrary();
-                        if (inLibrary) showLibrary();
-                    } else {
-                        showCustomRenameDialog(game);
-                    }
-                }).setNegativeButton(tr("Cancel", "Batal", "キャンセル"), null).show();
-    }
-    private void showCustomRenameDialog(GameLibrary.Entry game) {
-        EditText name = ArisaUi.input(this, tr("Game title", "Judul game", "ゲームタイトル"));
-        name.setText(displayTitle(game));
-        FrameLayout box = new FrameLayout(this);
-        box.setPadding(dp(20), dp(10), dp(20), dp(8));
-        box.addView(name, new FrameLayout.LayoutParams(-1, -2));
-        settingsDialog = dialog().setTitle(tr("Rename game", "Ubah nama game", "ゲーム名を変更")).setView(box)
-                .setPositiveButton(tr("Save", "Simpan", "保存"), (d,w) -> {
-                    String value = name.getText().toString().trim();
-                    if (!value.isEmpty()) {
-                        game.title = value.substring(0, Math.min(100, value.length()));
-                        persistLibrary();
-                        if (inLibrary) showLibrary();
-                    }
-                })
-                .setNegativeButton(tr("Cancel", "Batal", "キャンセル"), null).show();
     }
     private void removeGame(GameLibrary.Entry game) {
         if (game == null) return;
@@ -3887,6 +4147,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     }
     @Override protected void onActivityResult(int request, int result, Intent intent) {
         super.onActivityResult(request, result, intent);
+        if (cloudSaveUi != null && cloudSaveUi.handleActivityResult(request, result, intent)) return;
         if (result != RESULT_OK || intent == null || intent.getData() == null) return;
         Uri uri = intent.getData();
         GameLibrary.Entry game = documentGame;
@@ -4138,6 +4399,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         cursorWindowFocused = hasWindowFocus();
         applyFullscreen();
         if (updateUi != null) updateUi.resume();
+        if (inLibrary && cloudSaveUi != null) cloudSaveUi.onLibraryResumed();
         if (navigation != null) navigation.setActive(hasWindowFocus());
         if (moviePlaying) {
             if (movieMediaPlayer != null) {
@@ -4210,6 +4472,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
 
     @Override protected void onDestroy() {
         if (updateUi != null) updateUi.destroy();
+        if (cloudSaveUi != null) cloudSaveUi.dispose();
         if (updateOffer != null) updateOffer.dismiss();
         if (navigation != null) navigation.dispose();
         stopRendering();

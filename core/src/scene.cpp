@@ -26,6 +26,9 @@
 #include <chrono>
 #include <string_view>
 #include <utility>
+#if defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -177,53 +180,93 @@ bool read_file(const std::string& path, std::vector<uint8_t>* out) {
     return ok;
 }
 
+#if defined(__ARM_NEON)
+inline uint8x8_t neon_div255(uint16x8_t v) {
+    return vshrn_n_u16(vaddq_u16(vaddq_u16(v, vdupq_n_u16(1)), vshrq_n_u16(v, 8)), 8);
+}
+#endif
+
+void blit_row_unit(uint8_t* d, const uint8_t* s, int count, int alpha) {
+    const uint8_t* end = s + size_t(count) * 4;
+#if defined(__ARM_NEON)
+    const uint8x8_t alpha_vec = vdup_n_u8(uint8_t(alpha));
+    while (end - s >= 32) {
+        const uint8x8x4_t src_px = vld4_u8(s);
+        const uint8x8_t sa = alpha == 255 ? src_px.val[3] : neon_div255(vmull_u8(src_px.val[3], alpha_vec));
+        const uint64_t bits = vget_lane_u64(vreinterpret_u64_u8(sa), 0);
+        if (bits == 0xFFFFFFFFFFFFFFFFULL) {
+            std::memcpy(d, s, 32);
+        } else if (bits != 0) {
+            const uint8x8_t inv_sa = vmvn_u8(sa);
+            uint8x8x4_t dst_px = vld4_u8(d);
+            for (int c = 0; c < 3; ++c)
+                dst_px.val[c] = neon_div255(vmlal_u8(vmull_u8(src_px.val[c], sa), dst_px.val[c], inv_sa));
+            dst_px.val[3] = vadd_u8(sa, neon_div255(vmull_u8(dst_px.val[3], inv_sa)));
+            vst4_u8(d, dst_px);
+        }
+        s += 32;
+        d += 32;
+    }
+#endif
+    while (s < end) {
+        if (alpha == 255 && s[3] == 255) {
+            const auto* begin = s;
+            do { s += 4; } while (s < end && s[3] == 255);
+            std::memcpy(d, begin, s - begin);
+            d += s - begin;
+            continue;
+        }
+        const int sa = int(s[3]) * alpha / 255;
+        if (sa) {
+            for (int k = 0; k < 3; ++k) d[k] = uint8_t((s[k] * sa + d[k] * (255 - sa)) / 255);
+            d[3] = uint8_t(sa + int(d[3]) * (255 - sa) / 255);
+        }
+        s += 4;
+        d += 4;
+    }
+}
+
 // Pixel-centred bilinear sampling, matching the original D3D texture filtering.
-void blit(std::vector<uint8_t>* dst, int dst_w, int dst_h, int dx, int dy,
-          const Image& src, float scale, int alpha) {
-    if (!src.valid() || alpha <= 0 || scale <= 0) return;
-    int sw = int(float(src.w) * scale), sh = int(float(src.h) * scale);
+void blit_subrect(std::vector<uint8_t>* dst, int dst_w, int dst_h, int dx, int dy,
+                  const Image& src, int src_x, int src_y, int sub_w, int sub_h,
+                  float scale, int alpha) {
+    if (!src.valid() || alpha <= 0 || scale <= 0 || sub_w <= 0 || sub_h <= 0) return;
+    if (src_x < 0 || src_y < 0 || src_x + sub_w > src.w || src_y + sub_h > src.h) return;
+    const int sw = int(float(sub_w) * scale), sh = int(float(sub_h) * scale);
     if (sw <= 0 || sh <= 0) return;
-    int x0 = std::max(dx, 0), y0 = std::max(dy, 0);
-    int x1 = std::min(dx + sw, dst_w), y1 = std::min(dy + sh, dst_h);
+    const int x0 = std::max(dx, 0), y0 = std::max(dy, 0);
+    const int x1 = std::min(dx + sw, dst_w), y1 = std::min(dy + sh, dst_h);
     if (x0 >= x1 || y0 >= y1) return;
     // UI sheets and unscaled sprites need no resampling. This path is also
     // pixel-identical to the filtered path at integer, unit-scale positions.
     if (scale == 1.0f) {
+        const int row_pixels = x1 - x0;
         for (int y = y0; y < y1; ++y) {
-            const auto* s = src.rgba.data() + (size_t(y - dy) * src.w + x0 - dx) * 4;
-            const auto* end = s + (x1 - x0) * 4;
+            const auto* s = src.rgba.data() + (size_t(src_y + y - dy) * src.w + src_x + x0 - dx) * 4;
             auto* d = dst->data() + (size_t(y) * dst_w + x0) * 4;
-            while (s < end) {
-                if (alpha == 255 && s[3] == 255) {
-                    const auto* begin = s;
-                    do { s += 4; } while (s < end && s[3] == 255);
-                    std::memcpy(d, begin, s - begin);
-                    d += s - begin;
-                    continue;
-                }
-                const int sa = int(s[3]) * alpha / 255;
-                if (sa) {
-                    for (int k = 0; k < 3; ++k) d[k] = uint8_t((s[k] * sa + d[k] * (255 - sa)) / 255);
-                    d[3] = uint8_t(sa + int(d[3]) * (255 - sa) / 255);
-                }
-                s += 4; d += 4;
-            }
+            blit_row_unit(d, s, row_pixels, alpha);
         }
         return;
     }
-    const float inv = float(src.w) / float(sw);
-    const float invy = float(src.h) / float(sh);
+    const float inv = float(sub_w) / float(sw);
+    const float invy = float(sub_h) / float(sh);
     for (int y = y0; y < y1; ++y) {
         uint8_t* drow = &(*dst)[size_t(y) * dst_w * 4];
+        const float v = std::clamp((y - dy + 0.5f) * invy - 0.5f, 0.0f, float(sub_h - 1));
+        const int iy = int(v);
+        const int iy1 = std::min(iy + 1, sub_h - 1);
+        const float fy = v - iy;
+        const uint8_t* row0 = &src.rgba[(size_t(src_y + iy) * src.w + src_x) * 4];
+        const uint8_t* row1 = &src.rgba[(size_t(src_y + iy1) * src.w + src_x) * 4];
         for (int x = x0; x < x1; ++x) {
-            const float u = std::clamp((x - dx + 0.5f) * inv - 0.5f, 0.0f, float(src.w - 1));
-            const float v = std::clamp((y - dy + 0.5f) * invy - 0.5f, 0.0f, float(src.h - 1));
-            const int ix = int(u), iy = int(v);
-            const float fx = u - ix, fy = v - iy;
-            const uint8_t* p = &src.rgba[(size_t(iy) * src.w + ix) * 4];
-            const uint8_t* q = &src.rgba[(size_t(iy) * src.w + std::min(ix + 1, src.w - 1)) * 4];
-            const uint8_t* r = &src.rgba[(size_t(std::min(iy + 1, src.h - 1)) * src.w + ix) * 4];
-            const uint8_t* t = &src.rgba[(size_t(std::min(iy + 1, src.h - 1)) * src.w + std::min(ix + 1, src.w - 1)) * 4];
+            const float u = std::clamp((x - dx + 0.5f) * inv - 0.5f, 0.0f, float(sub_w - 1));
+            const int ix = int(u);
+            const int ix1 = std::min(ix + 1, sub_w - 1);
+            const float fx = u - ix;
+            const uint8_t* p = row0 + size_t(ix) * 4;
+            const uint8_t* q = row0 + size_t(ix1) * 4;
+            const uint8_t* r = row1 + size_t(ix) * 4;
+            const uint8_t* t = row1 + size_t(ix1) * 4;
             const float w0 = (1 - fx) * (1 - fy);
             const float w1 = fx * (1 - fy);
             const float w2 = (1 - fx) * fy;
@@ -247,6 +290,11 @@ void blit(std::vector<uint8_t>* dst, int dst_w, int dst_h, int dx, int dy,
             }
         }
     }
+}
+
+void blit(std::vector<uint8_t>* dst, int dst_w, int dst_h, int dx, int dy,
+          const Image& src, float scale, int alpha) {
+    blit_subrect(dst, dst_w, dst_h, dx, dy, src, 0, 0, src.w, src.h, scale, alpha);
 }
 
 constexpr float kClassicSceneScale = 1.2f;
@@ -6123,8 +6171,17 @@ void SceneRunner::blit_chip(const UiChip& ch, int alpha) {
         const int chip_alpha = (dc3_alpha && base_sheet == 16) ? 128 : dalsegno_window_alpha();
         alpha = alpha * chip_alpha / 255;
     }
-    if (it == images.end() || ch.w <= 0 || ch.h <= 0) return;
+    if (it == images.end() || ch.w <= 0 || ch.h <= 0 || alpha <= 0) return;
     const Image& s = it->second;
+    const bool narrow_viewport = dc2pc_ui_ || mes_.dc2pc_story_controls || mes_.dialect == dc4::MesDialect::DCPC;
+    const float scale = narrow_viewport ? 1.2f
+        : (dc2dm_ui_ || mes_.dialect == dc4::MesDialect::ClassicDM || dc4::is_dc3_version(mes_.version)) ? 1.25f : 1.0f;
+    const int dst_x = (narrow_viewport ? 160 : 0) + int(std::lround(ch.dst_x * scale));
+    const int dst_y = int(std::lround(ch.dst_y * scale));
+    if (ch.src_x >= 0 && ch.src_y >= 0 && ch.src_x + ch.w <= s.w && ch.src_y + ch.h <= s.h) {
+        blit_subrect(&frame_, kScreenW, kScreenH, dst_x, dst_y, s, ch.src_x, ch.src_y, ch.w, ch.h, scale, alpha);
+        return;
+    }
     Image piece;
     piece.w = ch.w;
     piece.h = ch.h;
@@ -6137,12 +6194,7 @@ void SceneRunner::blit_chip(const UiChip& ch, int alpha) {
         memcpy(&piece.rgba[(size_t(y) * ch.w + left) * 4],
                &s.rgba[(size_t(ch.src_y + y) * s.w + ch.src_x + left) * 4], size_t(right - left) * 4);
     }
-    const bool narrow_viewport = dc2pc_ui_ || mes_.dc2pc_story_controls || mes_.dialect == dc4::MesDialect::DCPC;
-    const float scale = narrow_viewport ? 1.2f
-        : (dc2dm_ui_ || mes_.dialect == dc4::MesDialect::ClassicDM || dc4::is_dc3_version(mes_.version)) ? 1.25f : 1.0f;
-    blit(&frame_, kScreenW, kScreenH,
-         (narrow_viewport ? 160 : 0) + int(std::lround(ch.dst_x * scale)),
-         int(std::lround(ch.dst_y * scale)), piece, scale, alpha);
+    blit(&frame_, kScreenW, kScreenH, dst_x, dst_y, piece, scale, alpha);
 }
 
 // The message window is the sheet's own background piece at its natural
@@ -6950,51 +7002,6 @@ void SceneRunner::draw_dc3_choices() {
             font_->rasterize_line(text, text_x, baseline, &frame_, kScreenW, kScreenH,
                                   float(font_size), 0xFFFFFF, false, 0x000000);
         }
-    }
-}
-
-void SceneRunner::load_dc3_sidebar() {
-    const int sheet = dc3_advmenu_sheet();
-    load_sheet(sheet, dc3_advmenu_asset());
-    sidebar_buttons_.clear();
-    ds_upper_chips_.clear();
-    ds_upper_chips_.push_back(UiChip{860, 16, 0, 544, is_dc3pp_profile_ ? 164 : 168, is_dc3pp_profile_ ? 351 : 324, sheet, true});
-    struct Entry { int y; int sy; const char* action; };
-    static constexpr Entry kPpEntries[] = {
-        {72, 544, ":ds"},
-        {108, 580, ":dl"},
-        {144, 616, ":option"},
-        {180, 652, ":sidebarwin"},
-        {216, 688, ":aatitle"},
-        {252, 724, ":sidebarclose"},
-    };
-    static constexpr Entry kDc3Entries[] = {
-        {72, 544, ":ds"},
-        {108, 580, ":dl"},
-        {144, 616, ":option"},
-        {180, 652, ":sidebarwin"},
-        {216, 688, ":aatitle"},
-        {252, 724, ":sidebarclose"},
-    };
-    const Entry* entries = is_dc3pp_profile_ ? kPpEntries : kDc3Entries;
-    const size_t entry_count = is_dc3pp_profile_ ? std::size(kPpEntries) : std::size(kDc3Entries);
-    const int sx0 = is_dc3pp_profile_ ? 164 : 169;
-    const int sx1 = is_dc3pp_profile_ ? 316 : 321;
-    const int sx2 = is_dc3pp_profile_ ? 468 : 473;
-    const int cw = is_dc3pp_profile_ ? 152 : 151;
-    const int ch = is_dc3pp_profile_ ? 36 : 35;
-    for (size_t i = 0; i < entry_count; ++i) {
-        const auto& entry = entries[i];
-        UiButton b;
-        b.x = int(std::lround(872 * 1.25));
-        b.y = int(std::lround(entry.y * 1.25));
-        b.w = int(std::lround(152 * 1.25));
-        b.h = int(std::lround(36 * 1.25));
-        b.action = entry.action;
-        b.state[0] = UiChip{872, entry.y, sx0, entry.sy, cw, ch, sheet, true};
-        b.state[1] = UiChip{872, entry.y, sx1, entry.sy, cw, ch, sheet, true};
-        b.state[2] = UiChip{872, entry.y, sx2, entry.sy, cw, ch, sheet, true};
-        sidebar_buttons_.push_back(b);
     }
 }
 

@@ -465,6 +465,11 @@ void particle_intensity_levels(const fs::path& root) {
         scene.set_variable(99, 10, 1); scene.draw(-1);
         CHECK(count_lit(scene) == px_high);
     }
+    // Verify NEON divide_by_255 formula is bit-exact against integer division over [0, 255*255].
+    for (uint32_t v = 0; v <= 255u * 255u; ++v) {
+        const uint32_t approx = (v + 1u + (v >> 8)) >> 8;
+        CHECK(approx == v / 255u);
+    }
 }
 } // namespace
 

@@ -23,7 +23,7 @@ set(DC4_CORE_SRC
     ${DC4_CORE}/src/audio.cpp
     ${DC4_CORE}/src/scene_audio.cpp
     ${DC4_CORE}/src/scene.cpp
-    ${DC4_CORE}/src/scene_dacapo.cpp
+    ${DC4_CORE}/src/scene_dc3series.cpp
     ${DC4_CORE}/src/scene_dalsegno.cpp
     ${DC4_CORE}/src/scene_sprite_motion.cpp
     ${DC4_CORE}/src/scene_dc4_effects.cpp

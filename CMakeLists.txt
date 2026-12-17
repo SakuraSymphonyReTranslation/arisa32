@@ -5,6 +5,16 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+option(ARISA32_ASAN "Enable AddressSanitizer for desktop builds" OFF)
+if(ARISA32_ASAN)
+    if(MSVC)
+        add_compile_options(/fsanitize=address)
+    else()
+        add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
+        add_link_options(-fsanitize=address,undefined)
+    endif()
+endif()
+
 if(MSVC)
     add_compile_options(/utf-8)
     add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
@@ -21,7 +31,7 @@ add_library(arisa32_core STATIC
     core/src/circus_vq.cpp
     core/src/bgm.cpp
     core/src/scene.cpp
-    core/src/scene_dacapo.cpp
+    core/src/scene_dc3series.cpp
     core/src/scene_dalsegno.cpp
     core/src/scene_sprite_motion.cpp
     core/src/scene_dc4_effects.cpp

@@ -32,6 +32,30 @@ void blend_mask_row(uint8_t* dst, const uint8_t* old, const uint8_t* mask, int t
     }
 }
 
+void blend_fade_row(uint8_t* dst, const uint8_t* old, int old_alpha) {
+    if (old_alpha <= 0) return;
+    if (old_alpha >= 255) {
+        for (int x = 0; x < kScreenW; x += 8, dst += 32, old += 32) {
+            auto result = vld4_u8(dst);
+            const auto source = vld4_u8(old);
+            result.val[0] = source.val[0];
+            result.val[1] = source.val[1];
+            result.val[2] = source.val[2];
+            vst4_u8(dst, result);
+        }
+        return;
+    }
+    const uint8x8_t a = vdup_n_u8(uint8_t(old_alpha));
+    const uint8x8_t inv_a = vdup_n_u8(uint8_t(255 - old_alpha));
+    for (int x = 0; x < kScreenW; x += 8, dst += 32, old += 32) {
+        auto result = vld4_u8(dst);
+        const auto source = vld4_u8(old);
+        for (int c = 0; c < 3; ++c)
+            result.val[c] = divide_by_255(vmlal_u8(vmull_u8(source.val[c], a), result.val[c], inv_a));
+        vst4_u8(dst, result);
+    }
+}
+
 void whiten_eight(uint8_t* dst, uint8x8_t coverage) {
     auto out = vld4_u8(dst);
     for (int c = 0; c < 3; ++c) {
@@ -954,7 +978,14 @@ void SceneRunner::draw_transition(uint8_t* dst) {
     const bool masked = transition_kind_ == 21 && mask_.valid();
     const int threshold = int(std::lround(255 - 510 * t));
     const int fade_alpha = int(std::lround(255 * (1 - t)));
+    if (!masked && fade_alpha <= 0) return;
 #if defined(__ARM_NEON)
+    if (!masked) {
+        for (int y = 0; y < kScreenH; ++y)
+            blend_fade_row(dst + size_t(y) * kScreenW * 4,
+                           transition_snap_.data() + size_t(y) * kScreenW * 4, fade_alpha);
+        return;
+    }
     if (masked && mask_.w >= kScreenW && mask_.h >= kScreenH) {
         for (int y = 0; y < kScreenH; ++y)
             blend_mask_row(dst + size_t(y) * kScreenW * 4, transition_snap_.data() + size_t(y) * kScreenW * 4,

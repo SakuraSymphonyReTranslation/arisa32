@@ -20,7 +20,86 @@ constexpr int kDc3ppMusicCount = 80;
 constexpr int kDc3ppMusicVisible = 14;
 constexpr int kDc3ppMusicMaxScroll = kDc3ppMusicCount - kDc3ppMusicVisible;
 
+// DC3WY: 74 Music Mode tracks matching AdvData/MUSIC/NNN.pcm.
+constexpr int kDc3wyMusicBgmIds[] = {
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15, 16, 17, 18, 19, 20, 21,
+    22, 23, 24, 25, 27, 29, 30, 31, 32, 33, 34, 35, 36, 40, 80, 81, 83, 84, 85, 110,
+    111, 116, 129, 142, 143, 144, 149, 150, 151, 152, 153, 154, 156, 158, 159, 162, 163, 170, 174, 175,
+    176, 177, 199, 260, 261, 262, 263, 264, 265, 270, 271, 272, 273, 274
+};
+// DC3DD: 88 Music Mode tracks matching AdvData/MUSIC/NNN.pcm.
+constexpr int kDc3ddMusicBgmIds[] = {
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15, 16, 17, 18, 19, 20, 21,
+    22, 23, 27, 28, 29, 31, 32, 33, 34, 35, 36, 40, 80, 81, 82, 83, 84, 85, 109, 110,
+    112, 113, 115, 116, 121, 122, 130, 131, 132, 133, 134, 136, 138, 142, 143, 144, 146, 148, 149, 150,
+    151, 152, 153, 155, 156, 160, 162, 163, 173, 175, 176, 178, 184, 185, 187, 188, 191, 193, 199, 260,
+    261, 262, 263, 265, 280, 281, 282, 283
+};
+
 }  // namespace
+
+int SceneRunner::dc3_music_track_count() const {
+    if (is_dc3wy_profile_) return int(std::size(kDc3wyMusicBgmIds));
+    if (is_dc3dd_profile_) return int(std::size(kDc3ddMusicBgmIds));
+    return 0;
+}
+
+int SceneRunner::dc3_music_visible_rows() const {
+    return (is_dc3wy_profile_ || is_dc3dd_profile_) ? 8 : 0;
+}
+
+int SceneRunner::dc3_music_bgm_id(int track) const {
+    if (is_dc3wy_profile_) {
+        const int clamped = std::clamp(track, 0, int(std::size(kDc3wyMusicBgmIds)) - 1);
+        return kDc3wyMusicBgmIds[clamped];
+    }
+    if (is_dc3dd_profile_) {
+        const int clamped = std::clamp(track, 0, int(std::size(kDc3ddMusicBgmIds)) - 1);
+        return kDc3ddMusicBgmIds[clamped];
+    }
+    return 0;
+}
+
+bool SceneRunner::dc3_scene_prefix_matches(const std::string& script) const {
+    if (is_dc3pp_profile_) return script.rfind("dc3pp_", 0) == 0;
+    if (is_dc3wy_profile_) return script.rfind("wy_", 0) == 0;
+    if (is_dc3dd_profile_) return script.rfind("dd_", 0) == 0;
+    return false;
+}
+
+void SceneRunner::load_dc3_sidebar() {
+    const int sheet = dc3_advmenu_sheet();
+    load_sheet(sheet, dc3_advmenu_asset());
+    sidebar_buttons_.clear();
+    ds_upper_chips_.clear();
+    ds_upper_chips_.push_back(UiChip{860, 16, 0, 544, is_dc3pp_profile_ ? 164 : 168, is_dc3pp_profile_ ? 351 : 324, sheet, true});
+    struct Entry { int y; int sy; const char* action; };
+    static constexpr Entry kEntries[] = {
+        {72, 544, ":ds"},
+        {108, 580, ":dl"},
+        {144, 616, ":option"},
+        {180, 652, ":sidebarwin"},
+        {216, 688, ":aatitle"},
+        {252, 724, ":sidebarclose"},
+    };
+    const int sx0 = is_dc3pp_profile_ ? 164 : 169;
+    const int sx1 = is_dc3pp_profile_ ? 316 : 321;
+    const int sx2 = is_dc3pp_profile_ ? 468 : 473;
+    const int cw = is_dc3pp_profile_ ? 152 : 151;
+    const int ch = is_dc3pp_profile_ ? 36 : 35;
+    for (const auto& entry : kEntries) {
+        UiButton b;
+        b.x = int(std::lround(872 * 1.25));
+        b.y = int(std::lround(entry.y * 1.25));
+        b.w = int(std::lround(152 * 1.25));
+        b.h = int(std::lround(36 * 1.25));
+        b.action = entry.action;
+        b.state[0] = UiChip{872, entry.y, sx0, entry.sy, cw, ch, sheet, true};
+        b.state[1] = UiChip{872, entry.y, sx1, entry.sy, cw, ch, sheet, true};
+        b.state[2] = UiChip{872, entry.y, sx2, entry.sy, cw, ch, sheet, true};
+        sidebar_buttons_.push_back(b);
+    }
+}
 
 void SceneRunner::start_dc3_break(int parameter) {
     if (!animation_enabled_ || !effects_enabled_ || !visual_effects_enabled_) return;

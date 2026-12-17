@@ -793,6 +793,10 @@ private:
     int ds_music_playlist_var() const;
     void set_ds_music_playlist_var(int value);
     int ds_gallery_mask_slot() const;
+    int dc3_music_track_count() const;
+    int dc3_music_visible_rows() const;
+    int dc3_music_bgm_id(int track) const;
+    bool dc3_scene_prefix_matches(const std::string& script) const;
     void draw_dc3pp_pub_viewer();
     bool touch_dc3pp_pub_viewer(int action, int x, int y, std::string* triggered_action);
     void update_dc3pp_pub_viewer(uint32_t elapsed_ms);
