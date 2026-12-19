@@ -96,6 +96,7 @@ public:
     // Only emulator-owned profile files may be passed here.
     bool load_profile(const std::string& path, std::string* error = nullptr);
     bool load_system_dat(const std::string& path, std::string* error = nullptr);
+    bool save_system_dat(const std::string& path, std::string* error = nullptr) const;
     bool save_profile(const std::string& path, std::string* error = nullptr) const;
     bool profile_requires_save() const;
     void mark_cg_seen(const std::string& asset);

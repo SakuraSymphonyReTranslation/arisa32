@@ -105,7 +105,7 @@ void SceneRunner::start_dc3_break(int parameter) {
     if (!animation_enabled_ || !effects_enabled_ || !visual_effects_enabled_) return;
     constexpr int atlas_tile = DsBreakTransition::tile_size;
     constexpr int ticks = DsBreakTransition::ticks;
-    const char* atlas_name = is_dc3pp_profile_ ? "system/eff.crx" : "system/effbreak.crx";
+    const char* atlas_name = (is_dc3pp_profile_ || dc2dm_ui_) ? "system/eff.crx" : "system/effbreak.crx";
     if (!load_grp_crx(atlas_name, &ds_break_.atlas, nullptr) ||
         ds_break_.atlas.w < atlas_tile * ticks || ds_break_.atlas.h < atlas_tile) return;
     if (frame_.size() != size_t(kScreenW) * kScreenH * 4) return;
@@ -114,8 +114,9 @@ void SceneRunner::start_dc3_break(int parameter) {
     ds_break_.elapsed_ms = 0;
     ds_break_.parameter = parameter;
     ds_break_.pending_script.clear();
-    // DC3WY/DC3DD run natively at 1024x576 (32x18 grid of 32px tiles), scaled 1.25x to 1280x720 (40px cells).
-    const int cell = (is_dc3wy_profile_ || is_dc3dd_profile_) ? 40 : atlas_tile;
+    // DC2DM / DC3PP / DC3WY / DC3DD run natively at 1024x576 (32x18 grid of 32px tiles),
+    // scaled 1.25x to 1280x720 (40px cells).
+    const int cell = (is_dc3_profile_ || dc2dm_ui_) ? 40 : atlas_tile;
     ds_break_.cell_size = cell;
     const int columns = kScreenW / cell;
     const int rows = (kScreenH + cell - 1) / cell;
@@ -201,14 +202,12 @@ void SceneRunner::draw_dc3_break() {
 void SceneRunner::exit_dc3_replay_with_break() {
     const std::string replay_end = data_ +
         ((is_dc3wy_profile_ || is_dc3dd_profile_) ? "/MES/sce_end.mes" : "/MES/sc_end.mes");
-    if (is_dc3wy_profile_ || is_dc3dd_profile_) {
-        if (audio_) audio_->stop_group(dc4::AudioGroup::Bgm, 350);
-        draw(-1);
-        start_dc3_break(4);
-        if (ds_break_.active()) {
-            ds_break_.pending_script = replay_end;
-            return;
-        }
+    if (audio_) audio_->stop_group(dc4::AudioGroup::Bgm, 350);
+    draw(-1);
+    start_dc3_break(4);
+    if (ds_break_.active()) {
+        ds_break_.pending_script = replay_end;
+        return;
     }
     if (load_script(replay_end)) advance_to_next_text();
 }

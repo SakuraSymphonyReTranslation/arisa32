@@ -963,6 +963,26 @@ int main(int argc,char** argv) {
     native.back()=0; native[0x18]=4; write_bytes(native_path,native);
     CHECK(!imported.load_system_dat(native_path,&error)); CHECK(imported.variable(100,0)==0);
     CHECK(restored.load_profile(profile.string(),&error)); CHECK(restored.variable(100,2)==1);
+    // Partial progress save_system_dat round-trip: rainy title stays active until bank100[0]==1,
+    // and only the unlocked subset of CGs/scenes/BGM is persisted in native 0x738 system.dat.
+    dc4ui::SystemMenu partial; CHECK(partial.load(data,&error));
+    partial.set_variable(100,1,1);
+    partial.set_variable(97,0,1); partial.set_variable(97,5,1);
+    partial.set_variable(98,0,1); partial.set_variable(98,2,1);
+    partial.set_variable(96,1,1);
+    CHECK(partial.save_system_dat(native_path,&error));
+    CHECK(std::filesystem::file_size(native_path)==0x738);
+    dc4ui::SystemMenu partial_loaded; CHECK(partial_loaded.load(data,&error));
+    CHECK(partial_loaded.load_system_dat(native_path,&error));
+    CHECK(partial_loaded.variable(100,0)==0 && partial_loaded.variable(100,1)==1 && partial_loaded.variable(100,2)==0);
+    CHECK(partial_loaded.variable(97,0)==1 && partial_loaded.variable(97,1)==0 && partial_loaded.variable(97,5)==1);
+    CHECK(partial_loaded.variable(98,0)==1 && partial_loaded.variable(98,1)==0 && partial_loaded.variable(98,2)==1);
+    CHECK(partial_loaded.variable(96,1)==1 && partial_loaded.variable(96,2)==0);
+    CHECK(capture(partial_loaded,nullptr)==rainy);
+    partial_loaded.open(Page::Gallery);
+    CHECK(has(partial_loaded,"cg0") && !has(partial_loaded,"cg1") && has(partial_loaded,"cg5"));
+    partial_loaded.open(Page::Scenes);
+    CHECK(has(partial_loaded,"sce0") && !has(partial_loaded,"sce1") && has(partial_loaded,"sce2"));
     std::filesystem::remove(native_path);
     std::filesystem::remove(profile);
 

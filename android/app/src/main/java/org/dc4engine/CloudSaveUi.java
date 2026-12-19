@@ -540,6 +540,18 @@ final class CloudSaveUi {
                     promptPassphraseForAction(e.getMessage(),
                             pass -> runDownload(game, savesDir, pass, mergeReadLines, afterSuccess));
                 });
+            } catch (CloudSyncManager.NoExactBackupException e) {
+                host.activity().runOnUiThread(() -> {
+                    syncBusy = false;
+                    if (!e.alternateLanguages.isEmpty()) {
+                        offerAlternateLanguageRestore(game, savesDir, e.alternateLanguages, passphrase, mergeReadLines, afterSuccess);
+                    } else {
+                        host.notifyUser(host.tr(
+                                "No cloud save backup found for " + host.displayTitle(game) + ".",
+                                "Tidak ada cadangan cloud untuk " + host.displayTitle(game) + ".",
+                                host.displayTitle(game) + " のクラウドバックアップが見つかりません。"));
+                    }
+                });
             } catch (IOException e) {
                 host.activity().runOnUiThread(() -> {
                     syncBusy = false;
@@ -547,6 +559,84 @@ final class CloudSaveUi {
                 });
             }
         }, "arisa32-cloud-download").start();
+    }
+
+    private void offerAlternateLanguageRestore(GameLibrary.Entry game, File savesDir,
+                                               List<CloudSyncManager.RemoteBackupInfo> alternates,
+                                               char[] passphrase, boolean mergeReadLines, Runnable afterSuccess) {
+        if (alternates.size() == 1) {
+            CloudSyncManager.RemoteBackupInfo alt = alternates.get(0);
+            String activeBadge = game.language != null ? game.language.toUpperCase(Locale.ROOT) : "JP";
+            String altBadge = alt.languageBadge().isEmpty() ? "?" : alt.languageBadge();
+            host.dialog()
+                    .setTitle(host.tr("Restore from [" + altBadge + "] Backup?",
+                            "Pulihkan dari Backup [" + altBadge + "]?",
+                            "[" + altBadge + "] バックアップから復元しますか？"))
+                    .setMessage(host.tr(
+                            "No backup found for " + host.displayTitle(game) + " [" + activeBadge + "], "
+                                    + "but a [" + altBadge + "] backup exists (" + formatBackupMeta(alt) + ").\n\n"
+                                    + "Destination:\n" + savesDir.getAbsolutePath(),
+                            "Backup untuk " + host.displayTitle(game) + " [" + activeBadge + "] tidak ditemukan, "
+                                    + "tetapi ditemukan backup [" + altBadge + "] (" + formatBackupMeta(alt) + ").\n\n"
+                                    + "Folder tujuan:\n" + savesDir.getAbsolutePath(),
+                            host.displayTitle(game) + " [" + activeBadge + "] のバックアップはありませんが、[" + altBadge
+                                    + "] のバックアップが見つかりました（" + formatBackupMeta(alt) + "）。復元しますか？"))
+                    .setPositiveButton(host.tr("Restore", "Pulihkan", "復元"),
+                            (d, w) -> runDownloadSpecific(alt, game, savesDir, passphrase, mergeReadLines, afterSuccess))
+                    .setNegativeButton(host.tr("Cancel", "Batal", "キャンセル"), null)
+                    .show();
+            return;
+        }
+        String[] labels = new String[alternates.size()];
+        for (int i = 0; i < alternates.size(); i++) {
+            labels[i] = formatBackupMeta(alternates.get(i));
+        }
+        host.dialog()
+                .setTitle(host.tr("Choose Backup to Restore", "Pilih Backup untuk Dipulihkan", "復元するバックアップを選択"))
+                .setItems(labels, (d, which) -> runDownloadSpecific(
+                        alternates.get(which), game, savesDir, passphrase, mergeReadLines, afterSuccess))
+                .setNegativeButton(host.tr("Cancel", "Batal", "キャンセル"), null)
+                .show();
+    }
+
+    private void runDownloadSpecific(CloudSyncManager.RemoteBackupInfo backup, GameLibrary.Entry game, File savesDir,
+                                     char[] passphrase, boolean mergeReadLines, Runnable afterSuccess) {
+        if (syncBusy) {
+            host.notifyUser(host.tr("Cloud sync is already running.", "Sinkronisasi sedang berjalan.", "同期処理中です。"));
+            return;
+        }
+        syncBusy = true;
+        host.notifyUser(host.tr("Restoring saves from Google Drive…", "Memulihkan save dari Google Drive…", "Googleドライブから復元中…"));
+        new Thread(() -> {
+            try {
+                CloudSyncManager.SyncResult res = manager.downloadSpecificBackup(
+                        backup, savesDir, titleIdFor(game), game.profile(), game.language, passphrase, mergeReadLines);
+                manager.removePending(game.id, game.language);
+                host.activity().runOnUiThread(() -> {
+                    syncBusy = false;
+                    host.notifyUser(localizedOutcome(res));
+                    host.refreshLibraryIfVisible();
+                    if (afterSuccess != null) afterSuccess.run();
+                });
+            } catch (GoogleDriveCloudClient.ConsentRequiredException e) {
+                host.activity().runOnUiThread(() -> {
+                    syncBusy = false;
+                    pendingConsentRetry = () -> runDownloadSpecific(backup, game, savesDir, passphrase, mergeReadLines, afterSuccess);
+                    host.activity().startActivityForResult(e.consentIntent, REQUEST_DRIVE_CONSENT);
+                });
+            } catch (CloudSaveCrypto.PassphraseRequiredException | CloudSaveCrypto.WrongPassphraseException e) {
+                host.activity().runOnUiThread(() -> {
+                    syncBusy = false;
+                    promptPassphraseForAction(e.getMessage(),
+                            pass -> runDownloadSpecific(backup, game, savesDir, pass, mergeReadLines, afterSuccess));
+                });
+            } catch (IOException e) {
+                host.activity().runOnUiThread(() -> {
+                    syncBusy = false;
+                    handleActionError(null, null, e, false);
+                });
+            }
+        }, "arisa32-cloud-restore").start();
     }
 
     private void openCloudBackupsManager() {
@@ -683,6 +773,16 @@ final class CloudSaveUi {
             info.addView(ArisaUi.text(act, formatBackupMeta(item), 12, ArisaUi.MUTED));
             row.addView(info, new LinearLayout.LayoutParams(0, -2, 1f));
 
+            Button restoreBtn = ArisaUi.button(act,
+                    host.tr("Restore", "Pulihkan", "復元"), false,
+                    () -> startRestoreFromCloudList(item));
+            restoreBtn.setTextColor(ArisaUi.CYAN);
+            restoreBtn.setTextSize(12);
+            restoreBtn.setPadding(ArisaUi.dp(act, 12), ArisaUi.dp(act, 6), ArisaUi.dp(act, 12), ArisaUi.dp(act, 6));
+            LinearLayout.LayoutParams resLp = new LinearLayout.LayoutParams(-2, -2);
+            resLp.leftMargin = ArisaUi.dp(act, 8);
+            row.addView(restoreBtn, resLp);
+
             row.setOnClickListener(v -> {
                 checked[index] = !checked[index];
                 cb.setChecked(checked[index]);
@@ -719,12 +819,82 @@ final class CloudSaveUi {
 
         ArisaUi.gap(body, 8);
         body.addView(ArisaUi.text(act, host.tr(
-                "Deleting cloud saves removes them only from Google Drive. Local saves on this phone remain safe.",
-                "Menghapus save cloud hanya menghapus salinan di Google Drive. Save lokal di HP ini tetap aman.",
-                "クラウド削除はGoogleドライブ上のみ消去され、端末内のローカルセーブは保持されます。"), 12, ArisaUi.MUTED));
+                "Tap Restore to download saves into the matching game's current folder (even if renamed or moved). Deleting removes only the Google Drive copy.",
+                "Ketuk Pulihkan untuk mengunduh save ke folder game yang cocok saat ini (walau nama folder diubah atau dipindah). Hapus hanya menghapus salinan di Google Drive.",
+                "「復元」で一致するゲームの現在のフォルダへ直接復元できます（フォルダ名や場所が変わっていても自動判別）。削除はクラウド上のみ消去されます。"), 12, ArisaUi.MUTED));
 
         refreshSelectionUi.run();
         host.showSheet(host.tr("Cloud Backups", "Save di Cloud", "クラウド上のセーブ"), body);
+    }
+
+    private void startRestoreFromCloudList(CloudSyncManager.RemoteBackupInfo backup) {
+        List<GameLibrary.Entry> matches = findMatchingLibraryGames(backup);
+        String backupTitle = backup.displayTitle(host.appLanguage());
+        if (matches.isEmpty()) {
+            host.dialog()
+                    .setTitle(host.tr("Game Not in Library", "Game Belum Ada di Koleksi", "ライブラリに未登録"))
+                    .setMessage(host.tr(
+                            backupTitle + " is not in your Game Library yet.\n\n"
+                                    + "Tap + ADD GAME first to add the game folder (any folder name or location works), then tap Restore again.",
+                            backupTitle + " belum ada di daftar koleksi HP ini.\n\n"
+                                    + "Tambahkan folder game-nya dulu lewat + ADD GAME (nama folder dan lokasinya bebas), lalu ketuk Pulihkan lagi.",
+                            backupTitle + " がライブラリに登録されていません。\n\n先に「+ ADD GAME」でゲームフォルダを追加してから復元してください。"))
+                    .setPositiveButton(host.tr("OK", "Oke", "OK"), null)
+                    .show();
+            return;
+        }
+        if (matches.size() == 1) {
+            confirmRestoreIntoGame(backup, matches.get(0));
+            return;
+        }
+        String[] labels = new String[matches.size()];
+        for (int i = 0; i < matches.size(); i++) {
+            GameLibrary.Entry g = matches.get(i);
+            labels[i] = host.displayTitle(g) + "\n" + (g.path != null ? g.path : "");
+        }
+        host.dialog()
+                .setTitle(host.tr("Choose Target Game Folder", "Pilih Folder Game Tujuan", "復元先のフォルダを選択"))
+                .setItems(labels, (d, which) -> confirmRestoreIntoGame(backup, matches.get(which)))
+                .setNegativeButton(host.tr("Cancel", "Batal", "キャンセル"), null)
+                .show();
+    }
+
+    private void confirmRestoreIntoGame(CloudSyncManager.RemoteBackupInfo backup, GameLibrary.Entry game) {
+        File savesDir;
+        try {
+            savesDir = host.resolveSavesDir(game);
+        } catch (IOException e) {
+            host.notifyUser(e.getMessage());
+            return;
+        }
+        String backupTitle = backup.displayTitle(host.appLanguage());
+        host.dialog()
+                .setTitle(host.tr("Restore Cloud Save?", "Pulihkan Save dari Cloud?", "クラウドから復元しますか？"))
+                .setMessage(host.tr(
+                        "Restore " + backupTitle + " (" + formatBackupMeta(backup) + ") into:\n\n"
+                                + savesDir.getAbsolutePath()
+                                + "\n\nExisting local saves will be backed up automatically first.",
+                        "Pulihkan " + backupTitle + " (" + formatBackupMeta(backup) + ") ke folder:\n\n"
+                                + savesDir.getAbsolutePath()
+                                + "\n\nSave lokal yang ada akan dicadangkan otomatis terlebih dahulu.",
+                        backupTitle + "（" + formatBackupMeta(backup) + "）を次のフォルダへ復元します：\n\n"
+                                + savesDir.getAbsolutePath()))
+                .setPositiveButton(host.tr("Restore", "Pulihkan", "復元"), (d, w) -> {
+                    host.dismissSettings();
+                    runDownloadSpecific(backup, game, savesDir, null, false, null);
+                })
+                .setNegativeButton(host.tr("Cancel", "Batal", "キャンセル"), null)
+                .show();
+    }
+
+    private List<GameLibrary.Entry> findMatchingLibraryGames(CloudSyncManager.RemoteBackupInfo backup) {
+        List<GameLibrary.Entry> out = new ArrayList<>();
+        for (GameLibrary.Entry entry : host.libraryEntries()) {
+            if (CloudSyncManager.matchesGameIdentity(backup, titleIdFor(entry), entry.profile())) {
+                out.add(entry);
+            }
+        }
+        return out;
     }
 
     private void confirmDeleteCloudBackups(List<CloudSyncManager.RemoteBackupInfo> targets, boolean all) {

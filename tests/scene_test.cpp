@@ -1215,8 +1215,8 @@ void dc2dm_scene_regressions(const fs::path& root) {
         scene.set_pointer(x, 530, false); scene.draw(-1); CHECK(scene.frame() == disabled_frame);
         scene.set_pointer(x, 530, true); scene.draw(-1); CHECK(scene.frame() == disabled_frame);
     }
-    action = scene.hit_test(1075, 530); CHECK(action && *action == ":disabled");
-    scene.set_pointer(1075, 530, false); scene.draw(-1); CHECK(scene.frame() == disabled_frame);
+    action = scene.hit_test(1075, 530); CHECK(action && *action == ":option");
+    scene.set_pointer(1075, 530, false); scene.draw(-1); CHECK(scene.frame() != disabled_frame);
     action = scene.hit_test(850, 530); CHECK(action && *action == ":auto");
     std::vector<uint8_t> replay_snapshot;
     CHECK(scene.capture_state(&replay_snapshot));
@@ -1230,7 +1230,7 @@ void dc2dm_scene_regressions(const fs::path& root) {
         action = restored_replay.hit_test(int(control.first * 1.25) + 5, 530);
         CHECK(action && *action == ":disabled");
     }
-    action = restored_replay.hit_test(1075, 530); CHECK(action && *action == ":disabled");
+    action = restored_replay.hit_test(1075, 530); CHECK(action && *action == ":option");
     restored_replay.finish_replay();
     CHECK(restored_replay.save_load_allowed() && restored_replay.variable(9, 7) == 0);
     CHECK(restored_replay.set_sidebar_visible(true));
@@ -3577,6 +3577,15 @@ void dcpc_config_panel_regression(const fs::path& root) {
     option.words(0x52, 24, 4, 1, 2);
     option.words(0x50, 410, 76, 410, 76);
     option.words(0x52, 8, 16, 1, 6);
+    // 4-step slider (like Screen Fade Speed, var 99[12]) without kind=7 stops must keep its kind=2 bar.
+    option.words(0x4F, 400, 120, 520, 152);
+    option.string(0x3B, "menu2");
+    option.words(0x50, 410, 500, 4, 99);
+    option.words(0x52, 12, 0, 0, 5);
+    option.words(0x50, 410, 136, 410, 136);
+    option.words(0x52, 24, 4, 1, 2);
+    option.words(0x50, 410, 132, 410, 132);
+    option.words(0x52, 8, 16, 1, 6);
     option.bytes.insert(option.bytes.end(), {0x0A, 0, 0});
     option.string(0x32, "sysvoice");
     option.words(0x53, 136, 136, 0, 8);
@@ -3601,12 +3610,16 @@ void dcpc_config_panel_regression(const fs::path& root) {
     CHECK(scene.handle_slider_touch(0, 663, 96));
     CHECK(scene.handle_slider_touch(1, 663, 96));
     CHECK(scene.variable(99, 7) == 3);
+    CHECK(scene.handle_slider_touch(0, 688, 160));
+    CHECK(scene.handle_slider_touch(1, 688, 160));
+    CHECK(scene.variable(99, 12) == 1);
 
     const auto green = [](int x, int y) { return (y * dc4scene::kScreenW + x) * 4 + 1; };
     scene.draw(-1);
     const auto config = scene.frame();
     CHECK(config[green(208, 42)] == 50);
     CHECK(config[green(666, 94)] == 50);
+    CHECK(config[green(666, 164)] == 50);
 
     CHECK(scene.jump_to_label("sysvoice"));
     CHECK(!scene.advance_to_next_text() && scene.waiting_for_time());
@@ -3901,11 +3914,32 @@ void dc3_identity_and_save_regressions(const fs::path& root) {
         dc4scene::SceneRunner pp_reload(pp_data.string());
         CHECK(pp_reload.load_state(save_path.string()));
         CHECK(pp_reload.current_line() == "PLATINUM_1");
-        // Also verify pure PC .dat load without .dat.arisa companion
+        // Also verify pure PC .dat load without .dat.arisa companion preserves DC3PP settings
         fs::remove(pp_data / "saves/DC3PP04.dat.arisa");
         dc4scene::SceneRunner pp_pc_reload(pp_data.string());
+        CHECK(pp_pc_reload.load_script((pp_data / "MES/main.mes").string()));
+        CHECK(pp_pc_reload.variable(99, 28) == 0 && pp_pc_reload.dalsegno_playback().wait_for_voice);
+        pp_pc_reload.set_variable(99, 9, 17);
+        pp_pc_reload.set_variable(100, 56, 3);
         CHECK(pp_pc_reload.load_state(save_path.string()));
         CHECK(pp_pc_reload.current_line() == "PLATINUM_1");
+        CHECK(pp_pc_reload.variable(99, 9) == 17);
+        CHECK(pp_pc_reload.variable(100, 56) == 3);
+
+        // Verify DC3PP bank 203 32-bit storage preserves Music Mode scroll (var 99,246 -> 203,80 -> 99,246)
+        pp_pc_reload.set_variable(203, 80, 66);
+        pp_pc_reload.set_variable(203, 84, 79);
+        CHECK(pp_pc_reload.variable(203, 80) == 66);
+        CHECK(pp_pc_reload.variable(203, 84) == 79);
+
+        // Verify zeroed-sliders legacy DC3PP profile recovers default slider values on load
+        for (int idx : {7, 8, 9, 11, 12, 26, 27, 29}) pp_pc_reload.set_variable(99, idx, 0);
+        CHECK(pp_pc_reload.save_dalsegno_profile((pp_data / "saves").string()));
+        dc4scene::SceneRunner pp_prof_reload(pp_data.string());
+        CHECK(pp_prof_reload.load_script((pp_data / "MES/main.mes").string()));
+        CHECK(pp_prof_reload.load_dalsegno_profile((pp_data / "saves/system-profile.dat").string()));
+        CHECK(pp_prof_reload.variable(99, 9) == 29 && pp_prof_reload.variable(99, 7) == 24);
+        CHECK(pp_prof_reload.variable(99, 11) == 10 && pp_prof_reload.variable(99, 26) == 8);
     }
     {
         dc4scene::SceneRunner wy(wy_data.string());

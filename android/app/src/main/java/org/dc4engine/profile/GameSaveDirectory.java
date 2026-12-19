@@ -84,7 +84,7 @@ public final class GameSaveDirectory {
 
     public static File resolve(File gameRoot, File gamePath, File advData) {
         GameProfile detected = GameProfileRegistry.resolveProfile(advData != null ? advData : gameRoot, null);
-        if (DalSegnoProfile.ALL_AGE_ID.equals(detected.getId())) {
+        if (DalSegnoProfile.isDstEdition(detected.getId())) {
             return dalSegnoAllAgeSaveDirectory(advData != null ? advData : gameRoot, null, "en");
         }
         if (DcPlusCommunicationProfile.ID.equals(detected.getId())) {
@@ -123,21 +123,30 @@ public final class GameSaveDirectory {
     public static File dalSegnoAllAgeSaveDirectory(File gamePath, File overlay, String language) {
         File data = DalSegnoProfile.originalDataDir(gamePath);
         if (data == null) return null;
-        if ("id".equals(language)) {
-            if (overlay == null || !DalSegnoProfile.isOverlayCompatible(data, overlay)
-                    || !Dc3Profile.isOverlayCompatible(data, overlay)) return null;
-            File parent = overlay.getAbsoluteFile().getParentFile();
-            if (!GameDataFiles.gameRoot(data.getAbsoluteFile()).equals(parent) &&
-                    !data.getAbsoluteFile().equals(parent)) return null;
-            data = overlay;
-        }
-        File target = GameDataFiles.child(data, "savedata");
+        return checkedDalSegnoAllAgeSaveDir(GameDataFiles.child(data, "savedata"));
+    }
+
+    /**
+     * Older builds placed Dal Segno All Age Indonesian saves under {@code id_Data/savedata}.
+     * Used only for safe one-way migration into {@code AdvData/savedata} and local cleanup.
+     */
+    public static File legacyDalSegnoAllAgePatchSaveDirectory(File gamePath, File overlay) {
+        File data = DalSegnoProfile.originalDataDir(gamePath);
+        if (data == null || overlay == null) return null;
+        if (!DalSegnoProfile.isOverlayCompatible(data, overlay)
+                || !Dc3Profile.isOverlayCompatible(data, overlay)) return null;
+        File parent = overlay.getAbsoluteFile().getParentFile();
+        if (!GameDataFiles.gameRoot(data.getAbsoluteFile()).equals(parent)
+                && !data.getAbsoluteFile().equals(parent)) return null;
+        return checkedDalSegnoAllAgeSaveDir(GameDataFiles.child(overlay, "savedata"));
+    }
+
+    private static File checkedDalSegnoAllAgeSaveDir(File target) {
         String[] names = target.list();
-        if (names != null) {
-            for (String name : names) {
-                String edition = DalSegnoProfile.nativeSaveEdition(name);
-                if (edition != null && !DalSegnoProfile.ALL_AGE_ID.equals(edition)) return null;
-            }
+        if (names == null) return target;
+        for (String name : names) {
+            String edition = DalSegnoProfile.nativeSaveEdition(name);
+            if (edition != null && !DalSegnoProfile.isDstEdition(edition)) return null;
         }
         return target;
     }

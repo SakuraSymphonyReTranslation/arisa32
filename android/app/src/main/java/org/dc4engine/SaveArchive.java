@@ -172,7 +172,7 @@ final class SaveArchive {
 
     private static boolean isDalSegnoSave(String name, GameProfile profile) {
         String edition = DalSegnoProfile.nativeSaveEdition(name);
-        if (edition != null) return edition.equals(profile.getId());
+        if (edition != null) return DalSegnoProfile.matchesNativeSaveEdition(profile.getId(), edition);
         return !DalSegnoProfile.isBaseEdition(profile.getId()) || profile.isNativeSaveFile(name);
     }
 
@@ -371,7 +371,7 @@ final class SaveArchive {
             if (profile == null) return true;
             String detected = GameProfileRegistry.nativeSaveProfileId(name);
             boolean dalSegno = DalSegnoProfile.isFamily(profile.getId());
-            if (detected != null && !profile.getId().equals(detected)) {
+            if (detected != null && !DalSegnoProfile.matchesNativeSaveEdition(profile.getId(), detected)) {
                 throw new SaveGameMismatch(name, dalSegno && DalSegnoProfile.isFamily(detected));
             }
             return !dalSegno || isDalSegnoSave(name, profile);
@@ -385,7 +385,8 @@ final class SaveArchive {
             if (!replaceSave(in, new File(saves, name), MAX_FILE)) return;
             count++;
             if (profile != null && name.toLowerCase(Locale.ROOT).endsWith(".dat") &&
-                    profile.getId().equals(GameProfileRegistry.nativeSaveProfileId(name))) matchedFilename = true;
+                    DalSegnoProfile.matchesNativeSaveEdition(
+                            profile.getId(), GameProfileRegistry.nativeSaveProfileId(name))) matchedFilename = true;
         }
 
         void copyFile(String name, SaveSource source) {

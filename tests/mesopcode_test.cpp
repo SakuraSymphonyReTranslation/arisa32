@@ -505,6 +505,9 @@ void dc3_profiles() {
     CHECK(pp.opcodes[0x4F].operation == dc4::Opcode::SPEAKER);
     CHECK(pp.opcodes[0x50].operation == dc4::Opcode::DIALOGUE);
     CHECK(pp.opcodes[0x51].kind == dc4::CmdKind::Text);
+    CHECK(pp.opcodes[0x36].operation == dc4::Opcode::VOICE);
+    CHECK(pp.opcodes[0x37].operation == dc4::Opcode::VOICE);
+    CHECK(pp.opcodes[0x3F].operation == dc4::Opcode::VOICE_EXTRA);
     CHECK(pp.opcodes[0x66].operation == dc4::Opcode::COMPARE);
     dc4::MesCommand ppraw;
     ppraw.dc3pp = true;

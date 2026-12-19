@@ -801,7 +801,7 @@ public final class ProfileChecks {
             check(ds.resolveDefaultFont(outerData.toFile()).equals(outerFont.toFile()),
                     "Dal Segno fallback finds native font in the outer game directory");
             check(GameFonts.resolve(ds,fontData,"",fallbackFont.toFile()).equals(fallbackFont.toString()), "missing native font keeps MS Gothic fallback");
-            check(GameProfileRegistry.getAllProfiles().size() == 15, "all fifteen profiles registered");
+            check(GameProfileRegistry.getAllProfiles().size() == 16, "all sixteen profiles registered");
             check(GameProfileRegistry.getAllStandardScanPaths().contains("Gamehub/DSIF/AdvData"), "DSIF scan path");
             check(GameProfileRegistry.getAllStandardScanPaths().contains("Gamehub/DC3PP/AdvData"), "DC3PP scan path");
             check(GameProfileRegistry.getAllStandardScanPaths().contains("Gamehub/DC3WY/AdvData"), "DC3WY scan path");
@@ -1010,7 +1010,7 @@ public final class ProfileChecks {
 
     private static void checkLocalizedUiTitles() {
         GameTitle[] all = GameTitle.all();
-        check(all.length == 22, "GameTitle.all exposes both editions alongside the other titles");
+        check(all.length == 23, "GameTitle.all exposes all Dal Segno editions alongside the other titles");
         for (GameTitle item : all) {
             check(item.japaneseTitle.equals(GameTitle.localizedDisplayName(item.displayName, item.id, "jp")),
                     "JP UI localizes " + item.id);
@@ -1047,12 +1047,75 @@ public final class ProfileChecks {
                 allAgeProfile.isNativeSaveFile("DST03.arisa.dat") && !allAgeProfile.isNativeSaveFile("DSAO03.dat"),
                 "All Age uses its native DST save family");
         check(GameSaveDirectory.dalSegnoAllAgeSaveDirectory(game, patch.toFile(), "id")
-                .equals(patch.resolve("savedata").toFile()), "Indonesian uses the local All Age patch's save folder");
+                .equals(adv.resolve("savedata").toFile()), "Indonesian uses the unified AdvData save folder");
         check(GameSaveDirectory.dalSegnoAllAgeSaveDirectory(game, patch.toFile(), "en")
-                .equals(adv.resolve("savedata").toFile()), "English uses the original All Age save folder");
+                .equals(adv.resolve("savedata").toFile()), "English uses the unified AdvData save folder");
+        check(GameSaveDirectory.dalSegnoAllAgeSaveDirectory(game, patch.toFile(), "jp")
+                .equals(adv.resolve("savedata").toFile()), "Japanese uses the unified AdvData save folder");
+        check(GameSaveDirectory.legacyDalSegnoAllAgePatchSaveDirectory(game, patch.toFile())
+                .equals(patch.resolve("savedata").toFile()), "legacy patch save folder helper still locates old id_Data/savedata");
         check(DalSegnoProfile.isOverlayCompatible(game, patch.toFile()) &&
                 !DalSegnoProfile.isOverlayCompatible(uncensored.toFile(), patch.toFile()),
                 "a shared UI script cannot cross editions");
+
+        // Steam Adult (0xA29A + T Adult marker / adult-only CG) stays distinct from Steam All Age and MG AO
+        Path steamAdult = storage.resolve("Gamehub/D.S. -Dal Segno- Steam Adult");
+        Path steamAdultAdv = Files.createDirectories(steamAdult.resolve("AdvData/MES")).getParent();
+        Files.write(steamAdultAdv.resolve("MES/main.mes"), script);
+        Files.write(steamAdultAdv.resolve("MES/DS_1129B_CM.mes"), script);
+        byte[] startBody = "\u005B1.02\0\u005B!D.S. -Dal Segno- T Adult Version\0".getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
+        byte[] startMes = new byte[4 + 3 + startBody.length];
+        startMes[4] = (byte) 0x9A; startMes[5] = (byte) 0xA2; startMes[6] = 0;
+        System.arraycopy(startBody, 0, startMes, 7, startBody.length);
+        Files.write(steamAdultAdv.resolve("MES/start.mes"), startMes);
+        Files.write(steamAdult.resolve("DST.exe"), new byte[] {0});
+        GameProfile steamAdultProfile = GameProfileRegistry.resolveProfile(steamAdultAdv.toFile(), "D.S. -Dal Segno-");
+        check(DalSegnoProfile.STEAM_ADULT_ID.equals(steamAdultProfile.getId()),
+                "Steam Adult 0xA29A with start.mes marker classifies as dalsegno_steam_adult");
+        check(steamAdultProfile.saveTarget(steamAdult.toFile(), 0).getName().equals("DST03.dat") &&
+                DalSegnoProfile.matchesNativeSaveEdition(DalSegnoProfile.STEAM_ADULT_ID, DalSegnoProfile.nativeSaveEdition("DST03.dat")) &&
+                !DalSegnoProfile.matchesNativeSaveEdition(DalSegnoProfile.STEAM_ADULT_ID, DalSegnoProfile.nativeSaveEdition("DSAO03.dat")),
+                "Steam Adult uses DST saves and rejects DSAO saves");
+        check(steamAdultAdv.toFile().equals(GameLibrary.findPreset(storage.toFile(), DalSegnoProfile.STEAM_ADULT_ID)),
+                "Steam Adult preset finds its own edition without colliding with All Age");
+        // Fallback detection via adult-only CG when start.mes has no marker
+        Files.delete(steamAdultAdv.resolve("MES/start.mes"));
+        check(DalSegnoProfile.ALL_AGE_ID.equals(DalSegnoProfile.detectedEditionId(steamAdultAdv.toFile())),
+                "0xA29A without start marker or adult CG falls back to All Age");
+        Files.createDirectories(steamAdultAdv.resolve("GRP/BG"));
+        Files.write(steamAdultAdv.resolve("GRP/BG/ev_am11c.crx"), new byte[] {1});
+        check(DalSegnoProfile.STEAM_ADULT_ID.equals(DalSegnoProfile.detectedEditionId(steamAdultAdv.toFile())),
+                "0xA29A with adult-only CG classifies as Steam Adult");
+
+        // Dynamic scenario title resolution for Dal Segno / DSIF (direct script key, EN->ID, JP->ID, section key, caption cleanup)
+        Path iniFile = patch.resolve("scenario_titles.ini");
+        Files.writeString(iniFile,
+                "[ScenarioTitles_ID]\n" +
+                "DS_1129B_CM=Selamat Datang di Surga\n" +
+                "Welcome to Paradise=Selamat Datang di Surga\n" +
+                "\n" +
+                "[fd_cm1221a]\n" +
+                "jp=あれから１年\n" +
+                "en=One Year Later\n" +
+                "id=Satu Tahun Berlalu\n");
+        java.util.Map<String, String> baseTitles = new java.util.HashMap<>();
+        baseTitles.put("ds_1129b_cm", "Welcome to Paradise");
+        baseTitles.put("fd_cm1221a", "あれから１年");
+        java.util.Map<String, String> idMap = new java.util.HashMap<>();
+        ScenarioTitles.parseScenarioIni(iniFile.toFile(), "id", idMap);
+        check("Selamat Datang di Surga".equals(allAgeProfile.resolveScenarioTitle("DS_1129B_CM", "id", baseTitles, idMap)),
+                "Dal Segno ID resolves direct script-stem INI title");
+        check("Welcome to Paradise".equals(allAgeProfile.resolveScenarioTitle("DS_1129B_CM", "jp", baseTitles, idMap)),
+                "JP mode ignores ID translations map");
+        GameProfile dsifProfile = GameProfileRegistry.getProfileById(DalSegnoInFutureProfile.ID);
+        check("Satu Tahun Berlalu".equals(dsifProfile.resolveScenarioTitle("FD_CM1221A", "id", baseTitles, idMap)),
+                "DSIF ID resolves sectioned script INI title");
+        check("あれから１年".equals(dsifProfile.resolveScenarioTitle("FD_CM1221A", "jp", baseTitles, idMap)),
+                "DSIF JP resolves original Japanese title");
+        check("Ame's Heart".equals(ScenarioTitles.cleanDecodedCaption("Ame's_Heart")),
+                "cleanDecodedCaption normalizes underscores in Latin titles");
+        check("明日と真実".equals(ScenarioTitles.cleanDecodedCaption("明日と真実")),
+                "cleanDecodedCaption preserves CJK characters cleanly");
 
         Path catalogue = Files.createDirectories(root.resolve("editions-catalogue"));
         String stock = "1".repeat(64), custom = "2".repeat(64);

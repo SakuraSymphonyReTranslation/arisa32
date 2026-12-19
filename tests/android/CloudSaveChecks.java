@@ -93,10 +93,25 @@ public final class CloudSaveChecks {
 
             CloudSavePackager.UnpackedArchive unpacked = CloudSavePackager.unpackEncrypted(packed.encryptedBytes, null);
             CloudSavePackager.validateTarget(unpacked.snapshot, "dc3wy", dc3, "id");
+            CloudSavePackager.validateTarget(unpacked.snapshot, "dc3wy", dc3, "jp", true);
+            boolean strictLangRejected = false;
+            try { CloudSavePackager.validateTarget(unpacked.snapshot, "dc3wy", dc3, "jp", false); }
+            catch (IOException expected) { strictLangRejected = true; }
+            check(strictLangRejected, "Strict language check rejects id->jp when allowDifferentLanguage=false");
             boolean mismatchRejected = false;
             try { CloudSavePackager.validateTarget(unpacked.snapshot, "dc3dd", dc3, "id"); }
             catch (IOException expected) { mismatchRejected = true; }
             check(mismatchRejected, "Wrong titleId rejected on restore");
+            // Dal Segno All Age vs Uncensored strictly rejected even when allowDifferentLanguage=true
+            GameProfile dsUncensored = GameProfileRegistry.getProfileById("dal_segno");
+            GameProfile dsAllAgeCheck = GameProfileRegistry.getProfileById("dalsegno_all_age");
+            CloudSavePackager.Snapshot dsAllAgeSnap = new CloudSavePackager.Snapshot(
+                    "dalsegno_all_age", "dalsegno_all_age", "id", 1L, "h", java.util.Collections.emptyMap());
+            boolean dsCrossEditionRejected = false;
+            try { CloudSavePackager.validateTarget(dsAllAgeSnap, "dal_segno", dsUncensored, "en", true); }
+            catch (IOException expected) { dsCrossEditionRejected = true; }
+            check(dsCrossEditionRejected, "Dal Segno All Age backup rejected for Uncensored even cross-language");
+            CloudSavePackager.validateTarget(dsAllAgeSnap, "dalsegno_all_age", dsAllAgeCheck, "en", true);
 
             File backup = CloudSavePackager.backupLocalBeforeRestore(dstDir, backupDir, "dc3wy_id", dc3);
             check(backup != null && backup.isFile() && backup.length() > 0, "Pre-restore safety backup created");

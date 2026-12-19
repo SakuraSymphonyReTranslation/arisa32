@@ -72,6 +72,9 @@ public:
     void set_dcpc_voice_playing_query(std::function<bool()> playing) {
         dcpc_voice_playing_ = std::move(playing);
     }
+    void set_bgm_playing_query(std::function<bool()> playing) {
+        bgm_playing_ = std::move(playing);
+    }
     void set_dalsegno_audio_observer(std::function<void(uint16_t, uint16_t)> observer) {
         dalsegno_audio_observer_ = std::move(observer);
     }
@@ -102,6 +105,7 @@ private:
     std::map<std::string, uint32_t> labels_;
     std::map<std::pair<uint16_t, uint16_t>, int32_t> variables_;
     std::function<bool()> dcpc_voice_playing_;
+    std::function<bool()> bgm_playing_;
     std::function<void(uint16_t, uint16_t)> dalsegno_audio_observer_;
     std::vector<MesChoice> choices_;
     std::string entry_label_;

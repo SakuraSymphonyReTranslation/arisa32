@@ -145,7 +145,7 @@ std::string answer_confirm(Engine* e,bool yes) {
 
 void save_profile(Engine* e) {
     if (e->save_dir.empty()) return;
-    if (e->scene && e->scene->minigame_active()) e->menu.sync_progress(*e->scene);
+    if (e->scene && e->menu.loaded()) e->menu.sync_progress(*e->scene);
     std::error_code ec;
     std::filesystem::create_directories(e->save_dir, ec);
     if (e->scene && (dc4::is_dalsegno_version(e->scene->save_format_version()) ||
@@ -154,6 +154,12 @@ void save_profile(Engine* e) {
         if (!e->scene->save_dalsegno_profile(e->save_dir,&error)) LOGE("Scripted profile: %s",error.c_str());
     } else if (e->menu.loaded()) {
         e->menu.save_profile(e->save_dir + "/system-profile.dat");
+        if (e->menu.is_dc2ty()) {
+            const auto existing = dc4::resolve_asset(e->save_dir + "/system.dat");
+            const std::string target = std::filesystem::is_regular_file(existing)
+                ? existing : (e->save_dir + "/system.dat");
+            e->menu.save_system_dat(target);
+        }
     }
     std::ofstream out(e->save_dir + "/read-lines.txt", std::ios::binary);
     for (const auto& key : e->read_lines) out << key << '\n';
@@ -275,7 +281,9 @@ void begin_line(Engine* e) {
 }
 
 bool can_skip_dialogue(const Engine* e, bool skip_unread) {
-    return skip_unread || e->current_was_read ||
+    const bool replay = e->replay || e->scene->dalsegno_replay_active() ||
+                        e->scene->variable(9, 7) != 0;
+    return skip_unread || replay || e->current_was_read ||
            e->scene->save_format_version() == dc4::kDcpcMesVersion;
 }
 
@@ -448,26 +456,40 @@ bool blit_movie(JNIEnv* env, jobject bitmap, Engine* e, bool force) {
     return copied;
 }
 
+bool is_path_within(const std::string& candidate, const std::string& root) {
+    if (candidate.empty() || root.empty()) return false;
+    std::error_code ec;
+    const auto c = std::filesystem::weakly_canonical(candidate, ec);
+    const auto r = std::filesystem::weakly_canonical(root, ec);
+    if (ec) return false;
+    auto it_c = c.begin();
+    for (auto it_r = r.begin(); it_r != r.end(); ++it_r, ++it_c) {
+        if (it_c == c.end() || *it_c != *it_r) return false;
+    }
+    return true;
+}
+
 void refresh_menu_saves(Engine* e) {
     const auto version=e->scene->save_format_version();
     std::error_code ec;
     const bool latest=!dc4::latest_save(e->save_dir,version).empty();
     const bool quick=std::filesystem::is_regular_file(dc4::resolve_save(e->save_dir,version,0),ec);
     const bool automatic=std::filesystem::is_regular_file(dc4::auto_save(e->save_dir,e->scene->save_format_version()),ec);
+    const bool classic_dc2 = e->menu.is_dc2pc() || e->menu.is_dc2ty() || e->menu.is_dc2fl() || e->menu.is_dc2sc();
+    if (classic_dc2) {
+        if (!e->save_dir.empty()) {
+            const auto path = dc4::resolve_asset(e->save_dir + "/system.dat");
+            if (std::filesystem::is_regular_file(path, ec)) e->menu.load_system_dat(path);
+        }
+        e->menu.set_save_available(latest, quick, automatic);
+        return;
+    }
     std::string parent_dir = std::filesystem::path(e->data_dir).parent_path().string();
     for (const auto& dir : {e->save_dir, e->data_dir, parent_dir}) {
         if (dir.empty()) continue;
-        const bool ci_system_dat = e->menu.is_dc2ty() || e->menu.is_dc2fl() || e->menu.is_dc2sc();
-        const std::vector<std::string> paths = e->menu.is_dc2ty()
-            ? std::vector<std::string>{"/system.dat", "/savegame/system.dat", "/savedata/system.dat",
-                "/advdata/savegame/system.dat", "/dacapo2_ty/dacapo2_ty/system.dat"}
-            : std::vector<std::string>{"/system.dat", "/SAVEDATA/system.dat", "/savedata/system.dat",
-                "/AdvData/SaveData/system.dat"};
-        for (const auto& sub : paths) {
-            const auto path = ci_system_dat ? dc4::resolve_asset(dir + sub) : dir + sub;
-            if (std::filesystem::exists(path)) {
-                e->menu.load_system_dat(path);
-            }
+        for (const auto& sub : {"/system.dat", "/SAVEDATA/system.dat", "/savedata/system.dat", "/AdvData/SaveData/system.dat"}) {
+            const auto path = dir + sub;
+            if (std::filesystem::exists(path)) e->menu.load_system_dat(path);
         }
     }
     e->menu.set_save_available(latest, quick, automatic);
@@ -1250,7 +1272,7 @@ Java_org_dc4engine_Arisa32Activity_dc4ConfigureDisplay(JNIEnv*, jobject, jint fo
         g_engine->menu.set_visual_effects_enabled(g_config.visual_effects_enabled());
         if (g_engine->scene) {
             g_engine->scene->set_visual_effect_level(g_config.visual_effect_level);
-            if (dc4::is_dc3_version(g_engine->scene->save_format_version())) {
+            if (g_engine->scene->save_format_version() != dc4::kDcpcMesVersion) {
                 g_config.font_size = clamped_font;
                 g_engine->scene->set_dialogue_font_size(clamped_font);
                 g_engine->log.set_font_size(clamped_font);
@@ -1400,20 +1422,20 @@ Java_org_dc4engine_Dc4Activity_dc4Init(JNIEnv* env, jobject thiz, jstring data_d
     } else {
         std::string parent_dir = std::filesystem::path(e->data_dir).parent_path().string();
         const bool classic_dc2 = e->menu.is_dc2pc() || e->menu.is_dc2ty() || e->menu.is_dc2fl() || e->menu.is_dc2sc();
-        const auto load_android_profiles = [&] {
-            for (const auto& dir : {e->data_dir, e->save_dir})
-                if (std::filesystem::exists(dir + "/system-profile.dat"))
-                    e->menu.load_profile(dir + "/system-profile.dat");
-        };
-        if (classic_dc2) load_android_profiles();
-        else {
+        const bool has_local_profile = !e->save_dir.empty() &&
+            std::filesystem::exists(e->save_dir + "/system-profile.dat");
+        if (classic_dc2) {
+            if (has_local_profile) e->menu.load_profile(e->save_dir + "/system-profile.dat");
+        } else {
             // Retain the existing import order and discovery for other games.
             for (const auto& dir : {e->save_dir, e->data_dir, parent_dir}) {
                 if (dir.empty()) continue;
                 for (const auto& sub : {"/system.dat", "/SAVEDATA/system.dat", "/savedata/system.dat"})
                     if (std::filesystem::exists(dir + sub)) e->menu.load_system_dat(dir + sub);
             }
-            load_android_profiles();
+            for (const auto& dir : {e->data_dir, e->save_dir})
+                if (std::filesystem::exists(dir + "/system-profile.dat"))
+                    e->menu.load_profile(dir + "/system-profile.dat");
         }
         const auto child_ci = [](const std::filesystem::path& root, const std::string& name) {
             std::error_code ec;
@@ -1425,17 +1447,26 @@ Java_org_dc4engine_Dc4Activity_dc4Init(JNIEnv* env, jobject thiz, jstring data_d
             }
             return root / name;
         };
-        std::set<std::string> imported_paths;
-        for (const auto& dir : {e->save_dir, e->data_dir, parent_dir}) {
-            if (!classic_dc2 || dir.empty()) continue;
-            const std::filesystem::path root(dir);
-            std::vector<std::filesystem::path> folders = {root, child_ci(root, "savedata"),
-                child_ci(child_ci(root, "advdata"), "savedata")};
-            if (e->menu.is_dc2ty()) {
-                folders.push_back(child_ci(root, "savegame"));
-                folders.push_back(child_ci(child_ci(root, "advdata"), "savegame"));
-                folders.push_back(child_ci(child_ci(root, "dacapo2_ty"), "dacapo2_ty"));
+        if (classic_dc2) {
+            std::vector<std::filesystem::path> folders;
+            if (!e->save_dir.empty()) folders.emplace_back(e->save_dir);
+            // Only probe game-folder Savegame/SaveData as a first-run fallback when saves live
+            // in internal app storage (external game directory not writable) and no profile exists yet.
+            const bool save_in_game_dir = is_path_within(e->save_dir, e->data_dir)
+                || is_path_within(e->save_dir, parent_dir);
+            if (!save_in_game_dir && !has_local_profile) {
+                for (const auto& dir : {e->data_dir, parent_dir}) {
+                    if (dir.empty()) continue;
+                    const std::filesystem::path root(dir);
+                    if (e->menu.is_dc2ty()) {
+                        folders.push_back(child_ci(root, "savegame"));
+                        folders.push_back(child_ci(child_ci(root, "advdata"), "savegame"));
+                    }
+                    folders.push_back(child_ci(root, "savedata"));
+                    folders.push_back(child_ci(child_ci(root, "advdata"), "savedata"));
+                }
             }
+            std::set<std::string> imported_paths;
             for (const auto& folder : folders) {
                 const auto path = child_ci(folder, "system.dat");
                 std::string import_error;
@@ -1471,7 +1502,6 @@ Java_org_dc4engine_Dc4Activity_dc4Init(JNIEnv* env, jobject thiz, jstring data_d
     e->scene->set_use_system_menu(menu_ok);
     e->scene->set_latin_mode(dc4::is_latin());
     e->scene->set_font(&e->font, e->textbox_font.get());
-    e->scene->set_dialogue_font_size((e->textbox_font || is_dc3_family) ? g_config.font_size : 22);
     e->log.set_font_size(g_config.font_size);
     e->scene->set_visual_effect_level(g_config.visual_effect_level);
     if (!scripted_dcpc || e->audio.device_ready())
@@ -1484,6 +1514,7 @@ Java_org_dc4engine_Dc4Activity_dc4Init(JNIEnv* env, jobject thiz, jstring data_d
         ? "start.mes"
         : e->menu.scene_ui_script();
     e->scene->load_ui_script(e->data_dir + "/MES/" + ui_script);
+    if (!scripted_dcpc) e->scene->set_dialogue_font_size(g_config.font_size);
     e->scene->show_message_window("SYSTEM/MESWIN.CRX");
 
     static const char* kOpeningCandidates[] = {
@@ -1739,7 +1770,8 @@ Java_org_dc4engine_Dc4Activity_dc4OpenMenu(JNIEnv* env,jobject,jstring name) {
         return env->NewStringUTF(e->scene->last_error().c_str());
     }
     if (e->scene && e->scene->dalsegno_replay_active() && page == "title") {
-        if (is_dc3wy_or_dd(e)) e->scene->handle_dacapo_action(":dsreplayexit");
+        if (dc4::is_dc3_version(e->scene->save_format_version()))
+            e->scene->handle_dacapo_action(":dsreplayexit");
         return env->NewStringUTF("");
     }
     if (e->scene && e->scene->save_format_version() == dc4::kDcpcMesVersion && page == "config") {
@@ -1846,7 +1878,8 @@ Java_org_dc4engine_Dc4Activity_dc4RequestConfirm(JNIEnv* env,jobject,jstring req
     Engine* e=g_engine;if(!e||e->paused||e->presentation.active())return env->NewStringUTF("");
     const auto action=jstr_to_std(env,requested);
     if (action == "title" && e->scene->dalsegno_replay_active()) {
-        if (is_dc3wy_or_dd(e)) e->scene->handle_dacapo_action(":dsreplayexit");
+        if (dc4::is_dc3_version(e->scene->save_format_version()))
+            e->scene->handle_dacapo_action(":dsreplayexit");
         return env->NewStringUTF("");
     }
     if ((action=="quick-save" || action=="quick-load") && !e->scene->save_load_allowed())
@@ -1861,7 +1894,10 @@ Java_org_dc4engine_Dc4Activity_dc4RequestConfirm(JNIEnv* env,jobject,jstring req
     }else if(action=="title"){
         if(e->scene->save_format_version()==0x9D72 && e->scene->variable(9,7)!=0)
             return env->NewStringUTF(request_confirm(e,dc4ui::ConfirmKind::ReplayExit,[e]{
-                finish_scenario_menu(e,dc4ui::SystemMenuPage::Scenes);
+                e->audio.stop_group(dc4::AudioGroup::Bgm, 350);
+                begin_dc2pc_boundary(e, 0, true, [e] {
+                    finish_scenario_menu(e, dc4ui::SystemMenuPage::Scenes);
+                }, true);
                 return std::string(":close");
             }).c_str());
         kind=dc4ui::ConfirmKind::Title;
@@ -2212,7 +2248,9 @@ static void render_scene_frame(JNIEnv* env, jobject bitmap, bool skipping) {
         blit_rgba(env,bitmap,frame); return;
     }
     const auto render_ver = e->scene->save_format_version();
-    if (skipping && (render_ver == dc4::kDcpcMesVersion || dc4::is_dc3_version(render_ver)) &&
+    const bool skip_unread = (dc4::is_dalsegno_version(render_ver) || dc4::is_dc3_version(render_ver))
+        ? e->scene->dalsegno_playback().skip_unread : e->menu.config().skip_unread;
+    if (skipping && can_skip_dialogue(e, skip_unread) &&
             e->scene->message_visible() && !e->scene->waiting_for_choice() &&
             !e->scene->sidebar_visible() && !e->scene->reviewing_dialogue()) {
         e->fully_revealed = true;

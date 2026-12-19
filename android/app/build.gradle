@@ -7,18 +7,43 @@ if (arisaAbi != null && !(arisaAbi in ['arm64-v8a', 'armeabi-v7a'])) {
     throw new GradleException('arisaAbi must be arm64-v8a or armeabi-v7a')
 }
 
+def keystorePropsFile = rootProject.file('keystore.properties')
+def keystoreProps = new Properties()
+if (keystorePropsFile.isFile()) {
+    keystorePropsFile.withInputStream { keystoreProps.load(it) }
+}
+def releaseStoreFile = keystoreProps.getProperty('storeFile') ?: System.getenv('ARISA32_STORE_FILE')
+def releaseStorePassword = keystoreProps.getProperty('storePassword') ?: System.getenv('ARISA32_STORE_PASSWORD')
+def releaseKeyAlias = keystoreProps.getProperty('keyAlias') ?: System.getenv('ARISA32_KEY_ALIAS')
+def releaseKeyPassword = keystoreProps.getProperty('keyPassword') ?: System.getenv('ARISA32_KEY_PASSWORD')
+def hasReleaseSigning = releaseStoreFile && releaseStorePassword && releaseKeyAlias && releaseKeyPassword
+
 android {
     namespace 'org.dc4engine'
     compileSdk 36
     ndkVersion '27.3.13750724'
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            release {
+                storeFile rootProject.file(releaseStoreFile)
+                storePassword releaseStorePassword
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+    }
 
     defaultConfig {
         applicationId 'org.dc4engine'
         manifestPlaceholders = [appLabel: '@string/app_name']
         minSdk arisaAbi == null ? 21 : 23
         targetSdk 36       // Android 16 (Baklava)
-        versionCode 33
-        versionName '0.8.5'
+        versionCode 34
+        versionName '0.8.6'
         testInstrumentationRunner 'org.dc4engine.UpdateDialogChecks'
         externalNativeBuild {
             cmake {
@@ -34,7 +59,9 @@ android {
     buildTypes {
         release {
             minifyEnabled false
-            signingConfig signingConfigs.debug
+            if (hasReleaseSigning) {
+                signingConfig signingConfigs.release
+            }
             buildConfigField 'boolean', 'DIAG_TRAIL', 'false'
             externalNativeBuild {
                 cmake { arguments '-DARISA32_DIAG_TRAIL=OFF' }

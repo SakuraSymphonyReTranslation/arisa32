@@ -479,13 +479,19 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
 
         if (!internalDir.exists()) internalDir.mkdirs();
         if (gamePath == null) return internalDir;
-        if (DalSegnoProfile.ALL_AGE_ID.equals(game.profile().getId())) {
+        if (DalSegnoProfile.isDstEdition(game.profile().getId())) {
             File patch = game.indonesian.isEmpty() ? null : new File(game.indonesian);
             File target = GameSaveDirectory.dalSegnoAllAgeSaveDirectory(gamePath, patch, language);
             if (target == null) return internalDir;
             SaveArchive.recover(target);
             if (!target.isDirectory()) target.mkdir();
-            return isDirectoryWritable(target) ? target : internalDir;
+            if (!isDirectoryWritable(target)) return internalDir;
+            File legacyPatchSaves = GameSaveDirectory.legacyDalSegnoAllAgePatchSaveDirectory(gamePath, patch);
+            if (legacyPatchSaves != null && legacyPatchSaves.isDirectory() && !legacyPatchSaves.equals(target)) {
+                migrateInternalSaves(legacyPatchSaves, target);
+            }
+            migrateInternalSaves(internalDir, target);
+            return target;
         }
         File advData = null;
         if (new File(gamePath, "MES").isDirectory() || new File(gamePath, "mes").isDirectory()) {
@@ -1904,8 +1910,19 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         File parent = base.getParentFile();
         File overlayDir = overlay.isEmpty() ? null : new File(overlay);
 
+        // Read base AdvData/MES/sce_*.mes so unpatched JP/EN builds use their own
+        // authentic scenario titles rather than a different language's bundled table.
+        String baseEncoding = overlayDir == null ? encoding : "windows-31j";
+        Map<String, String> baseMesTitles = extractMesScenarioTitles(base, baseEncoding);
+        if (!baseMesTitles.isEmpty()) scriptTitles.putAll(baseMesTitles);
+
         if (!"jp".equalsIgnoreCase(lang)) {
-            loadOverlayScenarioTitles(base, parent, overlayDir, lang, encoding);
+            boolean appliedOverlay = loadOverlayScenarioTitles(base, parent, overlayDir, lang, encoding);
+            // If Dal Segno runs in English with an overlay that lacks sce_*.mes/INI/EXE
+            // titles on top of Japanese AdvData, keep bundled English titles as fallback.
+            if (!appliedOverlay && "en".equalsIgnoreCase(lang) && DalSegnoProfile.isBaseEdition(profileId)) {
+                loadBundledScenarioTitles(profileId);
+            }
         }
 
         // DM patches can put translated titles in a new executable section.
@@ -1920,7 +1937,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     }
 
     private void loadBundledScenarioTitles(String profileId) {
-        String titleTable = DalSegnoProfile.ALL_AGE_ID.equals(profileId) ? DalSegnoProfile.ID : profileId;
+        String titleTable = DalSegnoProfile.isBaseEdition(profileId) ? DalSegnoProfile.ID : profileId;
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(
                 getAssets().open("scenario-titles/" + titleTable + ".tsv"), StandardCharsets.UTF_8))) {
             String line;
@@ -1931,43 +1948,59 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         } catch (IOException ignored) {}
     }
 
-    private void loadOverlayScenarioTitles(File base, File parent, File overlayDir, String lang, String encoding) {
+    private boolean loadOverlayScenarioTitles(File base, File parent, File overlayDir, String lang, String encoding) {
+        boolean applied = false;
         // 1. Extract localized titles directly from the active patch's MES/sce_*.mes scripts.
         if (overlayDir != null && overlayDir.isDirectory()) {
-            loadOverlayMesScenarioTitles(overlayDir, encoding);
+            Map<String, String> overlayMes = extractMesScenarioTitles(overlayDir, encoding);
+            if (!overlayMes.isEmpty()) {
+                scriptTitles.putAll(overlayMes);
+                applied = true;
+            }
         }
         // 2. Supplement with scenario_titles.ini / scenario.ini when available for this patch language.
         List<File> iniCandidates = org.dc4engine.profile.ScenarioTitles.collectIniCandidates(base, parent, overlayDir, lang);
         for (File iniFile : iniCandidates) {
             if (!iniFile.isFile()) continue;
             org.dc4engine.profile.ScenarioTitles.parseScenarioIni(iniFile, lang, jpToIdTitles);
-            if (!jpToIdTitles.isEmpty()) break;
+            if (!jpToIdTitles.isEmpty()) {
+                applied = true;
+                break;
+            }
         }
         // 3. If an overlay provides a patched executable (e.g. Eng/Id patch without INI), read its titles.
         if (overlayDir != null && jpToIdTitles.isEmpty()) {
             File[] overlayExes = overlayDir.listFiles((dir, name) -> name.toLowerCase(Locale.ROOT).endsWith(".exe"));
             if (overlayExes != null) {
                 for (File exe : overlayExes) {
-                    if (extractTitlesFromExe(exe)) break;
+                    if (extractTitlesFromExe(exe)) {
+                        applied = true;
+                        break;
+                    }
                 }
             }
         }
+        return applied;
     }
 
-    private void loadOverlayMesScenarioTitles(File overlayDir, String encoding) {
+    private Map<String, String> extractMesScenarioTitles(File dataDir, String encoding) {
+        Map<String, String> out = new HashMap<>();
+        if (dataDir == null || !dataDir.isDirectory()) return out;
         try {
-            byte[][] pairs = dc4ExtractOverlayScenarioTitles(overlayDir.getAbsolutePath());
-            if (pairs == null || pairs.length < 2) return;
+            byte[][] pairs = dc4ExtractOverlayScenarioTitles(dataDir.getAbsolutePath());
+            if (pairs == null || pairs.length < 2) return out;
             java.nio.charset.Charset charset;
             try { charset = java.nio.charset.Charset.forName(encoding == null || encoding.isEmpty() ? "windows-31j" : encoding); }
             catch (Exception ignored) { charset = java.nio.charset.Charset.forName("windows-31j"); }
             for (int i = 0; i + 1 < pairs.length; i += 2) {
                 if (pairs[i] == null || pairs[i + 1] == null) continue;
                 String key = new String(pairs[i], StandardCharsets.US_ASCII);
-                String title = new String(pairs[i + 1], charset).trim();
-                if (!key.isEmpty() && !title.isEmpty()) scriptTitles.put(key, title);
+                String title = org.dc4engine.profile.ScenarioTitles.cleanDecodedCaption(
+                        new String(pairs[i + 1], charset));
+                if (!key.isEmpty() && !title.isEmpty()) out.put(key, title);
             }
         } catch (UnsatisfiedLinkError | RuntimeException ignored) {}
+        return out;
     }
 
     private static List<File> collectExeCandidates(File base, File parent) {
@@ -2728,6 +2761,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
 
         section(body, "DAL SEGNO SERIES");
         addGamePreset(body, DalSegnoProfile.ALL_AGE_ID, "/storage/emulated/0/Gamehub/Dal Segno All Age Edition/AdvData");
+        addGamePreset(body, DalSegnoProfile.STEAM_ADULT_ID, "/storage/emulated/0/Gamehub/D.S. -Dal Segno- Steam Adult/AdvData");
         addGamePreset(body, DalSegnoProfile.ID, "/storage/emulated/0/Gamehub/D.S. -Dal Segno Uncensored Edition/AdvData");
         addGamePreset(body, "dsif", "/storage/emulated/0/DSIF/AdvData");
 
@@ -3272,6 +3306,9 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         setting(body, fullscreenTitle(), fullscreenName(selected.fullscreen), () -> chooseFullscreen(selected));
         setting(body, cursorTitle(), fullscreenName(selected.cursorEnabled) + ". " + cursorHelp(),
                 () -> chooseCursorMode(selected));
+        if (supportsDialogueFontSize(selected))
+            setting(body, tr("Dialogue font size", "Ukuran font dialog", "台詞フォントサイズ"),
+                    Integer.toString(selected.fontSize), () -> chooseDialogueFontSize(selected));
         if (supportsVisualEffects(currentProfile().getId()))
             setting(body, visualEffectTitle(), visualEffectLevelName(selected.visualEffectLevel), () -> chooseVisualEffect(selected));
         addSessionSetting(body);
@@ -3341,7 +3378,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         addManageItem(labels, actions,
                 tr("Import font (.ttf / .otf / .ttc)", "Impor font (.ttf / .otf / .ttc)", "フォントを追加（.ttf / .otf / .ttc）"),
                 () -> { documentGame = game; pickDocument(PICK_FONT, "*/*", null); });
-        if (supportsDialogueFontSize(profileId)) {
+        if (supportsDialogueFontSize(game)) {
             addManageItem(labels, actions,
                     tr("Dialogue font size: ", "Ukuran font dialog: ", "台詞フォントサイズ：") + game.fontSize,
                     () -> chooseDialogueFontSize(game));
@@ -3510,6 +3547,11 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
             File pause = new File(getFilesDir(), "games/" + game.id + "/pause-" + lang + ".dc4save");
             if (pause.isFile() && pause.delete()) deleted++;
         }
+        if (DalSegnoProfile.isDstEdition(profile.getId()) && !game.indonesian.isEmpty()) {
+            File legacyPatchSaves = GameSaveDirectory.legacyDalSegnoAllAgePatchSaveDirectory(
+                    gamePath(game), new File(game.indonesian));
+            deleted += cleanSaveDirOnce(legacyPatchSaves, profile, cleanedDirs);
+        }
         String pausedId = preferences.getString("pausedGame", "");
         if (game.id != null && game.id.equals(pausedId)) {
             preferences.edit().remove("pausedGame").remove("pausedLanguage").apply();
@@ -3659,8 +3701,25 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     private boolean isDc4DisplaySettings(String id) {
         return "dc4".equals(id) || "dc4ph".equals(id);
     }
-    private boolean supportsDialogueFontSize(String id) {
-        return isDc4DisplaySettings(id) || Dc3Profile.isFamily(id);
+    private static boolean isDc1SeriesId(String id) {
+        if (id == null) return false;
+        switch (id) {
+            case "dc":
+            case "dcpc":
+            case "dcws":
+            case "dcsv":
+            case "dcas":
+            case "dcdx":
+                return true;
+            default:
+                return false;
+        }
+    }
+    private boolean supportsDialogueFontSize(GameLibrary.Entry game) {
+        if (game == null) return false;
+        if (isDc1SeriesId(game.profile().getId())) return false;
+        if (game.gameTitle != null && isDc1SeriesId(game.gameTitle.id)) return false;
+        return true;
     }
     private boolean supportsVisualEffects(String id) {
         if (isDc4DisplaySettings(id)
@@ -3674,10 +3733,8 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                 || org.dc4engine.profile.Dc2DearestMarriageProfile.ID.equals(id);
     }
     private void chooseDialogueFontSize(GameLibrary.Entry game) {
-        final boolean liveApply = selected == game && Dc3Profile.isFamily(game.profile().getId());
-        settingsDialog = dialog().setTitle(liveApply
-                        ? tr("Dialogue font size", "Ukuran font dialog", "台詞フォントサイズ")
-                        : tr("Dialogue font size (next launch)", "Ukuran font dialog (buka ulang game)", "台詞フォントサイズ（次回起動時）"))
+        final boolean liveApply = !inLibrary && selected == game;
+        settingsDialog = dialog().setTitle(tr("Dialogue font size", "Ukuran font dialog", "台詞フォントサイズ"))
                 .setSingleChoiceItems(new String[]{"18", "19", "20", "21", "22"}, game.fontSize - 18, (d, which) -> {
                     game.fontSize = 18 + which;
                     persistLibrary();
@@ -3689,7 +3746,9 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                     d.dismiss();
                     notifyUser(liveApply
                             ? tr("Font size updated.", "Ukuran font diperbarui.", "フォントサイズを更新しました。")
-                            : tr("Size saved. Reopen the game to apply it.", "Ukuran tersimpan. Buka ulang game untuk menerapkannya.", "サイズを保存しました。ゲームを再起動すると適用されます。"));
+                            : tr("Dialogue font size saved (" + game.fontSize + ").",
+                                 "Ukuran font dialog tersimpan (" + game.fontSize + ").",
+                                 "台詞フォントサイズを保存しました（" + game.fontSize + "）。"));
                 }).setNegativeButton(tr("Cancel", "Batal", "キャンセル"), null).show();
     }
     private String visualEffectTitle() {
@@ -3740,9 +3799,9 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         }
         String[] labels = new String[codes.size()]; for (int i=0;i<labels.length;i++) labels[i] = contentName(codes.get(i));
         settingsDialog = dialog().setTitle(tr("Game content language", "Bahasa konten game", "ゲーム内容の言語"))
-                .setMessage(tr("Import a translation pack to add English or Indonesian. Changing the language returns to the library; save first. Each language has its own saves.",
-                        "Impor paket terjemahan untuk menambah bahasa Inggris atau Indonesia. Mengubah bahasa kembali ke koleksi; simpan dulu. Tiap bahasa memiliki simpanan terpisah.",
-                        "英語・インドネシア語には翻訳パックが必要です。言語変更でライブラリに戻ります。先にセーブしてください。セーブは言語ごとに分かれます。"))
+                .setMessage(tr("Import a translation pack to add English or Indonesian. Changing the language returns to the library; save first. Save/Load titles automatically follow the selected language.",
+                        "Impor paket terjemahan untuk menambah bahasa Inggris atau Indonesia. Mengubah bahasa kembali ke koleksi; simpan dulu. Judul Save/Load otomatis mengikuti bahasa yang dipilih.",
+                        "英語・インドネシア語には翻訳パックが必要です。言語変更でライブラリに戻ります。先にセーブしてください。セーブ／ロード画面のタイトルは選択した言語に自動で合わせられます。"))
                 .setPositiveButton(tr("Choose", "Pilih", "選択"), (d,w) -> {
                     settingsDialog = dialog().setTitle(tr("Game language", "Bahasa game", "ゲーム言語"))
                             .setSingleChoiceItems(labels, codes.indexOf(game.language), (dialog, which) -> {
@@ -4120,7 +4179,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         entry.refreshProfile();
     }
     private void migrateLegacySaves(GameLibrary.Entry game) throws IOException {
-        if (usesDcpcSaveData(game) || DalSegnoProfile.ALL_AGE_ID.equals(game.profile().getId())) return;
+        if (usesDcpcSaveData(game) || DalSegnoProfile.isDstEdition(game.profile().getId())) return;
         File old = new File(getFilesDir(), "saves"), marker = new File(getFilesDir(), "legacy-saves-migrated");
         if (!old.isDirectory() || marker.exists()) return;
         File dest = savesDir(game, "jp"); if (!dest.isDirectory() && !dest.mkdirs()) throw new IOException("Cannot migrate old saves.");

@@ -5,8 +5,9 @@ import java.util.*;
 
 public final class GameProfileRegistry {
     private static final DalSegnoInFutureProfile DAL_SEGNO_IF_PROFILE = new DalSegnoInFutureProfile();
-    private static final DalSegnoProfile DAL_SEGNO_PROFILE = new DalSegnoProfile();
-    private static final DalSegnoProfile DAL_SEGNO_ALL_AGE_PROFILE = new DalSegnoProfile(true);
+    private static final DalSegnoProfile DAL_SEGNO_PROFILE = new DalSegnoProfile(DalSegnoProfile.Edition.UNCENSORED);
+    private static final DalSegnoProfile DAL_SEGNO_STEAM_ADULT_PROFILE = new DalSegnoProfile(DalSegnoProfile.Edition.STEAM_ADULT);
+    private static final DalSegnoProfile DAL_SEGNO_ALL_AGE_PROFILE = new DalSegnoProfile(DalSegnoProfile.Edition.ALL_AGE);
     private static final Dc3Profile DC3PP_PROFILE = new Dc3Profile(Dc3Profile.Edition.PLATINUM_PARTNER);
     private static final Dc3Profile DC3WY_PROFILE = new Dc3Profile(Dc3Profile.Edition.WITH_YOU);
     private static final Dc3Profile DC3DD_PROFILE = new Dc3Profile(Dc3Profile.Edition.DREAM_DAYS);
@@ -21,6 +22,7 @@ public final class GameProfileRegistry {
     private static final GenericCircusProfile GENERIC_PROFILE = new GenericCircusProfile();
 
     private static final List<GameProfile> PROFILES = Collections.unmodifiableList(Arrays.asList(
+        DAL_SEGNO_STEAM_ADULT_PROFILE,
         DAL_SEGNO_ALL_AGE_PROFILE,
         DAL_SEGNO_IF_PROFILE,
         DAL_SEGNO_PROFILE,
@@ -93,6 +95,7 @@ public final class GameProfileRegistry {
         LinkedHashSet<String> set = new LinkedHashSet<>();
         set.addAll(DAL_SEGNO_IF_PROFILE.getStandardScanPaths());
         set.addAll(DAL_SEGNO_PROFILE.getStandardScanPaths());
+        set.addAll(DAL_SEGNO_STEAM_ADULT_PROFILE.getStandardScanPaths());
         set.addAll(DAL_SEGNO_ALL_AGE_PROFILE.getStandardScanPaths());
         set.addAll(DC3PP_PROFILE.getStandardScanPaths());
         set.addAll(DC3WY_PROFILE.getStandardScanPaths());

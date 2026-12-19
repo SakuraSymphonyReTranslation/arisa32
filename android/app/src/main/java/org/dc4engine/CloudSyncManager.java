@@ -154,12 +154,8 @@ final class CloudSyncManager {
         }
 
         private GameTitle resolveGameTitle() {
-            if (DalSegnoProfile.ALL_AGE_ID.equals(profileId) || DalSegnoProfile.ALL_AGE_ID.equals(titleId)) {
-                return GameTitle.byId(DalSegnoProfile.ALL_AGE_ID);
-            }
-            if (DalSegnoProfile.ID.equals(profileId) || DalSegnoProfile.ID.equals(titleId)) {
-                return GameTitle.byId(DalSegnoProfile.ID);
-            }
+            if (DalSegnoProfile.isBaseEdition(profileId)) return GameTitle.byId(profileId);
+            if (DalSegnoProfile.isBaseEdition(titleId)) return GameTitle.byId(titleId);
             GameTitle byTitle = GameTitle.byId(titleId);
             if (byTitle != null) return byTitle;
             return GameTitle.byId(profileId);
@@ -614,6 +610,37 @@ final class CloudSyncManager {
                 packed.snapshot.files.size());
     }
 
+    static final class NoExactBackupException extends IOException {
+        final List<RemoteBackupInfo> alternateLanguages;
+
+        NoExactBackupException(List<RemoteBackupInfo> alternateLanguages) {
+            super("No cloud save backup found for this game and language.");
+            this.alternateLanguages = alternateLanguages != null ? alternateLanguages : Collections.emptyList();
+        }
+    }
+
+    static boolean matchesGameIdentity(RemoteBackupInfo backup, String titleId, GameProfile profile) {
+        if (backup == null) return false;
+        String profileId = profile != null ? profile.getId() : "";
+        if (DalSegnoProfile.isFamily(profileId) || DalSegnoProfile.isFamily(backup.profileId)) {
+            return profileId.equals(backup.profileId);
+        }
+        if (titleId != null && !titleId.isEmpty() && !backup.titleId.isEmpty()) {
+            return titleId.equals(backup.titleId);
+        }
+        return !profileId.isEmpty() && profileId.equals(backup.profileId);
+    }
+
+    /** Finds all cloud backups for the exact same title and edition across any language. */
+    List<RemoteBackupInfo> findMatchingBackupsAnyLanguage(String titleId, GameProfile profile) throws IOException {
+        List<RemoteBackupInfo> all = listCloudBackups();
+        List<RemoteBackupInfo> out = new ArrayList<>();
+        for (RemoteBackupInfo item : all) {
+            if (matchesGameIdentity(item, titleId, profile)) out.add(item);
+        }
+        return out;
+    }
+
     /** Forces Cloud -> Local download (always creates a local safety backup first). */
     SyncResult downloadForce(File savesDir, String titleId, GameProfile profile, String language,
                              char[] passphraseOverride, boolean mergeReadLines) throws IOException {
@@ -622,18 +649,43 @@ final class CloudSyncManager {
         String fileName = cloudFileName(titleId, profileId, language);
         GoogleDriveCloudClient.RemoteFile remote = drive.findAppDataFile(fileName);
         if (remote == null) {
-            throw new IOException("No cloud save backup found for this game and language.");
+            List<RemoteBackupInfo> alternates = findMatchingBackupsAnyLanguage(titleId, profile);
+            throw new NoExactBackupException(alternates);
         }
-        byte[] encrypted = drive.downloadFile(remote.id);
+        return restoreRemoteFile(remote.id, savesDir, titleId, profile, language,
+                passphraseOverride, mergeReadLines, false);
+    }
+
+    /** Downloads a specific cloud backup (including cross-language restore) into the target game's save folder. */
+    SyncResult downloadSpecificBackup(RemoteBackupInfo backup, File savesDir, String titleId,
+                                      GameProfile profile, String targetLanguage,
+                                      char[] passphraseOverride, boolean mergeReadLines) throws IOException {
+        requireReadyForNetwork();
+        if (backup == null || backup.fileId == null || backup.fileId.isEmpty()) {
+            throw new IOException("Selected cloud backup is unavailable.");
+        }
+        boolean crossLanguage = targetLanguage != null && !targetLanguage.isEmpty()
+                && !backup.language.isEmpty() && !targetLanguage.equalsIgnoreCase(backup.language);
+        return restoreRemoteFile(backup.fileId, savesDir, titleId, profile, targetLanguage,
+                passphraseOverride, mergeReadLines, crossLanguage);
+    }
+
+    private SyncResult restoreRemoteFile(String fileId, File savesDir, String titleId, GameProfile profile,
+                                         String targetLanguage, char[] passphraseOverride,
+                                         boolean mergeReadLines, boolean allowDifferentLanguage) throws IOException {
+        String profileId = profile != null ? profile.getId() : "";
+        byte[] encrypted = drive.downloadFile(fileId);
         char[] pass = passphraseOverride != null ? passphraseOverride : savedPassphrase();
         CloudSavePackager.UnpackedArchive unpacked = CloudSavePackager.unpackEncrypted(encrypted, pass);
-        CloudSavePackager.validateTarget(unpacked.snapshot, titleId, profile, language);
+        CloudSavePackager.validateTarget(unpacked.snapshot, titleId, profile, targetLanguage, allowDifferentLanguage);
 
         File backupRoot = new File(appContext.getFilesDir(), "cloud_backups");
-        CloudSavePackager.backupLocalBeforeRestore(savesDir, backupRoot, titleId + "_" + language, profile);
+        CloudSavePackager.backupLocalBeforeRestore(savesDir, backupRoot, titleId + "_" + targetLanguage, profile);
         int count = CloudSavePackager.applyUnpacked(unpacked, savesDir, profile, mergeReadLines);
-        CloudSavePackager.Snapshot after = CloudSavePackager.scanLocal(savesDir, titleId, profile, language);
-        recordSyncState(titleId, profileId, language, after.treeHash, remote.id);
+        CloudSavePackager.Snapshot after = CloudSavePackager.scanLocal(savesDir, titleId, profile, targetLanguage);
+        if (!allowDifferentLanguage) {
+            recordSyncState(titleId, profileId, targetLanguage, after.treeHash, fileId);
+        }
         return SyncResult.simple(Outcome.DOWNLOADED,
                 "Downloaded " + count + " save files from Google Drive.", count);
     }

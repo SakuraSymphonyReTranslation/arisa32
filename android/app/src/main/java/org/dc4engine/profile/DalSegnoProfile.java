@@ -12,40 +12,74 @@ import java.util.*;
  */
 public final class DalSegnoProfile implements GameProfile {
     public static final String ID = "dal_segno";
+    public static final String STEAM_ADULT_ID = "dalsegno_steam_adult";
     public static final String ALL_AGE_ID = "dalsegno_all_age";
     static final String ORIGINAL_TITLE = "D.S. -Dal Segno-";
     public static final String DISPLAY_NAME = ORIGINAL_TITLE + " (Uncensored)";
+    public static final String STEAM_ADULT_DISPLAY_NAME = ORIGINAL_TITLE + " (Steam Adult)";
     public static final String ALL_AGE_DISPLAY_NAME = ORIGINAL_TITLE + " (All Age)";
     public static final String DEFAULT_MC_FAMILY_NAME = "Takamura";
     public static final String DEFAULT_MC_GIVEN_NAME = "Atsuya";
     private static final int UNCENSORED_VERSION = 0x9F9A;
     private static final int ALL_AGE_VERSION = 0xA29A;
-    private final boolean allAge;
+    private static final String STEAM_ADULT_START_MARKER = "t adult version";
+    private static final String ADULT_ONLY_CG = "ev_am11c.crx";
+
+    public enum Edition {
+        UNCENSORED(ID, DISPLAY_NAME, "DSAO"),
+        STEAM_ADULT(STEAM_ADULT_ID, STEAM_ADULT_DISPLAY_NAME, "DST"),
+        ALL_AGE(ALL_AGE_ID, ALL_AGE_DISPLAY_NAME, "DST");
+
+        final String id;
+        final String displayName;
+        final String savePrefix;
+
+        Edition(String id, String displayName, String savePrefix) {
+            this.id = id;
+            this.displayName = displayName;
+            this.savePrefix = savePrefix;
+        }
+    }
+
+    private final Edition edition;
 
     public DalSegnoProfile() {
-        this(false);
+        this(Edition.UNCENSORED);
     }
 
     DalSegnoProfile(boolean allAge) {
-        this.allAge = allAge;
+        this(allAge ? Edition.ALL_AGE : Edition.UNCENSORED);
+    }
+
+    DalSegnoProfile(Edition edition) {
+        this.edition = edition;
     }
 
     @Override
     public String getId() {
-        return allAge ? ALL_AGE_ID : ID;
+        return edition.id;
     }
 
     @Override
     public String getDisplayName() {
-        return allAge ? ALL_AGE_DISPLAY_NAME : DISPLAY_NAME;
+        return edition.displayName;
+    }
+
+    public static boolean isDstEdition(String id) {
+        return ALL_AGE_ID.equals(id) || STEAM_ADULT_ID.equals(id);
     }
 
     public static boolean isBaseEdition(String id) {
-        return ID.equals(id) || ALL_AGE_ID.equals(id);
+        return ID.equals(id) || isDstEdition(id);
     }
 
     public static boolean isFamily(String id) {
         return isBaseEdition(id) || DalSegnoInFutureProfile.ID.equals(id);
+    }
+
+    public static boolean matchesNativeSaveEdition(String profileId, String nativeEdition) {
+        if (profileId == null || nativeEdition == null) return false;
+        return profileId.equals(nativeEdition) || (isDstEdition(profileId) && isDstEdition(nativeEdition));
     }
 
     public static String nativeSaveEdition(String filename) {
@@ -84,13 +118,26 @@ public final class DalSegnoProfile implements GameProfile {
         if (main != null && main.isFile()) return false;
         String p = GameDataFiles.pathHint(dataRoot, pathLower);
         if (isExcludedDaCapoPath(p)) return false;
+        boolean steamAdultHint = isSteamAdultHint(dataRoot, p);
+        if (this.edition == Edition.STEAM_ADULT || steamAdultHint) {
+            return this.edition == Edition.STEAM_ADULT && steamAdultHint;
+        }
         boolean allAgeHint = isAllAgeHint(dataRoot, p);
-        if (allAge || allAgeHint) return allAge && allAgeHint;
+        if (this.edition == Edition.ALL_AGE || allAgeHint) {
+            return this.edition == Edition.ALL_AGE && allAgeHint;
+        }
         if (dataRoot != null) {
             Boolean dataMatch = matchDataDir(dataRoot, p);
             if (dataMatch != null) return dataMatch;
         }
         return isDalSegnoPath(p);
+    }
+
+    private static boolean isSteamAdultHint(File dataRoot, String path) {
+        if ((path.contains("steam adult") || path.contains("t adult")) && isDalSegnoPath(path)) return true;
+        if (dataRoot == null) return false;
+        File exe = GameDataFiles.child(GameDataFiles.gameRoot(dataRoot), "DST.exe");
+        return exe.isFile() && hasSteamAdultContent(dataRoot, originalMesDir(dataRoot));
     }
 
     private static boolean isExcludedDaCapoPath(String p) {
@@ -149,7 +196,7 @@ public final class DalSegnoProfile implements GameProfile {
 
     @Override
     public String getSaveFilePrefix() {
-        return allAge ? "DST" : "DSAO";
+        return edition.savePrefix;
     }
 
     @Override
@@ -246,7 +293,30 @@ public final class DalSegnoProfile implements GameProfile {
         if (version != ALL_AGE_VERSION && version != UNCENSORED_VERSION) return null;
         if (hasFutureFiles(root, mes)) return DalSegnoInFutureProfile.ID;
         if (readMesVersion(GameDataFiles.child(mes, "DS_1129B_CM.mes")) != version) return null;
-        return version == ALL_AGE_VERSION ? ALL_AGE_ID : ID;
+        if (version == UNCENSORED_VERSION) return ID;
+        return hasSteamAdultContent(root, mes) ? STEAM_ADULT_ID : ALL_AGE_ID;
+    }
+
+    private static boolean hasSteamAdultContent(File root, File mes) {
+        if (hasSteamAdultStartMarker(GameDataFiles.child(mes, "start.mes"))) return true;
+        File data = originalDataDir(root);
+        File bg = GameDataFiles.child(GameDataFiles.child(data, "GRP"), "BG");
+        return GameDataFiles.child(bg, ADULT_ONLY_CG).isFile();
+    }
+
+    private static boolean hasSteamAdultStartMarker(File startScript) {
+        if (startScript == null || !startScript.isFile()) return false;
+        try (RandomAccessFile in = new RandomAccessFile(startScript, "r")) {
+            long count = Integer.reverseBytes(in.readInt()) & 0xffff_ffffL;
+            long bodyOffset = 4 + count * 6 + 3;
+            if (count > 0x100000 || bodyOffset >= in.length()) return false;
+            int length = (int) Math.min(256, in.length() - bodyOffset);
+            byte[] header = new byte[length];
+            in.seek(bodyOffset);
+            in.readFully(header);
+            return new String(header, java.nio.charset.StandardCharsets.ISO_8859_1)
+                    .toLowerCase(Locale.ROOT).contains(STEAM_ADULT_START_MARKER);
+        } catch (IOException ignored) { return false; }
     }
 
     public static boolean isOverlayCompatible(File base, File overlay) {
@@ -284,36 +354,48 @@ public final class DalSegnoProfile implements GameProfile {
 
     @Override
     public List<String> getStandardScanPaths() {
-        if (allAge) return Arrays.asList(
-            "Gamehub/Dal Segno All Age Edition/AdvData",
-            "Gamehub/Dal Segno All Age Edition",
-            "Gamehub/Dal Segno All Age/AdvData",
-            "Games/Dal Segno All Age/AdvData",
-            "Dal Segno All Age/AdvData"
-        );
-        return Arrays.asList(
-            "Gamehub/D.S. -Dal Segno Uncensored Edition/AdvData",
-            "Gamehub/D.S. -Dal Segno Uncensored Edition",
-            "Gamehub/[MangaGamer] D.S. -Dal Segno-/AdvData",
-            "Gamehub/[MangaGamer] D.S. -Dal Segno-",
-            "Gamehub/D.S. -Dal Segno-/AdvData",
-            "Gamehub/D.S. -Dal Segno-",
-            "Gamehub/Dal Segno/AdvData",
-            "Gamehub/Dal Segno",
-            "[MangaGamer] D.S. -Dal Segno-/AdvData",
-            "[MangaGamer] D.S. -Dal Segno-",
-            "D.S. -Dal Segno-/AdvData",
-            "D.S. -Dal Segno-",
-            "Dal Segno/AdvData",
-            "Dal Segno",
-            "DS/AdvData",
-            "DS/Advdata",
-            "Games/DS/AdvData",
-            "Games/Dal Segno/AdvData",
-            "Games/[MangaGamer] D.S. -Dal Segno-/AdvData",
-            "Download/DS/AdvData",
-            "Download/[MangaGamer] D.S. -Dal Segno-/AdvData"
-        );
+        switch (edition) {
+            case ALL_AGE:
+                return Arrays.asList(
+                    "Gamehub/Dal Segno All Age Edition/AdvData",
+                    "Gamehub/Dal Segno All Age Edition",
+                    "Gamehub/Dal Segno All Age/AdvData",
+                    "Games/Dal Segno All Age/AdvData",
+                    "Dal Segno All Age/AdvData"
+                );
+            case STEAM_ADULT:
+                return Arrays.asList(
+                    "Gamehub/D.S. -Dal Segno- Steam Adult/AdvData",
+                    "Gamehub/D.S. -Dal Segno- Steam Adult",
+                    "Gamehub/Dal Segno Steam Adult/AdvData",
+                    "Gamehub/Dal Segno T Adult/AdvData",
+                    "Games/Dal Segno Steam Adult/AdvData"
+                );
+            default:
+                return Arrays.asList(
+                    "Gamehub/D.S. -Dal Segno Uncensored Edition/AdvData",
+                    "Gamehub/D.S. -Dal Segno Uncensored Edition",
+                    "Gamehub/[MangaGamer] D.S. -Dal Segno-/AdvData",
+                    "Gamehub/[MangaGamer] D.S. -Dal Segno-",
+                    "Gamehub/D.S. -Dal Segno-/AdvData",
+                    "Gamehub/D.S. -Dal Segno-",
+                    "Gamehub/Dal Segno/AdvData",
+                    "Gamehub/Dal Segno",
+                    "[MangaGamer] D.S. -Dal Segno-/AdvData",
+                    "[MangaGamer] D.S. -Dal Segno-",
+                    "D.S. -Dal Segno-/AdvData",
+                    "D.S. -Dal Segno-",
+                    "Dal Segno/AdvData",
+                    "Dal Segno",
+                    "DS/AdvData",
+                    "DS/Advdata",
+                    "Games/DS/AdvData",
+                    "Games/Dal Segno/AdvData",
+                    "Games/[MangaGamer] D.S. -Dal Segno-/AdvData",
+                    "Download/DS/AdvData",
+                    "Download/[MangaGamer] D.S. -Dal Segno-/AdvData"
+                );
+        }
     }
 
     @Override

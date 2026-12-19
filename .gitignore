@@ -38,6 +38,9 @@ android/app/src/main/cpp/build-*/
 android/*.idsig
 android/*.aab
 android/local.properties
+android/release.keystore
+android/keystore.properties
+*.jks
 .cxx/
 
 # IDE and Editor files

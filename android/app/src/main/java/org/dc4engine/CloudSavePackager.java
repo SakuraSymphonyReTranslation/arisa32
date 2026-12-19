@@ -81,10 +81,8 @@ final class CloudSavePackager {
         String lower = name.toLowerCase(Locale.ROOT);
         if (lower.startsWith(".")) return false;
         if (profile != null && DalSegnoProfile.isFamily(profile.getId())) {
-            String prefix = DalSegnoProfile.ALL_AGE_ID.equals(profile.getId()) ? "dst" : "dsao";
-            if (lower.startsWith("dsao") || lower.startsWith("dst")) {
-                return lower.startsWith(prefix);
-            }
+            String edition = DalSegnoProfile.nativeSaveEdition(name);
+            if (edition != null) return profile.getId().equals(edition);
         }
         return true;
     }
@@ -257,16 +255,23 @@ final class CloudSavePackager {
 
     static void validateTarget(Snapshot remote, String expectedTitleId, GameProfile expectedProfile,
                                String expectedLanguage) throws IOException {
+        validateTarget(remote, expectedTitleId, expectedProfile, expectedLanguage, false);
+    }
+
+    static void validateTarget(Snapshot remote, String expectedTitleId, GameProfile expectedProfile,
+                               String expectedLanguage, boolean allowDifferentLanguage) throws IOException {
         if (remote == null) throw new IOException("Missing cloud save snapshot.");
+        String expProfileId = expectedProfile != null ? expectedProfile.getId() : GenericCircusProfile.ID;
+        if (DalSegnoProfile.isFamily(expProfileId) || DalSegnoProfile.isFamily(remote.profileId)) {
+            if (!expProfileId.equals(remote.profileId)) {
+                throw new IOException("Cloud backup belongs to a different Dal Segno edition.");
+            }
+        }
         if (expectedTitleId != null && !expectedTitleId.isEmpty()
                 && !remote.titleId.isEmpty() && !expectedTitleId.equals(remote.titleId)) {
             throw new IOException("Cloud backup belongs to a different title (" + remote.titleId + ").");
         }
-        String expProfileId = expectedProfile != null ? expectedProfile.getId() : GenericCircusProfile.ID;
-        if (DalSegnoProfile.isFamily(expProfileId) && !expProfileId.equals(remote.profileId)) {
-            throw new IOException("Cloud backup belongs to a different Dal Segno edition.");
-        }
-        if (expectedLanguage != null && !expectedLanguage.isEmpty()
+        if (!allowDifferentLanguage && expectedLanguage != null && !expectedLanguage.isEmpty()
                 && !remote.language.isEmpty() && !expectedLanguage.equals(remote.language)) {
             throw new IOException("Cloud backup belongs to a different language (" + remote.language + ").");
         }

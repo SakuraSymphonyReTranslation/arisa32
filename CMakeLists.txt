@@ -37,6 +37,7 @@ add_library(arisa32_core STATIC
     core/src/scene_dc4_effects.cpp
     core/src/scene_state.cpp
     core/src/scene_dc2dm_ending.cpp
+    core/src/scene_endings.cpp
     core/src/dc2dm_minigame.cpp
     core/src/dc2dm_suit.cpp
     core/src/dc2dm_reversi.cpp

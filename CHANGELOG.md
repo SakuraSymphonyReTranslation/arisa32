@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.6 - 2026-12-19
+
+[Bahasa Indonesia](docs/releases/v0.8.6/id.md) | [English](docs/releases/v0.8.6/en.md)
+
+- **Kunci tanda tangan rilis resmi (RSA-4096)**: APK rilis resmi tidak lagi memakai kunci debug (`debug.keystore`). **Pengguna v0.8.5 ke bawah wajib mencadangkan save dan uninstall versi lama terlebih dahulu** sebelum memasang v0.8.6; mulai v0.8.6 ke atas pembaruan otomatis berjalan normal tanpa uninstall.
+- **Dukungan Ending Credits & Staff Roll lintas profil**: memperbaiki bug universal `var(99, 250)` (status BGM selesai) di `SceneRunner`/`MesVm`, memetakan `INPUT_SKIP_TARGET` (`dc3pp` `0x32`, `dcpc` `0x3D`, `dc2pc`/`dc2ty`/`dc2fl`/`dc2sc` `0x3C`) dan armed-timer `WAIT 12 <n>, 4` pada `D.C.P.C.`, serta menambahkan renderer native PCK/CRX untuk **`D.C. III P.P.`**, **`D.S. -Dal Segno-`**, **`D.S. i.F. -Dal Segno- in Future`**, **`D.C. III With You`**, **`D.C. III Dream Days`**, **`D.C. II P.C.`**, **`D.C. II Fall in Love`**, dan **`D.C.P.C.`**.
+- **Klasifikasi 3 edisi `D.S. -Dal Segno-`**: memisahkan deteksi otomatis untuk **MangaGamer Store 18+ (`DSAO`)**, **Steam 18+ Adult Version (`DST`)**, dan **Steam All Age (`DST`)**, dengan penyimpanan terpadu `AdvData/savedata` dan judul skenario adaptif bahasa.
+- **Perbaikan UI, Config, Replay, Font & Cloud Save**: ukuran font live `18`–`22` untuk semua judul non-D.C.1, teks penuh saat Skip aktif, fallback glyph `PretendardJP-Bold.ttf`, perbaikan fade/slider Config `D.C.P.C.`, perbaikan Config & Music Mode `D.C. III P.P.`, transisi break & tombol Config/Skip pada Scenario Replay (`dc2dm`/`dc3pp`/`dc3wy`/`dc3dd`), perbaikan `system.dat` `D.C. II To You`, serta pemulihan Cloud Save *folder-agnostic* & fallback lintas bahasa.
+
 ## 0.8.5 - 2026-12-17
 
 [Bahasa Indonesia](docs/releases/v0.8.5/id.md) | [English](docs/releases/v0.8.5/en.md)

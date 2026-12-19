@@ -29,6 +29,7 @@ set(DC4_CORE_SRC
     ${DC4_CORE}/src/scene_dc4_effects.cpp
     ${DC4_CORE}/src/scene_state.cpp
     ${DC4_CORE}/src/scene_dc2dm_ending.cpp
+    ${DC4_CORE}/src/scene_endings.cpp
     ${DC4_CORE}/src/dc2dm_minigame.cpp
     ${DC4_CORE}/src/dc2dm_suit.cpp
     ${DC4_CORE}/src/dc2dm_reversi.cpp

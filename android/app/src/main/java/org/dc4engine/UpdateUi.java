@@ -148,9 +148,9 @@ final class UpdateUi implements AppUpdate.Listener {
         if ("missing".equals(code)) return tr("No APK is available for this release yet. Check again later.",
                 "APK untuk rilis ini belum tersedia. Periksa kembali nanti.", "このリリースのAPKはまだありません。後でもう一度確認してください。");
         if ("package".equals(code) || "signature".equals(code)) return tr(
-                "This APK cannot update the installed Arisa32. Its app identity or signing certificate is different.",
-                "APK ini tidak cocok dengan Arisa32 yang terpasang. Identitas aplikasi atau sertifikatnya berbeda.",
-                "アプリの識別情報または署名が異なるため、このAPKでは更新できません。");
+                "This APK uses a different signing certificate from the installed Arisa32. Back up your saves (or use Cloud Save), uninstall the old version first, then install the new APK.",
+                "APK ini memakai sertifikat tanda tangan yang berbeda dari Arisa32 yang terpasang. Cadangkan save (atau gunakan Cloud Save), uninstall versi lama terlebih dahulu, lalu pasang APK baru.",
+                "このAPKはインストール済みのArisa32と署名が異なります。セーブデータをバックアップ（またはクラウドセーブ）し、古いバージョンをアンインストールしてから新しいAPKをインストールしてください。");
         if ("version".equals(code)) return tr("The APK is not the newer version announced by this release.",
                 "APK bukan versi lebih baru yang diumumkan pada rilis ini.", "APKがリリースで案内された新しいバージョンではありません。");
         if ("interrupted".equals(code)) return tr("The previous update was interrupted. Check for updates to try again.",

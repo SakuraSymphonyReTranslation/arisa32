@@ -61,10 +61,17 @@ std::string clean_scenario_caption(std::string text) {
         changed |= strip_prefix(&text, "\xE3\x80\x80", 3);  // UTF-8 fullwidth space
         changed |= strip_suffix(&text, "\xE3\x80\x80", 3);
     }
-    const bool has_latin = std::any_of(text.begin(), text.end(), [](unsigned char ch) {
-        return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z');
+    // Only normalize ASCII underscores here; multi-byte captions (Shift-JIS
+    // trail byte 0x5F or UTF-8) are normalized after charset decoding.
+    const bool pure_ascii = std::all_of(text.begin(), text.end(), [](unsigned char ch) {
+        return ch < 0x80;
     });
-    if (has_latin) std::replace(text.begin(), text.end(), '_', ' ');
+    if (pure_ascii) {
+        const bool has_latin = std::any_of(text.begin(), text.end(), [](unsigned char ch) {
+            return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z');
+        });
+        if (has_latin) std::replace(text.begin(), text.end(), '_', ' ');
+    }
     trim_ascii_whitespace(&text);
     return text;
 }
@@ -79,10 +86,18 @@ std::string normalize_script_stem(std::string raw) {
     return raw;
 }
 
-std::filesystem::path find_mes_dir_ci(const std::filesystem::path& overlay) {
+std::filesystem::path find_mes_dir_ci(const std::filesystem::path& dir) {
     std::error_code ec;
-    if (!std::filesystem::is_directory(overlay, ec)) return {};
-    for (const auto& entry : std::filesystem::directory_iterator(overlay, ec)) {
+    if (!std::filesystem::is_directory(dir, ec)) return {};
+    std::filesystem::path advdata;
+    for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+        if (!entry.is_directory(ec)) continue;
+        const std::string lower = to_lower_ascii(entry.path().filename().string());
+        if (lower == "mes") return entry.path();
+        if (lower == "advdata") advdata = entry.path();
+    }
+    if (advdata.empty()) return {};
+    for (const auto& entry : std::filesystem::directory_iterator(advdata, ec)) {
         if (!entry.is_directory(ec)) continue;
         if (to_lower_ascii(entry.path().filename().string()) == "mes") return entry.path();
     }

@@ -195,7 +195,8 @@ DalSegnoPlayback SceneRunner::dalsegno_playback() const {
     static constexpr int intervals[] = {120,100,80,65,50,40,30,24,18,12,6,0};
     return {intervals[std::clamp(variable(99, 26), 0, 11)],
             1000 + (20 - std::clamp(variable(99, 29), 0, 20)) * 150,
-            variable(99, 28) != 0, variable(99, 209) != 0,
+            is_dc3pp_profile_ ? (variable(99, 28) == 0) : (variable(99, 28) != 0),
+            variable(99, 209) != 0,
             variable(99, 210) != 0,
             is_dc3_profile_ ? (variable(99, 30) == 0) : (variable(99, 30) != 0)};
 }
@@ -812,6 +813,10 @@ bool SceneRunner::dispatch_dalsegno_ui(const dc4::MesCommand& c) {
     using K = dc4::CmdKind;
     if ((c.ds || c.dc3wy || c.dc3dd) && dispatch_dalsegno_music(c)) return true;
     if (c.dc3dd && dispatch_dc3dd_grid(c)) return true;
+    if (c.dc3pp && c.kind == K::Str && c.opcode() == dc4::Opcode::VOICE_EXTRA) {
+        if (!buttons_.empty()) buttons_.back().system_voice = c.str;
+        return true;
+    }
     if (c.dc3pp && dispatch_dc3pp_music(c)) return true;
     if (c.dc3() && c.raw_op == 0x79 && c.kind == K::Words4) {
         const int target_x = int16_t(c.words[0]);

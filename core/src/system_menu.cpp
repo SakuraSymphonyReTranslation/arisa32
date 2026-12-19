@@ -3449,6 +3449,8 @@ SystemConfig SystemMenu::config() const {
     if(p_->dc2dm) {
         c.music_volume=std::clamp(v(7)*100/29,0,100);c.se_volume=std::clamp(v(8)*100/29,0,100);
         c.voice_volume=std::clamp(v(9)*100/29,0,100);c.window_opacity=(16-std::clamp(v(11),0,14))*100/16;
+        c.skip_unread = v(30) == 0;
+        c.wait_for_voice = v(28) == 0;
         for(size_t i=0;i<c.character_muted.size();++i)c.character_muted[i]=p_->get(95,int(i))==0;
     }
     return c;
@@ -3689,6 +3691,66 @@ bool SystemMenu::save_profile(const std::string& path,std::string* error)const {
     std::error_code ec;std::filesystem::rename(temporary,path,ec);replaced=!ec;
 #endif
     if(!replaced){if(error)*error="Cannot replace emulator profile";return false;}p_->dc4_profile_requires_save=false;if(error)error->clear();return true;
+}
+bool SystemMenu::save_system_dat(const std::string& path, std::string* error) const {
+    if (!p_->dc2ty) {
+        if (error) *error = "Native system.dat export is only supported for DC2TY";
+        return false;
+    }
+    constexpr size_t kDc2tySystemSize = 0x738;
+    std::vector<uint8_t> bytes(kDc2tySystemSize, 0);
+    std::vector<uint8_t> existing;
+    if (dc4::read_asset(path, &existing) && existing.size() == kDc2tySystemSize) {
+        bytes = std::move(existing);
+    } else {
+        // Fresh DC2TY PC system.dat header defaults (0x00..0x47).
+        static constexpr uint8_t kDefaults[0x48] = {
+            0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00, 0x08,0x00,0x00,0x00, 0x08,0x00,0x00,0x00,
+            0x01,0x00,0x00,0x00, 0x01,0x00,0x00,0x00, 0x01,0x00,0x00,0x00, 0x01,0x00,0x00,0x00,
+            0x00,0x00,0x00,0x00, 0x01,0x00,0x00,0x00, 0x00,0x00,0x00,0x00, 0x19,0x00,0x00,0x00,
+            0x01,0x00,0x00,0x00, 0x19,0x00,0x00,0x00, 0x01,0x00,0x00,0x00, 0x1D,0x00,0x00,0x00,
+            0x01,0x00,0x00,0x00, 0x01,0x00,0x00,0x00
+        };
+        std::memcpy(bytes.data(), kDefaults, sizeof(kDefaults));
+    }
+    auto write_u32 = [&](size_t offset, uint32_t value) {
+        bytes[offset]     = uint8_t(value & 0xFF);
+        bytes[offset + 1] = uint8_t((value >> 8) & 0xFF);
+        bytes[offset + 2] = uint8_t((value >> 16) & 0xFF);
+        bytes[offset + 3] = uint8_t((value >> 24) & 0xFF);
+    };
+    static const struct { int index; size_t offset; int maximum; } kSettings[] = {
+        {5,0x40,1},{6,0x44,255},{7,0x2C,29},{8,0x34,29},{9,0x3C,29},
+        {10,0x10,1},{11,0x08,15},{12,0x18,3},{13,0x04,3},{14,0x24,1},
+        {15,0x30,1},{16,0x0C,1000000},{17,0x20,1},{18,0x14,255},{20,0x1C,1}
+    };
+    for (const auto& setting : kSettings) {
+        write_u32(setting.offset, uint32_t(std::clamp(p_->get(99, setting.index), 0, setting.maximum)));
+    }
+    for (int i = 0; i < 100; ++i) {
+        const int max_val = i < 5 ? 1 : (i == 56 ? 15 : 255);
+        bytes[0x70 + size_t(i)] = uint8_t(std::clamp(p_->get(100, i), 0, max_val));
+    }
+    for (int i = 0; i < 512; ++i) bytes[0xD4 + size_t(i)] = p_->get(97, i) > 0 ? 1 : 0;
+    for (int i = 0; i < 1024; ++i) bytes[0x2D4 + size_t(i)] = p_->get(98, i) > 0 ? 1 : 0;
+    for (int i = 0; i < 100; ++i) bytes[0x6D4 + size_t(i)] = p_->get(96, i) > 0 ? 1 : 0;
+
+    const std::string temporary = path + ".tmp";
+    std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+    if (!out) { if (error) *error = "Cannot create DC2TY system.dat"; return false; }
+    out.write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
+    out.flush();
+    if (!out) { if (error) *error = "Cannot write DC2TY system.dat"; return false; }
+    out.close();
+    bool replaced = false;
+#ifdef _WIN32
+    replaced = MoveFileExA(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+#else
+    std::error_code ec; std::filesystem::rename(temporary, path, ec); replaced = !ec;
+#endif
+    if (!replaced) { if (error) *error = "Cannot replace DC2TY system.dat"; return false; }
+    if (error) error->clear();
+    return true;
 }
 bool SystemMenu::profile_requires_save()const{return p_->dc4_profile_requires_save;}
 bool SystemMenu::load_system_dat(const std::string& path, std::string* error) {

@@ -737,27 +737,29 @@ void LogScreen::draw_dalsegno(const std::vector<LogRow>& rows, int scroll, bool 
         const auto& row = rows[size_t(scroll + slot)];
         const int top = 75 + slot * 125;
         draw_text(font,row.name,150,top + 26,frame,22);
+        const int body_size = font_size_;
+        const int line_pitch = body_size + 6;
         std::u16string line;
         int baseline = top + 34;
         int width = 0;
         const auto flush = [&] {
-            draw_text(font, line, 310, baseline, frame, 22, &inline_bar_, &inline_note_);
+            draw_text(font, line, 310, baseline, frame, body_size, &inline_bar_, &inline_note_);
             line.clear();
             width = 0;
-            baseline += 28;
+            baseline += line_pitch;
         };
         for (char16_t ch : row.text) {
             if (ch == u'\r') continue;
             if (ch == u'\n') {flush(); if (baseline > top + 105) break; continue;}
             line += ch;
-            width += font.glyph_advance(ch, 22, false, false, 0, &inline_bar_, &inline_note_);
+            width += font.glyph_advance(ch, float(body_size), false, false, 0, &inline_bar_, &inline_note_);
             if (width > 735) {
                 size_t split = line.find_last_of(u' ');
                 if (split == std::u16string::npos || split == 0) split = line.size()-1;
                 const auto tail = line.substr(split + (line[split] == u' ' ? 1 : 0));
                 line.resize(split); flush(); line = tail;
                 if (baseline > top + 105) {line.clear();break;}
-                width = font.text_width(line, 22, false, false, 0, &inline_bar_, &inline_note_);
+                width = font.text_width(line, float(body_size), false, false, 0, &inline_bar_, &inline_note_);
             }
         }
         if (!line.empty()) flush();
@@ -813,8 +815,8 @@ void LogScreen::draw_dc2dm(const std::vector<LogRow>& rows, int scroll,
                           std::vector<uint8_t>* frame) {
     constexpr int width = 1024, height = 576;
     const bool proportional = font.is_pretendard_jp_bold();
-    const int body_size = dc3pp_ ? font_size_ : 22;
-    const int latin_raster = dc3pp_ ? std::max(12, int(std::lround(body_size * 15.0 / 19.0))) : 17;
+    const int body_size = font_size_;
+    const int latin_raster = std::max(12, int(std::lround(body_size * 15.0 / 19.0)));
     std::vector<uint8_t> native(size_t(width) * height * 4, 0);
     struct OutputText {
         std::u16string value;

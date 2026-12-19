@@ -371,7 +371,7 @@ public:
     bool script_ready() const { return !sidebar_visible_ && !reviewing_dialogue() &&
         !dalsegno_confirmation_active() && script_wait_pending_ && !waiting_for_time(); }
     void finish_script_wait();
-    bool credits_active() const { return credits_active_ || dc2dm_ending_.active; }
+    bool credits_active() const { return credits_active_ || dc2dm_ending_.active || ending_.active; }
     bool effect_pck_active() const { return effect_pck_.active; }
     void set_window_opacity(int percent);
     void set_effects_enabled(bool enabled);
@@ -619,6 +619,23 @@ private:
     bool start_dc2dm_ending();
     void draw_dc2dm_ending();
     void finish_dc2dm_ending(bool skipped);
+    bool start_dc3pp_ending();
+    bool start_dalsegno_ending(bool is_dsif, bool route_mode);
+    bool start_dc3_fandisk_ending(bool is_dd);
+    bool start_dc2pc_grand_ending(int variant);
+    bool start_dc2fl_ending(int mode);
+    bool start_dcpc_staff_ending();
+    void draw_multi_ending();
+    void finish_multi_ending(bool skipped);
+    struct EndingArchive;
+    static void draw_scrolling_pck(std::vector<uint8_t>& frame, const EndingArchive& archive,
+                                   std::map<size_t, Image>& cache, double scroll_px,
+                                   double x_center_or_left, bool centered, int page_h,
+                                   int canvas_w, int canvas_h, std::string* error);
+    static void draw_pck_slideshow(std::vector<uint8_t>& frame, const EndingArchive& archive,
+                                   std::map<size_t, Image>& cache, double elapsed_ms, double slide_ms,
+                                   double fade_ms, double dx, double dy,
+                                   int canvas_w, int canvas_h, std::string* error);
     bool load_pck_effect(const std::string& rel);
     void start_pck_effect(uint16_t w0, uint16_t w1, uint16_t w2);
     void update_pck_effect(double elapsed_ms);
@@ -644,6 +661,9 @@ private:
     void draw_dc2ty_circles();
     bool start_dc2dm_transition(int mode, int speed);
     void draw_dc2dm_scene_controls();
+    void draw_ds_menu_overlays(bool ignore_hide = false);
+    void draw_ui_button(const UiButton& b, int state);
+    void draw_ds_slider(const UiButton& b, bool hover, bool captured);
     void clear_dc2dm_scene_controls();
     void snapshot_dc2dm_transition();
     void finish_dc2dm_transition();
@@ -876,6 +896,7 @@ private:
     bool visual_effects_enabled_ = true;
     int visual_effect_level_ = 2;
     int dialogue_font_size_ = 22;
+    bool dialogue_font_size_custom_ = false;
     bool dc4_replay_profile_ = false;
     static constexpr double kDc2dmVoiceWait = -2;
     static constexpr double kDcpcGalleryClickWait = -3;
@@ -911,6 +932,22 @@ private:
         std::map<size_t, EndingCard> cards;
         Image photo;
     } dc2dm_ending_;
+    struct MultiEnding {
+        enum class Kind {
+            None, Dc3ppGed, DalsegnoGrand, DalsegnoRoute, DsifGrand, DsifRoute,
+            Dc3wy, Dc3dd, ClassicCrxScroll, ClassicTallScroll, ClassicCrxSlideshow
+        } kind = Kind::None;
+        bool active = false;
+        double elapsed_ms = 0, duration_ms = 0, slide_ms = 0, scroll_px_per_ms = 0;
+        int canvas_w = 1280, canvas_h = 720, page_h = 720;
+        double credits_x = 0;
+        bool credits_centered = false;
+        EndingArchive credits, montage, montage2;
+        std::vector<Image> bgs;
+        Image final_image, tall_image;
+        std::vector<std::string> crx_files;
+        std::map<size_t, Image> credit_pages, montage_pages, montage2_pages;
+    } ending_;
     bool dc2dm_ending_reference_valid_ = false;
     double dc2dm_ending_reference_elapsed_ms_ = 0;
     dc4::MesFile mes_;

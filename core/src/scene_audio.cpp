@@ -517,9 +517,9 @@ bool SceneAudio::dispatch(const MesCommand& c) {
                 return true;
             }
         }
-        // DC2DM 0x37 and DC3WY/DC3DD VOICE_EXTRA only preload; our play_voice decodes synchronously.
+        // DC2DM 0x37 and DC3 VOICE_EXTRA only preload / attach control voices; never play during layout.
         if (c.dc2dm && c.raw_op == 0x37) return true;
-        if ((c.dc3wy || c.dc3dd) && c.opcode() == dc4::Opcode::VOICE_EXTRA) return true;
+        if ((c.dc3wy || c.dc3dd || c.dc3pp) && c.opcode() == dc4::Opcode::VOICE_EXTRA) return true;
         dc2ty_ = c.dc2ty;
         if (c.dc2fl) dc2fl_ = true;
         if (c.dc2sc) dc2sc_ = true;

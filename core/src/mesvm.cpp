@@ -411,6 +411,9 @@ bool MesVm::choose(size_t index) {
 }
 
 int32_t MesVm::read_variable(uint16_t bank, uint16_t index) const {
+    if (bank == 99 && index == 250 && bgm_playing_) {
+        return bgm_playing_() ? 0 : 1;
+    }
     if (bank == 99 && mes_ && mes_->dialect == MesDialect::DCPC) {
         if (index == kDcpcVoiceIdleIndex) return !(dcpc_voice_playing_ && dcpc_voice_playing_());
         if (index == kDcpcLocalHourIndex) return local_hour();
@@ -423,7 +426,8 @@ int32_t MesVm::read_variable(uint16_t bank, uint16_t index) const {
     if (dc2dm && bank == 10) return index <= 20 ? read_variable(100,index) : 0;
     if (dc2dm && bank == 100 && index >= 100) return 0;
     const bool dc2pc = mes_ && mes_uses_classic_dc2(mes_->dialect, mes_->version);
-    if (dc2pc && bank >= 200 && bank < 210) {
+    const bool dc3pp = mes_ && is_dc3pp_version(mes_->version);
+    if ((dc2pc || dc3pp) && bank >= 200 && bank < 210) {
         if (index >= 97) return 0;
         uint32_t bits = 0;
         for (int i=0;i<4;++i) bits = (bits << 8) | uint32_t(read_variable(bank-200,index+i));
@@ -489,7 +493,7 @@ int32_t MesVm::read_variable(uint16_t bank, uint16_t index) const {
             case 190: return 1;   // Duck music for voice
             case 10:  return 1;   // Effects
             case 12:  return pp ? 2 : 5;    // Effect speed
-            case 28:  return 1;   // Wait for voice
+            case 28:  return pp ? 0 : 1;    // Wait for voice (DC3PP: 0=voice, 1=message)
             case 209: return 1;   // Stop auto at choice
             case 210: return 1;   // Stop skip at choice
             case 213: return 1;
@@ -516,7 +520,8 @@ void MesVm::write_variable(uint16_t bank, uint16_t index, int32_t value) {
     if (dc2dm && bank == 10) { if (index <= 20) write_variable(100,index,value); return; }
     if (dc2dm && bank == 100 && index >= 100) return;
     const bool dc2pc = mes_ && mes_uses_classic_dc2(mes_->dialect, mes_->version);
-    if (dc2pc && bank >= 200 && bank < 210) {
+    const bool dc3pp = mes_ && is_dc3pp_version(mes_->version);
+    if ((dc2pc || dc3pp) && bank >= 200 && bank < 210) {
         if (index >= 97) return;
         const uint32_t bits=uint32_t(value);
         for (int i=0;i<4;++i) write_variable(bank-200,index+i,(bits >> (24-8*i)) & 255);

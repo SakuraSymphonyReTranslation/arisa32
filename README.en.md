@@ -4,7 +4,10 @@
 
 Arisa32 is a C++17 reimplementation of the CIRCUS adv32 visual novel runtime for the Da Capo and Dal Segno series. It runs on Windows with SDL2 and on Android with NativeActivity + JNI, reading MES scripts, CRX/CRM artwork, and XPCM audio directly from an installed game.
 
-Arisa32 **v0.8.5** introduces **encrypted Google Drive Cloud Save (AES-256-GCM)** with one-tap Android sign-in, cloud and local save cleanup tools, one-tap library list reset, and **ARM NEON** native blitting/transition optimizations alongside cleaner **D.C. III** module separation. [Latest release](https://github.com/SakuraSymphonyReTranslation/arisa32/releases/tag/v0.8.5) · [Release notes](docs/releases/v0.8.5/en.md) · [Version history](CHANGELOG.md) · [Privacy policy](PRIVACY.md)
+Arisa32 **v0.8.6** migrates official release APKs to a **dedicated release signing key** (RSA-4096, no longer debug-signed), adds **Ending Credits / Staff Roll** support across all supported game profiles, and adds **3-edition `D.S. -Dal Segno-` classification** (MangaGamer Store 18+, Steam 18+ Adult Version, and Steam All Age). [Latest release](https://github.com/SakuraSymphonyReTranslation/arisa32/releases/tag/v0.8.6) · [Release notes](docs/releases/v0.8.6/en.md) · [Version history](CHANGELOG.md) · [Privacy policy](PRIVACY.md)
+
+> [!WARNING]
+> **Required before upgrading to v0.8.6 (users on v0.8.5 or older):** Starting with **v0.8.6**, official release APKs are signed with a dedicated release key so updates are safer and less likely to trigger Google Play Protect warnings. If you currently have **v0.8.5 or an older version** installed, back up your saves first (via **Cloud Save** or **Export Saves**), then **uninstall the older Arisa32 first** before installing **v0.8.6**. From **v0.8.6** onward, future in-app updates will install smoothly without uninstalling.
 
 > [!IMPORTANT]
 > Large Language Models (LLMs) generated all source code, system architecture, adv32 MES opcode reverse engineering, asset decoders, Android/JNI interfaces, and documentation in this repository.
@@ -57,7 +60,7 @@ In the original D.C. II P.C. (DC2PC) and D.C. II To You (DC2TY), the up/down arr
 
 ### Dal Segno series
 
-- `D.S. -Dal Segno-`
+- `D.S. -Dal Segno-` (MangaGamer Store 18+, Steam 18+ Adult Version, and Steam All Age auto-detected)
 - `D.S. i.F. -Dal Segno- in Future`
 
 Arisa32 supports D.S. -Dal Segno- (as of v0.7.5) and **D.S.i.F. -Dal Segno- in Future** (as of v0.8.0). Support covers Save/Load, Backlog, Scenario Replay, CG Mode, Music Mode, transitions, screen effects, and BGM looping. [v0.8.0 release notes](docs/releases/v0.8.0/en.md)

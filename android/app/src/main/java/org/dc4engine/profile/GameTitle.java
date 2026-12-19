@@ -21,6 +21,9 @@ public final class GameTitle {
             "D.S. -Dal Segno- (\u7121\u4fee\u6b63\u7248)",
             "DSAO.exe",
             "ds_|ds0", "dal segno|ds_|\u30c0\u30eb\u30bb\u30fc\u30cb\u30e7");
+    private static final GameTitle DAL_SEGNO_STEAM_ADULT = new GameTitle(DalSegnoProfile.STEAM_ADULT_ID,
+            DalSegnoProfile.STEAM_ADULT_DISPLAY_NAME, "D.S. -Dal Segno- (Steam 18+\u7248)",
+            "", "", "dal segno steam adult|dal segno- (steam adult)|dal segno- t adult");
     private static final GameTitle DAL_SEGNO_ALL_AGE = new GameTitle(DalSegnoProfile.ALL_AGE_ID,
             DalSegnoProfile.ALL_AGE_DISPLAY_NAME, "D.S. -Dal Segno- (\u5168\u5e74\u9f62\u7248)",
             "DST.exe", "", "dal segno all age|dal segno- (all age)");
@@ -116,6 +119,7 @@ public final class GameTitle {
                     "da capo|d.c.|\u30c0\u30fb\u30ab\u30fc\u30dd",
                     "D.C./AdvData", "Games/DC/AdvData"),
             DSIF,
+            DAL_SEGNO_STEAM_ADULT,
             DAL_SEGNO_ALL_AGE,
             DAL_SEGNO
     };
@@ -214,6 +218,7 @@ public final class GameTitle {
 
     public static String legacyDisplayName(String name) {
         String normalized = normalizeQuery(name);
+        if (matchesAny(normalized, DAL_SEGNO_STEAM_ADULT.folderAliases, false)) return DAL_SEGNO_STEAM_ADULT.displayName;
         if (matchesAny(normalized, DAL_SEGNO_ALL_AGE.folderAliases, false)) return DAL_SEGNO_ALL_AGE.displayName;
         if (normalized.contains("plus harmony") || normalized.contains("\u30d7\u30e9\u30b9\u30cf\u30fc\u30e2\u30cb\u30fc")) {
             return DC4PH.displayName;
@@ -270,6 +275,7 @@ public final class GameTitle {
         if (!presetSearch && parent != null) path += " " + normalizeQuery(parent.getName());
 
         if (DalSegnoProfile.isInFuture(dataRoot, null)) return DSIF;
+        if (GameProfileRegistry.getProfileById(DAL_SEGNO_STEAM_ADULT.id).matches(dataRoot, path)) return DAL_SEGNO_STEAM_ADULT;
         if (GameProfileRegistry.getProfileById(DAL_SEGNO_ALL_AGE.id).matches(dataRoot, path)) return DAL_SEGNO_ALL_AGE;
         if (!presetSearch && isDalSegno(dataRoot)) return DAL_SEGNO;
 

@@ -1314,8 +1314,25 @@ bool SceneRunner::load_dalsegno_profile(const std::string& path, std::string* er
         const auto track=in.count(41), scroll=in.count(36), repeat=in.count(2); const bool playlist=in.flag();
         std::array<bool,42> checks; for (auto& checked:checks) checked=in.flag();
         if (in.at!=bytes.size()) throw std::runtime_error("unexpected Dal Segno profile data");
+        bool ignore_zeroed_dc3pp_sliders = false;
+        if (is_dc3pp_profile_) {
+            static constexpr int kPpSliders[] = {7, 8, 9, 11, 12, 26, 27, 29};
+            bool all_zero = true;
+            for (int idx : kPpSliders) {
+                const auto it = values.find({99, idx});
+                if (it == values.end() || it->second != 0) { all_zero = false; break; }
+            }
+            const auto has_on = [&](int idx) {
+                const auto it = values.find({99, idx});
+                return it != values.end() && it->second != 0;
+            };
+            ignore_zeroed_dc3pp_sliders = all_zero && (has_on(5) || has_on(14) || has_on(15) || has_on(10));
+        }
         for (const auto& [key, value] : values) {
             const auto [bank, index] = key;
+            if (ignore_zeroed_dc3pp_sliders && bank == 99 &&
+                (index == 7 || index == 8 || index == 9 || index == 11 ||
+                 index == 12 || index == 26 || index == 27 || index == 29)) continue;
             const bool dc3pp_unlock = is_dc3pp_profile_ &&
                 (bank == 96 || (bank == 100 && index < 49));
             if ((bank == 97 || bank == 98 || dc3pp_unlock) && variable(bank, index)) continue;
@@ -2270,6 +2287,9 @@ bool SceneRunner::restore_dc2dm_pc_save(const std::vector<uint8_t>& bytes, std::
             const int count = bank == 97 ? 1200 : bank == 98 ? 650 : bank == 100 ? 100 : 400;
             for (int i = 0; i < count; ++i) candidate.set_variable(bank, i, variable(bank, i));
         }
+        if (pp) {
+            for (int index : kDalSegnoSettings) candidate.set_variable(99, index, variable(99, index));
+        }
         for (int bank = 0; bank < 10; ++bank) for (int i = 0; i < 100; ++i)
             candidate.set_variable(bank, i, bytes[0x2540 + bank * 100 + i]);
         for (int i = 0; i < 21; ++i) candidate.set_variable(100, i, std::max(variable(100, i), int(bytes[0x2928 + i])));
@@ -2356,6 +2376,7 @@ bool SceneRunner::restore_dc2dm_pc_save(const std::vector<uint8_t>& bytes, std::
         if(!candidate.vm_.capture_snapshot(&vm,&error))throw std::runtime_error(error);
         if(!scene_audio_.restore_snapshot(audio,false,&error))throw std::runtime_error(error);
         mes_=std::move(candidate.mes_);vm_.reset();vm_.bind(mes_);vm_.restore_snapshot(vm);
+        if (pp) sync_dalsegno_audio();
         layers_.swap(candidate.layers_);sprites_.swap(candidate.sprites_);
         script_name_=script;current_line_=std::move(candidate.current_line_);speaker_=std::move(candidate.speaker_);
         transition_type_=0;reset_camera();scene_dirty_=true;scene_end_=false;
@@ -3816,6 +3837,7 @@ void SceneRunner::reset_restore_transients() {
     credits_active_ = false; credits_elapsed_ms_ = credits_duration_ms_ = 0;
     credits_archive_.clear(); credits_entries_.clear(); credits_pages_.clear();
     dc2dm_ending_ = {};
+    ending_ = {};
     dc2dm_ending_reference_valid_ = false; dc2dm_ending_reference_elapsed_ms_ = 0;
     effect_pck_.clear();
     sakura_ = {}; sakura_sheet_ = {}; rain_ = {}; sheets_.erase(28);

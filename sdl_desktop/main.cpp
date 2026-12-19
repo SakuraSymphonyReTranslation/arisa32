@@ -765,14 +765,10 @@ int run(const Options& o) {
         if (!system_menu.load_profile((profile_dir / "profile.dc4profile").string(), &err))
             fprintf(stderr,"Profile: %s\n",err.c_str());
     if (system_menu.is_dc2ty()) {
-        for (const auto& root : {profile_dir, fs::path(data), fs::path(data).parent_path()}) {
-            for (const char* relative : {"system.dat", "savegame/system.dat", "savedata/system.dat",
-                    "advdata/savegame/system.dat", "dacapo2_ty/dacapo2_ty/system.dat"}) {
-                const auto path = dc4::resolve_asset((root / relative).string());
-                if (!fs::is_regular_file(path)) continue;
-                if (system_menu.load_system_dat(path, &err)) profile_dirty = true;
-                else fprintf(stderr, "PC progress: %s (%s)\n", path.c_str(), err.c_str());
-            }
+        const auto active_sys = dc4::resolve_asset((profile_dir / "system.dat").string());
+        if (fs::is_regular_file(active_sys)) {
+            if (system_menu.load_system_dat(active_sys, &err)) profile_dirty = true;
+            else fprintf(stderr, "PC progress: %s (%s)\n", active_sys.c_str(), err.c_str());
         }
     }
     auto flush_profile = [&]() {
@@ -780,7 +776,15 @@ int run(const Options& o) {
         if (!system_menu.loaded() || !profile_dirty) return;
         try {
             fs::create_directories(profile_dir);
-            if (system_menu.save_profile((profile_dir / "profile.dc4profile").string(),&err)) profile_dirty=false;
+            if (system_menu.save_profile((profile_dir / "profile.dc4profile").string(),&err)) {
+                if (system_menu.is_dc2ty()) {
+                    const auto existing = dc4::resolve_asset((profile_dir / "system.dat").string());
+                    const auto target = fs::is_regular_file(existing)
+                        ? existing : (profile_dir / "system.dat").string();
+                    system_menu.save_system_dat(target);
+                }
+                profile_dirty = false;
+            }
             else fprintf(stderr,"Profile: %s\n",err.c_str());
         } catch(const std::exception& e) { fprintf(stderr,"Profile: %s\n",e.what()); }
     };
@@ -2221,25 +2225,24 @@ int run(const Options& o) {
             system_menu.set_music_position(int(audio.engine.channel_fraction(0)*100));
             if(music_running&&!audio.engine.channel_playing(0)){music_running=false;menu_action(system_menu.music_finished());}
         }
-        bool dcpc_skip = false;
+        bool pending_skip = false;
         if (scene && !scene->dcpc_gallery_active() && !menu_transition.active() && !quit_after_voice && !global_confirm.active() && !menu_open && !movie.active() && !backlog.open && !slots.open && !scene->sidebar_visible() && !scene->reviewing_dialogue() && scene->message_visible() && !scene->waiting_for_choice() && !scene->waiting_for_time() && !scene->scene_ended()) {
             const Uint32 now = SDL_GetTicks();
             const bool focused = (SDL_GetWindowFlags(window.get()) & SDL_WINDOW_INPUT_FOCUS) != 0;
             const bool skip = focused && (skip_mode || (SDL_GetModState() & KMOD_CTRL));
             const auto cfg=system_menu.config();
-            const bool is_dc3 = dc4::is_dc3_version(scene->save_format_version());
-            const bool full_line_skip = scripted_dcpc || is_dc3;
-            const bool skip_unread = is_dc3 ? scene->dalsegno_playback().skip_unread : cfg.skip_unread;
-            if(skip && !scripted_dcpc && !skip_unread && !current_line_read){skip_mode=false;}
-            else if (skip && full_line_skip) {
-                dcpc_skip = true;
+            const bool is_ds_or_dc3 = dc4::is_dalsegno_version(scene->save_format_version()) ||
+                                      dc4::is_dc3_version(scene->save_format_version());
+            const bool skip_unread = is_ds_or_dc3 ? scene->dalsegno_playback().skip_unread : cfg.skip_unread;
+            const bool replay = !scene->save_load_allowed();
+            if (skip && !scripted_dcpc && !skip_unread && !replay && !current_line_read) {
+                skip_mode = false;
+            } else if (skip) {
+                pending_skip = true;
                 if (!line_done) {
                     line_done = true;
                     line_finished = now;
                 }
-            } else if (skip && now - last_skip >= 100) {
-                line_done = true;
-                advance_skip(now);
             }
             const Uint32 auto_delay=Uint32(std::max(0,21-cfg.auto_wait)*100 + scene->visible_text_length()*std::max(0,12-cfg.auto_speed)*8);
             if (auto_mode && focused && line_done && now - line_finished >= auto_delay && (!cfg.wait_for_voice || !scene->voice_playing()) && !scene->animating()) advance();
@@ -2247,7 +2250,7 @@ int run(const Options& o) {
         if (!draw()) { fprintf(stderr, "Render failed: %s\n", SDL_GetError()); return 1; }
         SDL_RenderPresent(ren);
         const Uint32 presented_at = SDL_GetTicks();
-        if (dcpc_skip && presented_at - last_skip >= 100) advance_skip(presented_at);
+        if (pending_skip && presented_at - last_skip >= 100) advance_skip(presented_at);
         const Uint32 elapsed = SDL_GetTicks() - frame_start;
         if (elapsed < 16) SDL_Delay(16 - elapsed);
     }
