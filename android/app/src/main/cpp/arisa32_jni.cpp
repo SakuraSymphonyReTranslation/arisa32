@@ -1964,7 +1964,8 @@ Java_org_dc4engine_Dc4Activity_dc4PlaybackSettings(JNIEnv* env,jobject) {
     const std::string result = std::to_string(playback.auto_delay_ms) + ";" +
         (playback.wait_for_voice ? "1" : "0") + ";" + (playback.stop_auto_at_choice ? "1" : "0") + ";" +
         (playback.stop_skip_at_choice ? "1" : "0") + ";" +
-        (can_skip_dialogue(e, playback.skip_unread) ? "1" : "0");
+        (can_skip_dialogue(e, playback.skip_unread) ? "1" : "0") + ";" +
+        ((!ds && c.skip_fast) ? "1" : "0");
     return env->NewStringUTF(result.c_str());
 }
 
@@ -2288,7 +2289,7 @@ Java_org_dc4engine_Dc4Activity_dc4Status(JNIEnv* env, jobject) {
                   e->line_serial,
                   e->scene->waiting_for_choice() ? 1 : 0,
                   e->scene->voice_playing() ? 1 : 0,
-                  (e->presentation.active() || e->scene->animating() || e->scene->particles_active() || e->scene->waiting_for_time() || e->movie.active() || e->movie_playing_in_java) ? 1 : 0,
+                  (e->presentation.active() || e->scene->animating() || e->scene->waiting_for_time() || e->movie.active() || e->movie_playing_in_java) ? 1 : 0,
                   (e->fully_revealed || reveal_count(e) < 0) ? 1 : 0,
                   e->scene->message_visible() ? 1 : 0,
                   e->scene->scene_ended() ? 1 : 0,
@@ -3039,6 +3040,12 @@ Java_org_dc4engine_Arisa32Activity_dc4Render(JNIEnv* env, jobject thiz, jobject 
 JNIEXPORT void JNICALL
 Java_org_dc4engine_Arisa32Activity_dc4RenderScene(JNIEnv* env, jobject, jobject bitmap, jboolean skipping) {
     render_scene_frame(env, bitmap, skipping == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_org_dc4engine_Arisa32Activity_dc4SetPlaybackModes(JNIEnv*, jobject, jboolean auto_mode, jboolean skip_mode) {
+    Engine* e = g_engine;
+    if (e && e->scene) e->scene->set_playback_modes(auto_mode == JNI_TRUE, skip_mode == JNI_TRUE);
 }
 
 JNIEXPORT jint JNICALL

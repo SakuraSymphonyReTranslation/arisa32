@@ -3940,6 +3940,36 @@ void dc3_identity_and_save_regressions(const fs::path& root) {
         CHECK(pp_prof_reload.load_dalsegno_profile((pp_data / "saves/system-profile.dat").string()));
         CHECK(pp_prof_reload.variable(99, 9) == 29 && pp_prof_reload.variable(99, 7) == 24);
         CHECK(pp_prof_reload.variable(99, 11) == 10 && pp_prof_reload.variable(99, 26) == 8);
+
+        // Verify DC3PP 0x0E(2,0) fade-to-black followed by BG + 0x0E(17,1) wipe clears black state
+        write_image(pp_data / "GRP/BG/bright.CRX", 64, 36);
+        std::vector<uint8_t> wipe_script = {
+            0, 0, 0, 0,
+            0x72, 0x98, 0x00,
+            0x0E, 2, 0,
+            0x0E, 32, 0,
+            0x2C, 1, 'B','G','\\','b','r','i','g','h','t', 0,
+            0x34, 'B','G','\\','b','r','i','g','h','t', 0,
+            0x0E, 17, 1,
+            0x50
+        };
+        for (unsigned char ch : std::string("AFTER_WIPE")) wipe_script.push_back(uint8_t(ch - 0x20));
+        wipe_script.insert(wipe_script.end(), {0, 0x07, 0, 0, 0});
+        write_file(pp_data / "MES/wipe_check.mes", wipe_script);
+        dc4scene::SceneRunner pp_wipe(pp_data.string());
+        pp_wipe.set_animation_enabled(true);
+        CHECK(pp_wipe.load_script((pp_data / "MES/wipe_check.mes").string()));
+        CHECK(!pp_wipe.advance_to_next_text());
+        CHECK(pp_wipe.waiting_for_time());
+        pp_wipe.update(5000);
+        CHECK(!pp_wipe.advance_to_next_text());
+        CHECK(pp_wipe.waiting_for_time());
+        pp_wipe.update(5000);
+        CHECK(pp_wipe.advance_to_next_text() && pp_wipe.current_line() == "AFTER_WIPE");
+        pp_wipe.draw(-1);
+        const auto& f = pp_wipe.frame();
+        const size_t px = (size_t(100) * dc4scene::kScreenW + 100) * 4;
+        CHECK(f[px] > 100 || f[px + 1] > 30 || f[px + 2] > 100);
     }
     {
         dc4scene::SceneRunner wy(wy_data.string());
@@ -3954,6 +3984,36 @@ void dc3_identity_and_save_regressions(const fs::path& root) {
         dc4scene::SceneRunner wy_reload(wy_data.string());
         CHECK(wy_reload.load_state(save_path.string()));
         CHECK(wy_reload.current_line() == "WITH_YOU_1");
+
+        // Verify DC3WY system.dat shifted offsets (+0x78=190, +0x7C=203 master on, +0x80=225 master vol)
+        auto write_u32 = [](std::vector<uint8_t>& buf, size_t at, uint32_t v) {
+            for (int i = 0; i < 4; ++i) buf[at + i] = uint8_t(v >> (8 * i));
+        };
+        std::vector<uint8_t> sys(0x4D20, 0);
+        write_u32(sys, 0x78, 0);   // var(99, 190) = 0 (must NOT mute Master!)
+        write_u32(sys, 0x7C, 1);   // var(99, 203) = 1 (Master enabled)
+        write_u32(sys, 0x80, 88);  // var(99, 225) = 88 (Master volume)
+        write_u32(sys, 0x94, 1);   // var(99, 200) = 1 (Movie enabled)
+        write_u32(sys, 0x98, 5);   // var(99, 194) = 5 (Mouse gesture)
+        write_u32(sys, 0x158, 7);  // var(99, 199) = 7
+        const auto sys_path = wy_data / "saves/system.dat";
+        write_file(sys_path, sys);
+        CHECK(wy_reload.load_dalsegno_system(sys_path.string()));
+        CHECK(wy_reload.variable(99, 190) == 0);
+        CHECK(wy_reload.variable(99, 203) == 1);
+        CHECK(wy_reload.variable(99, 225) == 88);
+        CHECK(wy_reload.variable(99, 200) == 1);
+        CHECK(wy_reload.variable(99, 194) == 5);
+        CHECK(wy_reload.variable(99, 199) == 7);
+        CHECK(wy_reload.save_dalsegno_profile((wy_data / "saves").string()));
+        std::ifstream saved_in(sys_path, std::ios::binary);
+        std::vector<uint8_t> saved(0x4D20, 0);
+        saved_in.read(reinterpret_cast<char*>(saved.data()), saved.size());
+        auto read_u32 = [](const std::vector<uint8_t>& buf, size_t at) {
+            return uint32_t(buf[at]) | (uint32_t(buf[at+1]) << 8) | (uint32_t(buf[at+2]) << 16) | (uint32_t(buf[at+3]) << 24);
+        };
+        CHECK(read_u32(saved, 0x78) == 0 && read_u32(saved, 0x7C) == 1 && read_u32(saved, 0x80) == 88);
+        CHECK(read_u32(saved, 0x94) == 1 && read_u32(saved, 0x98) == 5 && read_u32(saved, 0x158) == 7);
     }
     {
         dc4scene::SceneRunner dd(dd_data.string());

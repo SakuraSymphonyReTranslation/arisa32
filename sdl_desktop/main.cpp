@@ -2250,7 +2250,10 @@ int run(const Options& o) {
         if (!draw()) { fprintf(stderr, "Render failed: %s\n", SDL_GetError()); return 1; }
         SDL_RenderPresent(ren);
         const Uint32 presented_at = SDL_GetTicks();
-        if (pending_skip && presented_at - last_skip >= 100) advance_skip(presented_at);
+        if (scene) scene->set_playback_modes(auto_mode, skip_mode);
+        const Uint32 skip_interval = scene && !dc4::is_dalsegno_version(scene->save_format_version()) &&
+            !dc4::is_dc3_version(scene->save_format_version()) && system_menu.config().skip_fast ? 30 : 100;
+        if (pending_skip && presented_at - last_skip >= skip_interval) advance_skip(presented_at);
         const Uint32 elapsed = SDL_GetTicks() - frame_start;
         if (elapsed < 16) SDL_Delay(16 - elapsed);
     }

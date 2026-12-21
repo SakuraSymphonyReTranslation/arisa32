@@ -558,6 +558,18 @@ void assets(const std::string& data){
     // a captured drag, including release outside the original hit rectangle.
     m.pointer_down(160,296);m.pointer_move(254,296);m.pointer_up(400,296);CHECK(m.config().music_volume>=90);
     m.set_config_page(1);m.activate("mspeed--");CHECK(m.config().text_speed==7);
+    // DC4 CONFIG.mes: var(99,30)=1 is Read-only, 0 is All; var(99,191)=1 is Normal, 0 is Fast.
+    CHECK(!m.config().skip_unread);CHECK(!m.config().skip_fast);
+    m.activate("rapidmode_set");CHECK(m.config().skip_unread);
+    m.activate("rapidmode_set");CHECK(!m.config().skip_unread);
+    m.activate("rapid_speed");CHECK(m.config().skip_fast);
+    m.activate("rapid_speed");CHECK(!m.config().skip_fast);
+    m.activate("selskip_set");CHECK(!m.config().stop_skip_at_choice);
+    m.activate("selskip_set");CHECK(m.config().stop_skip_at_choice);
+    m.activate("selauto_set");CHECK(!m.config().stop_auto_at_choice);
+    m.activate("selauto_set");CHECK(m.config().stop_auto_at_choice);
+    m.activate("auto_wait_set");CHECK(!m.config().wait_for_voice);
+    m.activate("auto_wait_set");CHECK(m.config().wait_for_voice);
     CHECK(m.activate("defaultparts").type==Type::None);CHECK(m.confirming());shot("confirm-reset");
     CHECK(m.config().text_speed==7);CHECK(m.back().type==Type::None);CHECK(m.config().text_speed==7);
     m.activate("defaultparts");CHECK(m.answer_confirmation(true).type==Type::SettingsChanged);CHECK(m.config().text_speed==8);

@@ -139,6 +139,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     private native String[] dc4DcpcNameValues();
     private native boolean dc4SetDcpcName(byte[] name);
     private native void dc4RenderScene(Bitmap bitmap, boolean skipping);
+    private native void dc4SetPlaybackModes(boolean autoMode, boolean skipMode);
     private native int dc4MovieFrameSize();
     private native boolean dc4MovieFrame(Bitmap bitmap, boolean force);
     private native String dc4CurrentLine();
@@ -627,7 +628,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     private boolean stChoice, stVoice, stAnim, stRevealed, stVisible, stEnded;
     private boolean stReviewing, stSidebar;
     private int autoDelayMs = 1200;
-    private boolean waitVoice = true, stopAutoChoice = true, stopSkipChoice = true, skipAllowed = true;
+    private boolean waitVoice = true, stopAutoChoice = true, stopSkipChoice = true, skipAllowed = true, skipFast;
 
     private static final class Touch {
         final int action, x, y;
@@ -1308,7 +1309,10 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                             else if (dc4MenuActive()) dc4MenuFrame(frame);
                             else if (slotMenuOpen) dc4SlotsFrame(frame);
                             else if (backlogOpen) dc4LogFrame(frame);
-                            else dc4RenderScene(frame, skipMode);
+                            else {
+                                dc4SetPlaybackModes(autoMode, skipMode);
+                                dc4RenderScene(frame, skipMode);
+                            }
                         }
                         int movieSize = confirming ? 0 : dc4MovieFrameSize();
                         if (movieSize != 0) {
@@ -2195,11 +2199,12 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         }
         String playback = dc4PlaybackSettings();
         if (playback != null) {
-            String[] settings = playback.split(";", 5);
-            if (settings.length == 5) {
+            String[] settings = playback.split(";", 6);
+            if (settings.length >= 5) {
                 try { autoDelayMs = Math.max(0, Math.min(30000, Integer.parseInt(settings[0]))); } catch (NumberFormatException ignored) { }
                 waitVoice = "1".equals(settings[1]); stopAutoChoice = "1".equals(settings[2]);
                 stopSkipChoice = "1".equals(settings[3]); skipAllowed = "1".equals(settings[4]);
+                skipFast = settings.length >= 6 && "1".equals(settings[5]);
             }
         }
         final String status = dc4Status();
@@ -2256,9 +2261,13 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
             return;
         }
         choiceNotified = false;
-        if (skipMode && !skipAllowed) skipMode = false;
+        if (skipMode && !skipAllowed) {
+            skipMode = false;
+            notifyUser(tr("Unread line (Skip: Read only)", "Baris belum dibaca (Skip: Terbaca)", "未読のためスキップ停止"));
+        }
         if (skipMode) {
-            if (now - lastSkipTick >= 100) {
+            final long skipIntervalMs = skipFast ? 30L : 100L;
+            if (now - lastSkipTick >= skipIntervalMs) {
                 lastSkipTick = now;
                 if (!dc4SkipAdvance()) {
                     autoMode = false;

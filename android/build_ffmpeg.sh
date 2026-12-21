@@ -63,8 +63,8 @@ for ABI in "${@:-arm64-v8a armeabi-v7a}"; do
       --enable-demuxer=asf,mpegps,mpegts,mpegvideo,mov,avi,matroska,ogg \
       --enable-decoder=mpeg1video,mpeg2video,mpeg4,h264,hevc,wmv1,wmv2,wmv3,vc1,theora,vp8,vp9 \
       --enable-decoder=h264_mediacodec,hevc_mediacodec,mpeg2_mediacodec,mpeg4_mediacodec,vp8_mediacodec,vp9_mediacodec \
-      --enable-decoder=mp2,mp3,mp3float,aac,wmav1,wmav2,wmapro,wmavoice,vorbis,opus,flac,pcm_s16le,pcm_s16be,pcm_u8 \
-      --enable-parser=mpegvideo,mpeg4video,h264,hevc,vc1,mpegaudio,aac,vorbis,opus,vp8,vp9 \
+      --enable-decoder=mp2,mp3,mp3float,aac,aac_latm,ac3,eac3,dca,wmav1,wmav2,wmapro,wmavoice,vorbis,opus,flac,pcm_s16le,pcm_s16be,pcm_s24le,pcm_f32le,pcm_u8 \
+      --enable-parser=mpegvideo,mpeg4video,h264,hevc,vc1,mpegaudio,aac,aac_latm,ac3,dca,vorbis,opus,vp8,vp9 \
       --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,mpeg4_unpack_bframes
     if [ "$HOST" = windows-x86_64 ]; then
       # NDK's native Windows GNU make does not understand MSYS /e/... paths.

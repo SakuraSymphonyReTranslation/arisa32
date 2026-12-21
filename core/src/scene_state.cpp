@@ -49,7 +49,7 @@ constexpr std::pair<int,size_t> kDalSegnoNativeSettings[] = {
     {5,0x48},{7,0x3C},{8,0x44},{9,0x4C},{10,0x24},{11,0x18},{12,0x2C},{14,0x34},{15,0x40},
     {26,4},{28,0x14},{29,0xC},{30,0x20},{237,0x50},{214,0x54},{213,0x60},{212,0x64},
     {211,0x68},{210,0x6C},{209,0x70},{208,0x5C},{207,0x58},{206,0x74},{205,0x80},
-    {203,0x78},{202,0x88},{201,0x8C},{200,0x90},{199,0x150},{198,0x154},{197,0x158},{194,0x94}};
+    {203,0x78},{225,0x7C},{202,0x88},{201,0x8C},{200,0x90},{199,0x150},{198,0x154},{197,0x158},{194,0x94},{190,0x78}};
 int dalsegno_profile_bank_size(int bank) {
     switch (bank) {
     case 93: return 20;
@@ -304,17 +304,28 @@ struct NativeSystemLayout {
     size_t size = 0;
     size_t bank100 = 0, bank96 = 0, bank97 = 0, bank98 = 0;
     size_t bank93 = 0, bank95 = 0;
-    bool include_197_199 = false;
+    size_t shifted_from_78 = 0; // DC3WY/DC3DD insert var(99, 190) at +0x78, shifting +0x78..+0x94 by +4.
+    size_t tail_199 = 0;        // Offset of var(99, 199); 198 = +4, 197 = +8.
 };
 
 NativeSystemLayout native_system_layout(uint32_t version) {
     if (dc4::is_dalsegno_base_version(version))
-        return {0x4D18, 0xB8, 0x160, 0x2F0, 0x7A0, 0x44C8, 0x4520, true};
+        return {0x4D18, 0xB8, 0x160, 0x2F0, 0x7A0, 0x44C8, 0x4520, 0, 0x150};
     if (dc4::is_dc3wy_version(version))
-        return {0x4D20, 0xC0, 0x168, 0x2F8, 0x7A8, 0x44D0, 0x4528, false};
+        return {0x4D20, 0xC0, 0x168, 0x2F8, 0x7A8, 0x44D0, 0x4528, 4, 0x158};
     if (dc4::is_dc3dd_version(version))
-        return {0x536C, 0xCC, 0x174, 0x304, 0x7B4, 0x4B1C, 0x4B74, false};
+        return {0x536C, 0xCC, 0x174, 0x304, 0x7B4, 0x4B1C, 0x4B74, 4, 0x164};
     return {};
+}
+
+// Resolves a bank-99 setting offset in system.dat for DSAO, DC3WY, and DC3DD.
+size_t native_setting_offset(const NativeSystemLayout& layout, int index, size_t base_offset) {
+    if (index == 199) return layout.tail_199;
+    if (index == 198) return layout.tail_199 ? layout.tail_199 + 4 : 0;
+    if (index == 197) return layout.tail_199 ? layout.tail_199 + 8 : 0;
+    if (index == 190) return layout.shifted_from_78 ? 0x78 : 0;
+    if (base_offset >= 0x78 && base_offset <= 0x94) return base_offset + layout.shifted_from_78;
+    return base_offset;
 }
 
 struct NativeSlotLayout {
@@ -1257,8 +1268,9 @@ bool SceneRunner::load_dalsegno_system(const std::string& path, std::string* err
         std::map<std::pair<int,int>,int> values;
         auto integer=[&](size_t at) { Reader in{bytes,at}; return in.integer(); };
         for (const auto& item:kDalSegnoNativeSettings) {
-            if (!layout.include_197_199 && (item.first == 197 || item.first == 198 || item.first == 199)) continue;
-            int value=integer(item.second);
+            const size_t offset = native_setting_offset(layout, item.first, item.second);
+            if (!offset) continue;
+            int value=integer(offset);
             if (item.first==11) value=99-value;
             if (value<0 || value>1000) throw std::runtime_error("invalid native system setting");
             values[{99,item.first}]=value;
@@ -1393,8 +1405,9 @@ bool SceneRunner::save_dalsegno_profile(const std::string& directory, std::strin
                     ? ds_system_template_ : std::vector<uint8_t>(layout.size, 0);
                 auto integer=[&](size_t at,int value) { for (int i=0;i<4;++i) native[at+i]=uint8_t(uint32_t(value)>>(8*i)); };
                 for (const auto& item:kDalSegnoNativeSettings) {
-                    if (!layout.include_197_199 && (item.first == 197 || item.first == 198 || item.first == 199)) continue;
-                    integer(item.second,item.first==11?99-variable(99,11):variable(99,item.first));
+                    const size_t offset = native_setting_offset(layout, item.first, item.second);
+                    if (!offset) continue;
+                    integer(offset,item.first==11?99-variable(99,11):variable(99,item.first));
                 }
                 for (const auto& item: {std::pair<int,size_t>{96,layout.bank96},{97,layout.bank97},{98,layout.bank98},{100,layout.bank100}})
                     for (int i=0;i<dalsegno_profile_bank_size(item.first);++i) {

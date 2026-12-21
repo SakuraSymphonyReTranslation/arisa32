@@ -551,6 +551,7 @@ struct SystemMenu::Impl {
             {245,-1},{246,-1},{253,-1},{254,-1}
         };
         for (auto v : defaults) vars[{99, v.first}] = v.second;
+        if (dc4_profile) { vars[{99, 30}] = 1; vars[{99, 191}] = 1; }
         if (dc4_profile) for (int i = 0; i < 20; ++i) vars[{93,i}] = 0;
         vars[{100,49}] = 80;
         for (int i = 0; i < 51; ++i) { vars[{94,i}] = 100; vars[{95,i}] = 1; }
@@ -2151,8 +2152,12 @@ bool SystemMenu::load(const std::string& data_dir,std::string* error) {
         const auto scene = key(name);
         return scene == "dc4_kyo20190204a1" || scene == "dc4_sen20181213b" || scene == "dc4_asu20190506c";
     });
-    if (!p_->dc4_profile)
+    if (p_->dc4_profile) {
+        p_->vars[{99, 30}] = 1;
+        p_->vars[{99, 191}] = 1;
+    } else {
         for (int i = 100; i <= 119; ++i) p_->vars.try_emplace({100,i},1);
+    }
     for (const char* name : {"system/titleback02","system/titlechip01","system/configback01","system/configchip01","system/exchip"}) {
         auto* img = p_->image(name);
         if (!img || !img->valid()) {
@@ -3452,6 +3457,10 @@ SystemConfig SystemMenu::config() const {
         c.skip_unread = v(30) == 0;
         c.wait_for_voice = v(28) == 0;
         for(size_t i=0;i<c.character_muted.size();++i)c.character_muted[i]=p_->get(95,int(i))==0;
+    }
+    if (p_->dc4_profile) {
+        c.skip_unread = v(30) == 0;
+        c.skip_fast = v(191) == 0;
     }
     return c;
 }

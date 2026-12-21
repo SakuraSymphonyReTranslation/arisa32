@@ -2251,12 +2251,14 @@ void SceneRunner::handle_transition_command(const dc4::MesCommand& c, bool moder
             scene_dirty_ = true;
             return;
         }
-        if (c.p1 == 3 || c.p1 == 4 || c.p1 == 6 || c.p1 == 17) {
+        if (c.p1 == 3 || c.p1 == 4 || c.p1 == 6 || (c.p1 == 17 && !(c.dc3pp && c.p2 == 1))) {
             ds_screen_black_ = false;
+            if (c.dc3pp) dc2dm_transition_.black = false;
             start_dalsegno_shake(c.p1, c.p2);
             return;
         }
         if (c.p1 == 16) {
+            if (c.dc3pp) dc2dm_transition_.black = false;
             start_dc3_break(c.p2);
             if (!dalsegno_dialogue_controls()) buttons_.clear();
             scene_chips_.clear();
@@ -5857,7 +5859,10 @@ void SceneRunner::draw(int reveal_chars) {
                         continue;
                     }
                     bool hover = !disabled && pointer_x_ >= b.x && pointer_x_ < b.x + b.w && pointer_y_ >= b.y && pointer_y_ < b.y + b.h;
-                    int state = hover ? (pointer_down_ ? 2 : 1) : 0;
+                    const bool dc4_mode_lit = !ds && !dc2dm_ui_ && !dc2pc_ui_ && !dcpc_ui_ && !disabled &&
+                        ((b.action == ":auto" && auto_mode_active_) ||
+                         ((b.action == ":rapid" || b.action == ":skip") && skip_mode_active_));
+                    int state = hover ? (pointer_down_ ? 2 : 1) : (dc4_mode_lit ? 1 : 0);
                     const size_t index = size_t(&b - buttons_.data());
                     if (dc2dm_ui_ && index < dc2dm_toolbar_.size()) {
                         const auto& chips = dc2dm_toolbar_[index].state[state].empty()
@@ -6764,13 +6769,31 @@ void SceneRunner::draw_text_line(const std::string& sjis, int reveal) {
     }
     if (lines.empty()) lines.push_back({0, 0, 0});
     const int dcpc_descender = layout_.font_size / 3;
+    int effective_baseline = text_baseline;
     if (dcpc_latin && lines.size() > size_t(layout_.max_lines)) {
         const int height = text_bottom - text_baseline - dcpc_descender;
         line_spacing = std::clamp(height / int(lines.size() - 1), layout_.font_size + 2, line_spacing);
     }
+    if (is_dc3_profile_ && lines.size() >= 4) {
+        if (speaker_.empty()) {
+            const int lift = lines.size() >= 5 ? 20 : 10;
+            effective_baseline = std::max(layout_.bg_y + 38, text_baseline - lift);
+        } else if (lines.size() >= 5) {
+            effective_baseline = std::max(layout_.name_baseline + 28, text_baseline - 4);
+        }
+        const int dc3_descender = std::max(6, layout_.font_size / 3);
+        const int span = text_bottom - effective_baseline - dc3_descender - 2;
+        if (span > 0) {
+            const int min_pitch = layout_.font_size + (lines.size() >= 5 ? 1 : 2);
+            line_spacing = std::clamp(span / int(lines.size() - 1), min_pitch, line_spacing);
+        }
+    }
     std::vector<int> line_offsets(lines.size());
     int text_top = 34;
-    int text_height = line_spacing * int(lines.size()) + 20;
+    const int dc3_descender = std::max(6, layout_.font_size / 3);
+    int text_height = is_dc3_profile_
+        ? (text_top + line_spacing * int(lines.size() - 1) + dc3_descender + 2)
+        : (line_spacing * int(lines.size()) + 20);
     int previous_bottom = 0;
     for (size_t n = 0; n < lines.size(); ++n) {
         line_offsets[n] = int(n) * line_spacing;
@@ -6831,7 +6854,7 @@ void SceneRunner::draw_text_line(const std::string& sjis, int reveal) {
         if (shown_end > line.start) { last_x = x; last_y = line_offsets[line_index]; }
         remaining -= int(shown_end - line.start);
     }
-    int y = text_baseline - text_top;
+    int y = effective_baseline - text_top;
     const bool ds_multiline = is_dalsegno_profile_ && lines.size() >= 3;
     if (ds_multiline) {
         const int first_baseline_min = layout_.name_baseline + line_spacing;
@@ -7220,7 +7243,7 @@ const std::string* SceneRunner::hit_test(int x, int y) const {
     if (script_wait_pending_ && script_wait_ms_ == kDc2dmVoiceWait) return nullptr;
     if (is_dalsegno_profile_ || is_dc3_profile_) {
         if (ds_break_.active()) return nullptr;
-        if (is_dc3pp_profile_ && (dc2dm_transition_.active || dc2dm_transition_.black || ds_quit_requested_))
+        if (is_dc3pp_profile_ && (dc2dm_transition_.active || (dc2dm_transition_.black && current_line_.empty()) || ds_quit_requested_))
             return nullptr;
         if (dalsegno_gallery_active()) {
             static const std::string next = ":dscgnext";

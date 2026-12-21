@@ -26,7 +26,7 @@ struct SystemConfig {
     bool voice_enabled = true, movie_enabled = true, duck_music_for_voice = true;
     int text_speed = 8, auto_speed = 8, auto_wait = 12; // Native 0..11 / 0..20.
     int window_opacity = 80; // Percent.
-    bool skip_unread = false, stop_skip_at_choice = true;
+    bool skip_unread = false, skip_fast = false, stop_skip_at_choice = true;
     bool stop_auto_at_choice = true, wait_for_voice = true;
     bool stop_voice_on_advance = false, fullscreen = false;
     int effects = 1, effect_speed = 5; // 0=off, 1=on, 2=skip-dependent.

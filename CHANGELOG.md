@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.7 - 2026-12-21
+
+[Bahasa Indonesia](docs/releases/v0.8.7/id.md) | [English](docs/releases/v0.8.7/en.md)
+
+- **D.C.4 & D.C.4 Plus Harmony (Skip & Auto Play)**: memperbaiki polaritas `Pengaturan Skip` (`var(99, 30)`: `1` = Terbaca, `0` = Semua), menghubungkan `Kecepatan Skip` (`var(99, 191)`: `1` = Normal `100 ms`, `0` = Percepat `30 ms`) di Android & desktop, menghapus pemblokiran partikel latar (`particles_active()`) agar Auto tidak macet, menyalakan indikator tombol toolbar `AUTO`/`SKIP` saat aktif, dan menampilkan notifikasi saat Skip berhenti di baris belum dibaca.
+- **Audio video FFmpeg Android**: menambahkan decoder `aac_latm`, `ac3`, `eac3`, `dca`, `pcm_s24le`, `pcm_f32le` serta parser `aac_latm`, `ac3`, `dca` pada build `arm64-v8a` & `armeabi-v7a` agar audio video MKV/MP4 AC-3/DTS seperti pada `D.C. III P.P.` dapat diputar.
+- **Seri D.C. III (`dc3pp`, `dc3wy`, `dc3dd`)**: memperbaiki layar hitam macet (`0x0E (17, 1)`) dan toolbar terkunci saat monolog layar hitam di `D.C. III P.P.`, mencegah penyusutan font berlebih pada textbox 4–5 baris seri D.C. III, serta memperbaiki offset `system.dat` `+0x78` (dan pemetaan `var(99, 225)` / `var(99, 190)`) yang memicu bug acak Master Volume OFF di `D.C. III With You` & `D.C. III Dream Days`.
+
 ## 0.8.6 - 2026-12-19
 
 [Bahasa Indonesia](docs/releases/v0.8.6/id.md) | [English](docs/releases/v0.8.6/en.md)

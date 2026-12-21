@@ -499,6 +499,12 @@ public:
     void set_taskbar_visible(bool visible) { taskbar_visible_ = visible; scene_dirty_ = true; }
     bool taskbar_visible() const { return taskbar_visible_; }
     void toggle_taskbar() { taskbar_visible_ = !taskbar_visible_; scene_dirty_ = true; }
+    void set_playback_modes(bool auto_mode, bool skip_mode) {
+        if (auto_mode_active_ == auto_mode && skip_mode_active_ == skip_mode) return;
+        auto_mode_active_ = auto_mode;
+        skip_mode_active_ = skip_mode;
+        scene_dirty_ = true;
+    }
     bool replay_voice();
     bool voice_playing() const;
     // Voice file attached to the current line ("" when silent), for backlog rows.
@@ -1124,6 +1130,8 @@ private:
     uint16_t ds_pending_camera_duration_ = 0;
     uint16_t camera_duration_ = 5; // MES 0x99, native default 5 * 12 updates
     bool animation_enabled_ = false;
+    bool auto_mode_active_ = false;
+    bool skip_mode_active_ = false;
     bool quick_save_available_ = false;
     bool latest_save_available_ = false;
     bool effects_enabled_ = true;
