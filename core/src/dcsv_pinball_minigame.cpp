@@ -535,12 +535,12 @@ struct DcsvPinballMinigame::Impl {
 
     void release_plunger() {
         if (!on_plunger) return;
-        const float power = std::clamp(plunger_charge, 0.45f, 1.0f);
+        const float power = std::clamp(plunger_charge, 0.35f, 1.0f);
         on_plunger = false;
         plunger_held = false;
         plunger_charge = 0.0f;
         bvx = 0.0f;
-        bvy = -(16.5f + power * 8.5f);
+        bvy = -(22.0f + power * 14.0f); // Full charge = -36.0 (snappy launch straight up to upper deck!)
         queue_se("012.pcm");
     }
 
@@ -566,6 +566,8 @@ struct DcsvPinballMinigame::Impl {
         }
         if (x < 0 || x >= m.w) return MaskKind::Wall;
         if (y < 0 || y >= m.h) return MaskKind::Open;
+        // Plunger lane on lower deck (x=750..792): ignore gate line (y=368) and spring bands (y=494..565).
+        if (cur_deck == 0 && x >= 750 && x <= 792 && y < 564) return MaskKind::Open;
         const uint8_t* p = m.rgba.data() + (size_t(y) * m.w + size_t(x)) * 4;
         return classify_mask_pixel(p[0], p[1], p[2], cur_deck);
     }
@@ -676,14 +678,15 @@ struct DcsvPinballMinigame::Impl {
 
         // Keep ball inside right plunger lane while shooting upward on Lower Deck
         if (deck == 0 && bx > 744.0f && bvy < 0.0f) {
-            bx = std::clamp(bx, 758.0f, 782.0f);
+            bx = std::clamp(bx, 762.0f, 778.0f);
         }
 
-        // Clamp max speed so ball never tunnels
+        // Clamp max speed so ball never tunnels (higher ceiling in plunger lane for strong launch)
+        const float max_spd = (deck == 0 && bx > 744.0f && bvy < 0.0f) ? 38.0f : 26.0f;
         const float spd = std::hypot(bvx, bvy);
-        if (spd > 24.0f) {
-            bvx = (bvx / spd) * 24.0f;
-            bvy = (bvy / spd) * 24.0f;
+        if (spd > max_spd) {
+            bvx = (bvx / spd) * max_spd;
+            bvy = (bvy / spd) * max_spd;
         }
         bx += bvx * sub_step;
         by += bvy * sub_step;
@@ -691,11 +694,11 @@ struct DcsvPinballMinigame::Impl {
         // Seamless two-deck vertical transitions (stage_01 <-> stage_02)
         if (deck == 0 && by < 6.0f && bvy < 0.0f) {
             deck = 1;
-            by = float(kNativeH - 12);
+            by = float(kNativeH - 14);
             if (bx > 736.0f) {
                 // Smooth guide from right plunger lane around the upper festival stall arc
-                bx = 758.0f;
-                bvy = std::min(bvy, -13.5f);
+                bx = 768.0f;
+                bvy = std::min(bvy, -22.0f);
             }
             return;
         }
@@ -706,10 +709,11 @@ struct DcsvPinballMinigame::Impl {
             return;
         }
 
-        // Upper-deck top curve guide when ball exits plunger lane at top-right
-        if (deck == 1 && bx > 720.0f && by < 120.0f) {
-            bvx = std::min(bvx, -7.5f);
-            bvy = std::max(bvy, -1.5f);
+        // Upper-deck top-right stall arc guide: deflect launched ball cleanly into upper playfield
+        if (deck == 1 && bx > 715.0f && by < 235.0f && bvy < 0.0f) {
+            const float t = std::clamp((235.0f - by) / 160.0f, 0.0f, 1.0f);
+            bvx = std::min(bvx, -(5.5f + 6.5f * t));
+            if (by < 145.0f) bvy = std::max(bvy, -2.0f);
         }
 
         // Upper-deck 3 round festival bumpers
@@ -870,7 +874,7 @@ struct DcsvPinballMinigame::Impl {
         step_flipper(left_upper, left_flip_down, step);
 
         if (on_plunger) {
-            if (plunger_held) plunger_charge = std::min(1.0f, plunger_charge + 0.025f * step);
+            if (plunger_held) plunger_charge = std::min(1.0f, plunger_charge + 0.032f * step);
             by = 478.0f + plunger_charge * 52.0f;
             update_particles(dt);
             return;
@@ -1032,7 +1036,7 @@ struct DcsvPinballMinigame::Impl {
             return;
         }
         if (action == 1) {
-            if (kBtnLaunch.contains(x, y) || (plunger_held && x >= kPlayX + kPlayW && y < 420)) {
+            if (plunger_held && (x >= kScreenW / 2 || kBtnLaunch.contains(x, y))) {
                 release_plunger();
                 return;
             }
@@ -1280,20 +1284,28 @@ struct DcsvPinballMinigame::Impl {
             if (matsuri_gauge >= 100) {
                 fill_circle(frame, to_screen_x(370.0f), to_screen_y(182.0f), 42, 255, 190, 80, 120);
             }
-            // Plunger rod at bottom-right lane
+            // Top-right native-style score & multiplier badge
+            fill_rect(frame, to_screen_x(622.0f), to_screen_y(6.0f), to_screen_size(168.0f), to_screen_size(54.0f), 16, 12, 34, 185);
+            stroke_rect(frame, to_screen_x(622.0f), to_screen_y(6.0f), to_screen_size(168.0f), to_screen_size(54.0f), 255, 200, 90, 2);
+            draw_text_right(font, frame, format_score(score), to_screen_x(782.0f), to_screen_y(10.0f), 22.0f, 0xFFE680);
+            draw_text_right(font, frame, "MULT x" + std::to_string(multiplier), to_screen_x(782.0f), to_screen_y(36.0f), 16.0f, 0xFFB8D0);
+
+            // Plunger rod + power gauge at bottom-right lane
             const int py = to_screen_y(494.0f + plunger_charge * 52.0f);
+            const uint8_t pr = uint8_t(220 + int(plunger_charge * 35.0f));
+            const uint8_t pg = uint8_t(175 - int(plunger_charge * 105.0f));
             fill_rect(frame, to_screen_x(754.0f), py, to_screen_size(28.0f),
-                      std::max(12, to_screen_y(592.0f) - py), 220, 165, 64);
+                      std::max(12, to_screen_y(592.0f) - py), pr, pg, 68);
             stroke_rect(frame, to_screen_x(754.0f), py, to_screen_size(28.0f),
                         std::max(12, to_screen_y(592.0f) - py), 255, 240, 160, 2);
 
-            // Two main flippers
+            // Two main flippers (crisp cream-gold like PC flippers)
             draw_capsule(frame, left_main.px, left_main.py,
                          left_main.px + std::cos(left_main.angle) * left_main.length,
-                         left_main.py + std::sin(left_main.angle) * left_main.length, 9.0f, 255, 224, 118);
+                         left_main.py + std::sin(left_main.angle) * left_main.length, 9.0f, 255, 232, 134);
             draw_capsule(frame, right_main.px, right_main.py,
                          right_main.px + std::cos(right_main.angle) * right_main.length,
-                         right_main.py + std::sin(right_main.angle) * right_main.length, 9.0f, 255, 224, 118);
+                         right_main.py + std::sin(right_main.angle) * right_main.length, 9.0f, 255, 232, 134);
         } else {
             // 3 Upper-deck festival bumpers (with hit flash)
             for (const auto& bmp : upper_bumpers) {
@@ -1311,15 +1323,14 @@ struct DcsvPinballMinigame::Impl {
                          left_upper.py + std::sin(left_upper.angle) * left_upper.length, 8.5f, 116, 255, 168);
         }
 
-        // Pinball sphere (from system_02.CRX top-left or metallic sphere fallback)
-        if (sys_02.valid()) {
-            blit_scaled(frame, sys_02, {0, 0, 36, 36},
-                        to_screen_x(bx - kBallRadius), to_screen_y(by - kBallRadius),
-                        to_screen_size(kBallRadius * 2.0f), to_screen_size(kBallRadius * 2.0f));
-        } else {
-            fill_circle(frame, to_screen_x(bx), to_screen_y(by), to_screen_size(kBallRadius), 232, 238, 255);
-            fill_circle(frame, to_screen_x(bx - 3.0f), to_screen_y(by - 3.0f), 4, 255, 255, 255);
-        }
+        // Clean metallic pearl pinball sphere (avoids square opaque background from system_02.CRX)
+        const int br = to_screen_size(kBallRadius);
+        const int bcx = to_screen_x(bx);
+        const int bcy = to_screen_y(by);
+        fill_circle(frame, bcx + 2, bcy + 3, br, 18, 14, 34, 150);
+        fill_circle(frame, bcx, bcy, br, 218, 224, 246);
+        fill_circle(frame, bcx - 2, bcy - 2, std::max(3, br - 3), 244, 246, 255);
+        fill_circle(frame, bcx - 4, bcy - 4, std::max(2, br / 3), 255, 255, 255);
 
         // Floating score popups
         for (const auto& p : popups) {

@@ -135,8 +135,18 @@ int test_real_dcsv_assets_smoke() {
 
     game.reset_game();
     game.enter_play();
-    game.key(dc4scene::Dc2dmMinigame::Key::Accept); // launch
-    for (int i = 0; i < 60; ++i) game.update(16);
+    // Hold LAUNCH -> release -> verify ball clears mask_01 plunger lane and enters upper deck (stage_02)!
+    game.pointer(0, 1200, 320);
+    for (int i = 0; i < 20; ++i) game.update(25);
+    game.pointer(1, 1200, 320);
+    bool reached_upper_real = false;
+    for (int i = 0; i < 120; ++i) {
+        game.update(16);
+        if (game.deck() == 1) reached_upper_real = true;
+    }
+    if (!reached_upper_real) {
+        return fail("real DCSV pinball launched ball did not clear plunger lane into upper deck");
+    }
     game.draw(nullptr, &frame);
     if (frame.size() != size_t(dc4scene::kScreenW) * dc4scene::kScreenH * 4) {
         return fail("real DCSV pinball play frame size mismatch");

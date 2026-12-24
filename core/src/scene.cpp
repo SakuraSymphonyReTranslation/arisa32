@@ -1222,6 +1222,7 @@ bool SceneRunner::load_script(const std::string& mes_path, const std::string& en
     if (dcpc_ui_) captured_slider_ = -1;
     minigame_.reset();
     dc1_shoot_.reset();
+    dcsv_circus_party_.reset();
     if (dc4::save_lower(script_name_) != "pin_ball.mes") dcsv_pinball_.reset();
     script_wait_pending_ = false;
     script_wait_ms_ = 0;
@@ -1409,6 +1410,7 @@ bool SceneRunner::jump_to_label(std::string label) {
     }
     minigame_.reset();
     dc1_shoot_.reset();
+    dcsv_circus_party_.reset();
     finish_dalsegno_break();
     finish_dc2dm_transition();
     dc2dm_transition_ = {};
@@ -1430,10 +1432,39 @@ bool SceneRunner::jump_to_label(std::string label) {
 bool SceneRunner::minigame_active() const {
     return (minigame_ && minigame_->active()) ||
            (dc1_shoot_ && dc1_shoot_->active()) ||
-           (dcsv_pinball_ && dcsv_pinball_->active());
+           (dcsv_pinball_ && dcsv_pinball_->active()) ||
+           (dcsv_circus_party_ && dcsv_circus_party_->active());
 }
 
 void SceneRunner::sync_minigame() {
+    if (dcsv_circus_party_) {
+        if (dcsv_circus_party_->take_stop_bgm_request() && audio_) {
+            audio_->stop_bgm();
+        }
+        DcsvCircusPartyMinigame::PcmRequest req;
+        while (dcsv_circus_party_->take_audio_request(&req)) {
+            if (!audio_) continue;
+            dc4::AudioPlayback opts;
+            opts.loop = req.loop;
+            if (req.is_bgm) {
+                audio_->play_pcm(0, std::move(req.pcm), req.rate, req.channels, opts);
+            } else {
+                const int ch = audio_->free_channel(dc4::AudioGroup::Se);
+                audio_->play_pcm(ch >= 0 ? ch : 3, std::move(req.pcm), req.rate, req.channels, opts);
+            }
+        }
+        if (!dcsv_circus_party_->active()) {
+            const int idx = int(dcsv_circus_party_->game()) - 1;
+            if (idx >= 0 && idx < 3) {
+                dcsv_circus_session_cleared_[idx] = dcsv_circus_party_->cleared_this_run();
+            }
+            if (audio_) audio_->stop_bgm();
+            dcsv_circus_party_.reset();
+            script_wait_ms_ = 0;
+            scene_dirty_ = true;
+        }
+        return;
+    }
     if (dcsv_pinball_ && script_wait_pending_ && !dc1_shoot_ && !minigame_) {
         for (std::string se = dcsv_pinball_->take_se_request(); !se.empty(); se = dcsv_pinball_->take_se_request()) {
             if (audio_) {
@@ -1514,6 +1545,11 @@ void SceneRunner::sync_minigame() {
 }
 
 void SceneRunner::minigame_pointer(int action, int x, int y) {
+    if (dcsv_circus_party_) {
+        dcsv_circus_party_->pointer(action, x, y);
+        sync_minigame();
+        return;
+    }
     if (dcsv_pinball_ && dcsv_pinball_->active()) {
         dcsv_pinball_->pointer(action, x, y);
         sync_minigame();
@@ -1530,6 +1566,11 @@ void SceneRunner::minigame_pointer(int action, int x, int y) {
 }
 
 void SceneRunner::minigame_key(Dc2dmMinigame::Key key) {
+    if (dcsv_circus_party_) {
+        dcsv_circus_party_->key(key);
+        sync_minigame();
+        return;
+    }
     if (dcsv_pinball_ && dcsv_pinball_->active()) {
         dcsv_pinball_->key(key);
         sync_minigame();
@@ -1547,6 +1588,24 @@ void SceneRunner::minigame_key(Dc2dmMinigame::Key key) {
 
 bool SceneRunner::launch_dc1_external_minigame(const std::string& command) {
     const std::string lower = dc4::save_lower(command);
+    if (lower.find("circus.exe") != std::string::npos) {
+        auto game_id = DcsvCircusPartyMinigame::Game::JetCoaster;
+        if (lower.find("/2") != std::string::npos) game_id = DcsvCircusPartyMinigame::Game::ForestRun;
+        else if (lower.find("/3") != std::string::npos) game_id = DcsvCircusPartyMinigame::Game::HorrorDoor;
+
+        const std::string tcd_path = dc4::resolve_asset(data_ + "/CircusPt/DATA.TCD");
+        const std::string save_path = data_ + "/SaveData/dcsv-circuspt.dat";
+        auto cp = std::make_unique<DcsvCircusPartyMinigame>();
+        const uint32_t seed = uint32_t(std::chrono::steady_clock::now().time_since_epoch().count());
+        if (!cp->start(game_id, tcd_path, save_path, seed, &last_error_)) return false;
+        dcsv_circus_party_ = std::move(cp);
+        sync_minigame();
+        script_wait_pending_ = true;
+        script_wait_ms_ = -1;
+        script_wait_skippable_ = false;
+        scene_dirty_ = true;
+        return true;
+    }
     Dc1ShootMinigame::Edition edition;
     std::string sub_dir;
     std::string rank_name;
@@ -1603,6 +1662,24 @@ bool SceneRunner::handle_dcsv_pinball_opcode(uint16_t p1, uint16_t p2) {
     scene_dirty_ = true;
     sync_minigame();
     return true;
+}
+
+void SceneRunner::handle_dcsv_circus_status_opcode(uint16_t p2) {
+    // DCSV.EXE 0x1C (12, 0..5) reads registry flags into var(7, 0):
+    //   0 = MiniGameA (/3 Sakura route), 1 = MiniGameB (/1 Kotori route), 2 = MiniGameC (/2 Nemu route)
+    //   3..5 = bananaA..C (After Banana 2 bonus CG flags in CG_SS.mes)
+    bool cleared = false;
+    if (p2 <= 2) {
+        // Map p2 -> Circus Party game index: p2=1 -> /1 (idx 0), p2=2 -> /2 (idx 1), p2=0 -> /3 (idx 2)
+        const int idx = (p2 == 1) ? 0 : (p2 == 2 ? 1 : 2);
+        const auto persist = DcsvCircusPartyMinigame::load_persistent_state(data_ + "/SaveData/dcsv-circuspt.dat");
+        cleared = dcsv_circus_session_cleared_[idx] || persist.cleared[idx];
+    } else if (p2 <= 5) {
+        const int idx = int(p2 - 3);
+        const auto persist = DcsvCircusPartyMinigame::load_persistent_state(data_ + "/SaveData/dcsv-circuspt.dat");
+        cleared = persist.cleared[idx] || dc4::asset_exists(data_ + "/SaveData/dcshoot2-rank.dat");
+    }
+    vm_.write_variable(7, 0, cleared ? 1 : 0);
 }
 
 void SceneRunner::finish_script_wait() {
@@ -1926,6 +2003,7 @@ bool SceneRunner::dispatch_dc1_fandisk_command(const MesCommand& c) {
         return true;
     case 0x1C:
         if (c.p1 == 1 && c.p2 <= 1) set_dcpc_story_date(c.p2 == 0);
+        else if (c.p1 == 12 && c.p2 <= 5) handle_dcsv_circus_status_opcode(c.p2);
         else if (c.p1 == 15 || c.p1 == 16 || c.p1 == 20) handle_dcsv_pinball_opcode(c.p1, c.p2);
         return true;
     case 0x22:
@@ -5684,6 +5762,11 @@ void SceneRunner::update(uint32_t elapsed_ms) {
         for (auto& caption : ds_captions_) caption.elapsed_ms += elapsed_ms;
     if (sidebar_visible_) return;
     if (reviewing_dialogue() || !pending_movie_.empty()) return;
+    if (dcsv_circus_party_) {
+        dcsv_circus_party_->update(elapsed_ms);
+        sync_minigame();
+        return;
+    }
     if (dcsv_pinball_ && dcsv_pinball_->active()) {
         dcsv_pinball_->update(elapsed_ms);
         sync_minigame();
@@ -6136,6 +6219,7 @@ void SceneRunner::draw(int reveal_chars) {
         return;
     }
     if (ds_name_pending_) { draw_dalsegno_name(); return; }
+    if (dcsv_circus_party_ && dcsv_circus_party_->active()) { dcsv_circus_party_->draw(font_, &frame_); return; }
     if (dcsv_pinball_ && dcsv_pinball_->active()) { dcsv_pinball_->draw(font_, &frame_); return; }
     if (dc1_shoot_ && dc1_shoot_->active()) { dc1_shoot_->draw(font_, &frame_); return; }
     if (minigame_active()) { minigame_->draw(font_, &frame_); return; }

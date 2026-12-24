@@ -6,6 +6,7 @@ Ketentuan pengguna: setiap deskripsi rilis harus tersedia lengkap dalam Bahasa I
 
 | Versi | Bahasa Indonesia | English |
 | --- | --- | --- |
+| v0.8.8 | [Catatan rilis](v0.8.8/id.md) | [Release notes](v0.8.8/en.md) |
 | v0.8.7 | [Catatan rilis](v0.8.7/id.md) | [Release notes](v0.8.7/en.md) |
 | v0.8.6 | [Catatan rilis](v0.8.6/id.md) | [Release notes](v0.8.6/en.md) |
 | v0.8.5 | [Catatan rilis](v0.8.5/id.md) | [Release notes](v0.8.5/en.md) |

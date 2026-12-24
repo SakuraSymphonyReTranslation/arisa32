@@ -41,6 +41,7 @@ add_library(arisa32_core STATIC
     core/src/dc2dm_minigame.cpp
     core/src/dc1_shoot_minigame.cpp
     core/src/dcsv_pinball_minigame.cpp
+    core/src/dcsv_circus_party_minigame.cpp
     core/src/dc2dm_suit.cpp
     core/src/dc2dm_reversi.cpp
     core/src/log_screen.cpp
@@ -226,6 +227,9 @@ if(BUILD_TESTING)
     add_executable(movie_audio_queue_test tests/movie_audio_queue_test.cpp)
     target_include_directories(movie_audio_queue_test PRIVATE core/src)
     add_test(NAME movie_audio_queue_test COMMAND movie_audio_queue_test)
+    add_executable(dcsv_circus_party_minigame_test tests/dcsv_circus_party_minigame_test.cpp)
+    target_link_libraries(dcsv_circus_party_minigame_test PRIVATE dc4core)
+    add_test(NAME dcsv_circus_party_minigame_test COMMAND dcsv_circus_party_minigame_test)
     add_executable(mesvm_test tests/mesvm_test.cpp)
     target_link_libraries(mesvm_test PRIVATE dc4core)
     add_test(NAME mesvm_test COMMAND mesvm_test)

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.8 - 2026-12-24 (Christmas Update / Update Natal)
+
+[Bahasa Indonesia](docs/releases/v0.8.8/id.md) | [English](docs/releases/v0.8.8/en.md)
+
+- **Dukungan `D.C. White Season` (`dcws`) & `D.C. Summer Vacation` (`dcsv`)**: profil game lengkap, format save native `0x292C` (`.dat` & `.dat.arisa`) beserta stempel chibi & judul tanggal, perbaikan *side menu*, custom name karakter utama, transisi judul, pembersihan sprite saat kembali ke judul, perbaikan UI Config / CG Mode / Scene Replay, dan sinkronisasi audio sebelum video.
+- **Minigame Fandisk D.C.1 (Tahap M1–M3)**: implementasi playable untuk **After Banana 1 & 2** (`Dc1ShootMinigame`), **Pinball & Hanabi** (`DcsvPinballMinigame`), dan **Circus Party `/1`, `/2`, `/3`** (`DcsvCircusPartyMinigame` dengan dekoder native `DATA.TCD` / `SPD8` / PCM dan status `0x1C (12, 0..5)`), dilengkapi dukungan sentuh 2 jari dan UI skor/pause/ranking universal.
+- **Perbaikan `D.C.4` & `D.C.4 Plus Harmony`**: tombol toolbar (`Backlog`, `Save`, `Load`, `Config`, `OFF`, dan *side menu*) kini tetap dapat disentuh ketika layar pilihan (*choice*) sedang tampil.
+
 ## 0.8.7 - 2026-12-21
 
 [Bahasa Indonesia](docs/releases/v0.8.7/id.md) | [English](docs/releases/v0.8.7/en.md)

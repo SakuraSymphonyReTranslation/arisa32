@@ -24,6 +24,7 @@
 #include "arisa32/dc2dm_minigame.h"
 #include "arisa32/dc1_shoot_minigame.h"
 #include "arisa32/dcsv_pinball_minigame.h"
+#include "arisa32/dcsv_circus_party_minigame.h"
 
 #include <cstdint>
 #include <array>
@@ -506,6 +507,7 @@ public:
     const Dc2dmMinigame* minigame() const { return minigame_.get(); }
     const Dc1ShootMinigame* dc1_shoot() const { return dc1_shoot_.get(); }
     const DcsvPinballMinigame* dcsv_pinball() const { return dcsv_pinball_.get(); }
+    const DcsvCircusPartyMinigame* dcsv_circus_party() const { return dcsv_circus_party_.get(); }
     void set_message_visible(bool visible) { message_visible_ = visible; scene_dirty_ = true; }
     bool message_visible() const { return message_visible_; }
     void set_taskbar_visible(bool visible) { taskbar_visible_ = visible; scene_dirty_ = true; }
@@ -823,6 +825,7 @@ private:
     void sync_minigame();
     bool launch_dc1_external_minigame(const std::string& command);
     bool handle_dcsv_pinball_opcode(uint16_t p1, uint16_t p2);
+    void handle_dcsv_circus_status_opcode(uint16_t p2);
     bool dispatch_flow_command(const dc4::MesCommand& c, size_t& transfers);
     bool dispatch_ui_chip_command(const dc4::MesCommand& c);
     bool dispatch_layer_command(const dc4::MesCommand& c);
@@ -941,6 +944,8 @@ private:
     std::unique_ptr<Dc2dmMinigame> minigame_;
     std::unique_ptr<Dc1ShootMinigame> dc1_shoot_;
     std::unique_ptr<DcsvPinballMinigame> dcsv_pinball_;
+    std::unique_ptr<DcsvCircusPartyMinigame> dcsv_circus_party_;
+    std::array<bool, 3> dcsv_circus_session_cleared_ = {false, false, false};
     bool script_wait_pending_ = false;
     bool script_wait_skippable_ = true;
     double dc2pc_clock_ms_ = 0, dc2pc_wait_reference_ms_ = 0;
