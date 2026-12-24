@@ -1221,6 +1221,7 @@ bool SceneRunner::load_script(const std::string& mes_path, const std::string& en
     if (!preserving_dialogue_history_) dcpc_sprite_positions_ = {};
     if (dcpc_ui_) captured_slider_ = -1;
     minigame_.reset();
+    dc1_shoot_.reset();
     script_wait_pending_ = false;
     script_wait_ms_ = 0;
     script_wait_skippable_ = true;
@@ -1406,6 +1407,7 @@ bool SceneRunner::jump_to_label(std::string label) {
         if (dcpc_ui_) captured_slider_ = -1;
     }
     minigame_.reset();
+    dc1_shoot_.reset();
     finish_dalsegno_break();
     finish_dc2dm_transition();
     dc2dm_transition_ = {};
@@ -1425,10 +1427,31 @@ bool SceneRunner::jump_to_label(std::string label) {
 }
 
 bool SceneRunner::minigame_active() const {
-    return minigame_ && minigame_->active();
+    return (minigame_ && minigame_->active()) || (dc1_shoot_ && dc1_shoot_->active());
 }
 
 void SceneRunner::sync_minigame() {
+    if (dc1_shoot_) {
+        std::string bgm_path;
+        bool stop_only = false;
+        if (dc1_shoot_->take_bgm_request(&bgm_path, &stop_only) && audio_) {
+            if (stop_only) audio_->stop_bgm();
+            else if (!bgm_path.empty()) audio_->play_bgm_file(bgm_path, 0, 0, true);
+        }
+        for (std::string se = dc1_shoot_->take_se_request(); !se.empty(); se = dc1_shoot_->take_se_request()) {
+            if (audio_) {
+                const int ch = audio_->free_channel(dc4::AudioGroup::Se);
+                audio_->play_file(ch >= 0 ? ch : 3, se);
+            }
+        }
+        if (!dc1_shoot_->active()) {
+            if (audio_) audio_->stop_bgm();
+            dc1_shoot_.reset();
+            script_wait_ms_ = 0;
+            scene_dirty_ = true;
+        }
+        return;
+    }
     if (!minigame_) return;
     if (minigame_->take_music_start()) {
         dc4::MesCommand music;
@@ -1456,15 +1479,59 @@ void SceneRunner::sync_minigame() {
 }
 
 void SceneRunner::minigame_pointer(int action, int x, int y) {
+    if (dc1_shoot_) {
+        dc1_shoot_->pointer(action, x, y);
+        sync_minigame();
+        return;
+    }
     if (!minigame_) return;
     minigame_->pointer(action, x, y);
     sync_minigame();
 }
 
 void SceneRunner::minigame_key(Dc2dmMinigame::Key key) {
+    if (dc1_shoot_) {
+        dc1_shoot_->key(key);
+        sync_minigame();
+        return;
+    }
     if (!minigame_) return;
     minigame_->key(key);
     sync_minigame();
+}
+
+bool SceneRunner::launch_dc1_external_minigame(const std::string& command) {
+    const std::string lower = dc4::save_lower(command);
+    Dc1ShootMinigame::Edition edition;
+    std::string sub_dir;
+    std::string rank_name;
+    if (lower.find("dcshoot2.exe") != std::string::npos) {
+        edition = Dc1ShootMinigame::Edition::AfterBanana2;
+        sub_dir = "dcshoot2/advdata";
+        rank_name = "dcshoot2-rank.dat";
+    } else if (lower.find("dcshoot.exe") != std::string::npos) {
+        edition = Dc1ShootMinigame::Edition::AfterBanana1;
+        sub_dir = "banana/advdata";
+        rank_name = "dcshoot-rank.dat";
+    } else {
+        return false;
+    }
+
+    const std::string root = dc4::resolve_asset(data_ + "/" + sub_dir);
+    if (!dc4::asset_exists(root + "/st/init.bon") && !dc4::asset_exists(root + "/st/init00.bon")) {
+        return false;
+    }
+    const std::string rank_path = data_ + "/SaveData/" + rank_name;
+    auto game = std::make_unique<Dc1ShootMinigame>();
+    const uint32_t seed = uint32_t(std::chrono::steady_clock::now().time_since_epoch().count());
+    if (!game->start(edition, root, rank_path, seed, &last_error_)) return false;
+    dc1_shoot_ = std::move(game);
+    sync_minigame();
+    script_wait_pending_ = true;
+    script_wait_ms_ = -1;
+    script_wait_skippable_ = false;
+    scene_dirty_ = true;
+    return true;
 }
 
 void SceneRunner::finish_script_wait() {
@@ -1831,7 +1898,7 @@ bool SceneRunner::dispatch_dc1_fandisk_command(const MesCommand& c) {
         load_sheet(c.raw_op - 0x34 + 6, c.str);
         return true;
     case 0x3C:
-        // External Windows minigame launcher (.exe): graceful return to menu in Stage 1.
+        launch_dc1_external_minigame(c.str);
         return true;
     case 0x3E:
         dc2pc_back_label_ = c.str;
@@ -5546,6 +5613,11 @@ void SceneRunner::update(uint32_t elapsed_ms) {
         for (auto& caption : ds_captions_) caption.elapsed_ms += elapsed_ms;
     if (sidebar_visible_) return;
     if (reviewing_dialogue() || !pending_movie_.empty()) return;
+    if (dc1_shoot_) {
+        dc1_shoot_->update(elapsed_ms);
+        sync_minigame();
+        return;
+    }
     if (minigame_) {
         minigame_->update(elapsed_ms);
         sync_minigame();
@@ -5988,6 +6060,7 @@ void SceneRunner::draw(int reveal_chars) {
         return;
     }
     if (ds_name_pending_) { draw_dalsegno_name(); return; }
+    if (dc1_shoot_ && dc1_shoot_->active()) { dc1_shoot_->draw(font_, &frame_); return; }
     if (minigame_active()) { minigame_->draw(font_, &frame_); return; }
     if (dc2dm_ending_.active) { draw_dc2dm_ending(); return; }
     if (ending_.active) { draw_multi_ending(); return; }

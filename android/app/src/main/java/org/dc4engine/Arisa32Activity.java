@@ -591,6 +591,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     private String pauseCheckpoint;
     private boolean retainSession = true, restorePausedSession;
     private int activePointerId = -1;
+    private int secondaryPointerId = -1;
     private CursorOverlay cursorOverlay;
     private boolean cursorMovieFrame;
     private boolean cursorWindowFocused;
@@ -810,7 +811,29 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                 return true;
             }
             int action = event.getActionMasked();
-            // Only the finger that began the gesture participates.
+            RectF viewport = inputViewport(surface.getWidth(), surface.getHeight());
+            // Allow a second finger to press right-margin minigame controls (x >= 1120)
+            // while the primary finger drags the character inside the playfield.
+            if (action == MotionEvent.ACTION_POINTER_DOWN && secondaryPointerId < 0) {
+                int pIdx = event.getActionIndex();
+                int sx = ScreenViewport.gameX(viewport, event.getX(pIdx), event.getY(pIdx));
+                int sy = ScreenViewport.gameY(viewport, event.getX(pIdx), event.getY(pIdx));
+                if (sx >= 1120) {
+                    secondaryPointerId = event.getPointerId(pIdx);
+                    touches.offer(new Touch(MotionEvent.ACTION_DOWN, sx, sy));
+                }
+                return true;
+            }
+            if (action == MotionEvent.ACTION_POINTER_UP &&
+                    event.getPointerId(event.getActionIndex()) == secondaryPointerId) {
+                int pIdx = event.getActionIndex();
+                int sx = ScreenViewport.gameX(viewport, event.getX(pIdx), event.getY(pIdx));
+                int sy = ScreenViewport.gameY(viewport, event.getX(pIdx), event.getY(pIdx));
+                secondaryPointerId = -1;
+                touches.offer(new Touch(MotionEvent.ACTION_UP, sx, sy));
+                return true;
+            }
+            // Only the finger that began the gesture participates for primary drag/tap.
             if (action == MotionEvent.ACTION_DOWN) activePointerId = event.getPointerId(0);
             if (action == MotionEvent.ACTION_POINTER_UP &&
                     event.getPointerId(event.getActionIndex()) == activePointerId)
@@ -819,14 +842,16 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                     action != MotionEvent.ACTION_MOVE && action != MotionEvent.ACTION_CANCEL) return true;
             int index = event.findPointerIndex(activePointerId);
             if (index < 0) action = MotionEvent.ACTION_CANCEL;
-            RectF viewport = inputViewport(surface.getWidth(), surface.getHeight());
             int x = -1, y = -1;
             if (index >= 0) {
                 x = ScreenViewport.gameX(viewport, event.getX(index), event.getY(index));
                 y = ScreenViewport.gameY(viewport, event.getX(index), event.getY(index));
             }
             touches.offer(new Touch(action, x, y));
-            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) activePointerId = -1;
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                activePointerId = -1;
+                if (action == MotionEvent.ACTION_CANCEL) secondaryPointerId = -1;
+            }
             if (action == MotionEvent.ACTION_UP) v.performClick();
             return true;
         });
@@ -900,6 +925,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
 
     private void updateViewport() {
         activePointerId = -1;
+        secondaryPointerId = -1;
         touches.offer(new Touch(MotionEvent.ACTION_CANCEL, -1, -1));
         if (cursorOverlay != null && surface != null) {
             cursorOverlay.cancelGesture();

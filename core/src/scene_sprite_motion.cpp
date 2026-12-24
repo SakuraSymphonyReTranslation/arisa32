@@ -28,6 +28,7 @@ void BstSprite::finish_motion() {
 }
 
 bool SceneRunner::animating() const {
+    if (minigame_active()) return true;
     if (ds_break_.active() || ds_shake_.active() || dc3_bg_pan_.active) return true;
     return !dialogue_actions_.empty() || !camera_motion_.empty() || !ds_background_motion_.empty() || dc2pc_transition_active_ || dc2dm_transition_.active ||
         std::any_of(scene_chips_.begin(), scene_chips_.end(), [](const UiChip& ch) { return ch.anim_duration_ms > 0 && ch.anim_elapsed_ms < ch.anim_duration_ms; }) ||
