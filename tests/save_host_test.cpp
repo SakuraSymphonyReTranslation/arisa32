@@ -406,6 +406,21 @@ void native_filenames(const fs::path& root) {
     ty_bytes[0x138A]=10;
     write_fixture(ty_native,ty_bytes);fs::last_write_time(ty_native,baseline+std::chrono::hours(1));
     CHECK(dc4::latest_save(ty,0x5F69)==ty_native);
+
+    for (const auto& [ver, prefix] : {std::pair<uint32_t, const char*>{dc4::kDcwsMesVersion, "DCWS"},
+                                      std::pair<uint32_t, const char*>{dc4::kDcsvMesVersion, "DCSV"}}) {
+        const auto fd = directory / prefix;
+        fs::create_directories(fd);
+        CHECK(dc4::auto_save_target(fd, ver).filename() == std::string(prefix) + "00.dat");
+        CHECK(dc4::save_target(fd, ver, 0).filename() == std::string(prefix) + "01.dat");
+        CHECK(dc4::save_target(fd, ver, 1).filename() == std::string(prefix) + "02.dat");
+        CHECK(dc4::save_target(fd, ver, 48).filename() == std::string(prefix) + "49.dat");
+        for (int logical = 0; logical <= 48; ++logical)
+            CHECK(dc4::save_slot_number(dc4::save_target(fd, ver, logical).filename().string(), ver) == logical);
+        CHECK(dc4::save_slot_number(std::string(prefix) + "00.dat", ver) == -1);
+        CHECK(dc4::save_slot_number(std::string(prefix) + "50.dat", ver) == -1);
+        CHECK(dc4::save_slot_number(std::string(prefix) + "02.dat.arisa", ver) == -1);
+    }
 }
 }  // namespace
 

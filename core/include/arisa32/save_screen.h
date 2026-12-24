@@ -126,6 +126,7 @@ private:
     int page_ = 0;
     bool loaded_ = false;
     bool dcpc_ = false;
+    bool dcws_ = false;
     bool dc2pc_ = false, dc2ty_ = false, dc2fl_ = false, dc2sc_ = false, dc2dm_ = false, dc3pp_ = false, dc3wy_ = false, dc3dd_ = false, dalsegno_ = false, dalsegno_if_ = false, choosing_icon_ = false;
     int selected_icon_ = -1, pressed_icon_ = -1;
     SaveSlot quick_slot_, latest_slot_, auto_slot_;

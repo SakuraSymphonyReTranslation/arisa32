@@ -165,7 +165,7 @@ void blit_scaled_rgba(const std::vector<uint8_t>& rgba, int sw, int sh,
 bool ConfirmDialog::load(const std::string& data_dir, std::string* error) {
     close(); loaded_=false; dcpc_=false; chip_={};
     if(error)error->clear();
-    const bool dcpc_game = dc4::is_dcpc_game(data_dir);
+    const bool dcpc_game = dc4::is_dc1_game(data_dir);
     const std::string dir = data_dir + "/GRP/SYSTEM";
     dc2pc_ = dc4::asset_exists(dir + "/common_load_chip00.crx");
     const bool dc2sc_yn = dc2pc_ && dc4::is_dc2sc_game(data_dir) && dc4::asset_exists(dir + "/yn_chip00.crx");
@@ -199,7 +199,7 @@ bool ConfirmDialog::load(const std::string& data_dir, std::string* error) {
     chip_.w = info.width;
     chip_.h = info.height;
     loaded_ = chip_.valid() && chip_.w >= (dcpc_game ? 560 : dc2pc_ ? 456 : dc2dm_ ? 748 : dalsegno_ ? 776 : kBoxW) &&
-        chip_.h >= (dcpc_game ? 512 : dc2sc_yn ? 128 : dc2pc_ ? 272 : dc2dm_ ? 224 : dalsegno_ ? 369 : kBoxH);
+        chip_.h >= (dcpc_game ? 504 : dc2sc_yn ? 128 : dc2pc_ ? 272 : dc2dm_ ? 224 : dalsegno_ ? 369 : kBoxH);
     dcpc_ = dcpc_game && loaded_;
     if (!loaded_ && error) *error = "Incomplete confirmation atlas " + name;
     return loaded_;
@@ -380,13 +380,14 @@ void ConfirmDialog::draw(int mouse_x, int mouse_y, bool down,
     if (dcpc_) {
         const auto [left, top] = dcpc_panel_position(kind_);
         const int button_x = left + kDcpcButtonOffsetX;
-        dcpc_canvas::blit(chip_, 0, 384, 272, 128, left, top, frame);
+        const int src_base_y = chip_.h < 512 ? 376 : 384;
+        dcpc_canvas::blit(chip_, 0, src_base_y, 272, 128, left, top, frame);
         if (hit_yes(mouse_x, mouse_y))
-            dcpc_canvas::blit(chip_, 272, down && pressed_yes_ ? 448 : 416, kDcpcButtonW, kDcpcButtonH,
-                              button_x, top + kDcpcYesOffset, frame);
+            dcpc_canvas::blit(chip_, 272, down && pressed_yes_ ? src_base_y + 64 : src_base_y + 32,
+                              kDcpcButtonW, kDcpcButtonH, button_x, top + kDcpcYesOffset, frame);
         if (hit_no(mouse_x, mouse_y))
-            dcpc_canvas::blit(chip_, 416, down && pressed_no_ ? 448 : 416, kDcpcButtonW, kDcpcButtonH,
-                              button_x, top + kDcpcNoOffset, frame);
+            dcpc_canvas::blit(chip_, 416, down && pressed_no_ ? src_base_y + 64 : src_base_y + 32,
+                              kDcpcButtonW, kDcpcButtonH, button_x, top + kDcpcNoOffset, frame);
         draw_text(font, message_, dcpc_canvas::frame_x(left + 8),
                   dcpc_canvas::frame_y(top + 7), 26, 0xFFFFFF, frame, 0x14515B);
         return;

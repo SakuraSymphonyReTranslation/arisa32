@@ -16,6 +16,12 @@ final class NativeSaveFiles {
                 || prefix.equalsIgnoreCase("DC3WY") || prefix.equalsIgnoreCase("DC3DD");
     }
 
+    private static boolean isDc1Family(String prefix) {
+        return prefix.equalsIgnoreCase(DcPlusCommunicationProfile.ID)
+                || prefix.equalsIgnoreCase(DcwsProfile.ID)
+                || prefix.equalsIgnoreCase(DcsvProfile.ID);
+    }
+
     private static boolean isClassicDc2(String prefix) {
         return prefix.equalsIgnoreCase("DC2PC")
                 || prefix.equalsIgnoreCase("DC2SC")
@@ -42,7 +48,7 @@ final class NativeSaveFiles {
         String stem = prefix.toLowerCase(Locale.ROOT);
         if (!lower.matches(stem + "[0-9]{2,3}\\.dat")) return -1;
         int physical = Integer.parseInt(lower.substring(stem.length(), lower.length()-4));
-        if (prefix.equalsIgnoreCase(DcPlusCommunicationProfile.ID)) {
+        if (isDc1Family(prefix)) {
             return lower.length() == stem.length() + 6 && physical >= 1 && physical <= DCPC_LAST_MANUAL_SAVE
                     ? physical - 1 : -1;
         }
@@ -67,7 +73,7 @@ final class NativeSaveFiles {
     }
     private static String targetName(String prefix, int first, int logical) {
         int number = physical(prefix, first, logical);
-        if (prefix.equalsIgnoreCase(DcPlusCommunicationProfile.ID) && number > DCPC_LAST_MANUAL_SAVE)
+        if (isDc1Family(prefix) && number > DCPC_LAST_MANUAL_SAVE)
             return "slot" + logical + ".dc4sav";
         return String.format(Locale.ROOT, "%s%02d.dat", prefix, number);
     }
@@ -107,6 +113,7 @@ final class NativeSaveFiles {
         return lower.matches(stem+"[0-9]{2,3}\\.(?:dat(?:\\.(?:arisa|png|txt|icon))?|png)")
                 || (usesZeroZeroLatest(prefix) || prefix.equalsIgnoreCase("DC3PP")) && lower.matches(stem+"[0-9]{2,3}\\.arisa\\.dat")
                 || lower.matches("(?:slot[0-9]+|quicksave|autosave)\\.dc4sav(?:\\.(?:png|txt|icon))?")
-                || lower.equals("system.dat") || lower.equals("system-profile.dat") || lower.equals("read-lines.txt");
+                || lower.equals("system.dat") || lower.equals("system01.dat")
+                || lower.equals("system-profile.dat") || lower.equals("read-lines.txt");
     }
 }

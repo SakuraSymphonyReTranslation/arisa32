@@ -20,6 +20,8 @@ struct MesCommand {
     bool dc3wy = false;
     bool dc3dd = false;
     bool dcpc = false;
+    bool dcws = false;
+    bool dcsv = false;
     CmdKind kind = CmdKind::Nop;
     uint32_t pos = 0;      // offset of the opcode byte within `code`
     uint8_t op = 0;
@@ -32,6 +34,8 @@ struct MesCommand {
     Opcode opcode() const { return static_cast<Opcode>(op); }
     bool classic_dc2() const { return dc2pc || dc2ty || dc2fl || dc2sc; }
     bool dc3() const { return dc3pp || dc3wy || dc3dd; }
+    bool dc1_fandisk() const { return dcws || dcsv; }
+    bool dc1() const { return dcpc || dcws || dcsv; }
     bool scripted_modern() const { return ds || dc3pp || dc3wy || dc3dd; }
 };
 

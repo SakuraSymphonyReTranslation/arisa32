@@ -1085,7 +1085,7 @@ bool SceneRunner::load_script(const std::string& mes_path, const std::string& en
     mes_.dc2pc_story_controls = is_dc2pc_profile_ && mes_.dialect == dc4::MesDialect::ClassicDC2 &&
                                 mes_.version == 0x9969;
     if (!vm_.bind(mes_)) { last_error_ = vm_.error(); return false; }
-    if (mes_.dialect == dc4::MesDialect::DCPC && !dcpc_settings_initialized_) {
+    if (dc4::is_dc1_dialect(mes_.dialect) && !dcpc_settings_initialized_) {
         for (const auto& setting : kDcpcSettings) vm_.write_variable(99, setting.first, setting.second);
         dcpc_settings_initialized_ = true;
     }
@@ -1106,8 +1106,8 @@ bool SceneRunner::load_script(const std::string& mes_path, const std::string& en
     finish_dc2pc_transition();
     finish_dc2dm_transition();
     dcpc_pan_ = {};
-    if (mes_.dialect != dc4::MesDialect::DCPC || !preserving_dialogue_history_) dcpc_petals_ = {};
-    if (mes_.dialect != dc4::MesDialect::DCPC) dcpc_background_offset_ = {};
+    if (!dc4::is_dc1_dialect(mes_.dialect) || !preserving_dialogue_history_) dcpc_petals_ = {};
+    if (!dc4::is_dc1_dialect(mes_.dialect)) dcpc_background_offset_ = {};
     finish_dalsegno_break();
     ds_keep_transition_snap_ = false;
     ds_screen_black_ = false;
@@ -1120,7 +1120,7 @@ bool SceneRunner::load_script(const std::string& mes_path, const std::string& en
     dc2dm_transition_.black = keep_dc2dm_black;
     dc2dm_transition_mask_ = {};
     if (!dc4::mes_uses_classic_dc2(mes_.dialect, mes_.version) &&
-            mes_.dialect != dc4::MesDialect::DCPC) {
+            !dc4::is_dc1_dialect(mes_.dialect)) {
         dc2pc_present_pending_ = dc2pc_black_ = false;
         dc2pc_displayed_frame_.clear(); dc2pc_transition_target_.clear();
     } else if (dc2pc_displayed_frame_.empty()) {
@@ -1179,7 +1179,7 @@ bool SceneRunner::load_script(const std::string& mes_path, const std::string& en
         preserve_scene_ = false;
         reset_camera();
     }
-    if (mes_.dialect == dc4::MesDialect::DCPC && menu_name == "option") {
+    if (dc4::is_dc1_dialect(mes_.dialect) && menu_name == "option") {
         for (auto& sprite : sprites_) sprite = {};
     }
     reset_dalsegno_ui();
@@ -1263,6 +1263,15 @@ bool SceneRunner::handle_dc2pc_back() {
 
 bool SceneRunner::open_dcpc_title() {
     dcpc_config_return_.clear();
+    if (dc4::is_dcws_game(data_)) {
+        return load_script(data_ + "/MES/main.mes", "maininit") ||
+               load_script(data_ + "/MES/main.mes");
+    }
+    if (dc4::is_dcsv_game(data_)) {
+        return load_script(data_ + "/MES/MAIN.mes", "menu0") ||
+               load_script(data_ + "/MES/MAIN.mes", "open") ||
+               load_script(data_ + "/MES/MAIN.mes");
+    }
     return load_script(data_ + "/MES/main.mes", "menu0");
 }
 
@@ -1276,20 +1285,24 @@ bool SceneRunner::return_to_dcpc_title() {
 }
 
 bool SceneRunner::dcpc_config_active() const {
-    return mes_.dialect == dc4::MesDialect::DCPC && dc4::save_lower(script_name_) == "option.mes";
+    return dc4::is_dc1_dialect(mes_.dialect) && dc4::save_lower(script_name_) == "option.mes";
 }
 
 bool SceneRunner::open_dcpc_config() {
-    if (mes_.dialect != dc4::MesDialect::DCPC || !pending_movie_.empty()) return false;
+    if (!dc4::is_dc1_dialect(mes_.dialect) || !pending_movie_.empty()) return false;
     if (dcpc_config_active()) return true;
-    if (dc4::save_lower(script_name_) == "main.mes") return jump_to_label("config");
+    const auto lower_script = dc4::save_lower(script_name_);
+    if (lower_script == "main.mes" || lower_script == "sinariomenu.mes") {
+        if (vm_.has_label("config")) return jump_to_label("config");
+        if (vm_.has_label("option")) return jump_to_label("option");
+    }
     if (current_line_.empty() || reviewing_dialogue()) return false;
 
     std::vector<uint8_t> state;
     if (!capture_state(&state, &last_error_)) return false;
     const std::string path = dc4::resolve_asset(data_ + "/MES/option.mes");
     dc4::MesFile option;
-    if (!option.load_file(path, &last_error_) || option.dialect != dc4::MesDialect::DCPC) return false;
+    if (!option.load_file(path, &last_error_) || !dc4::is_dc1_dialect(option.dialect)) return false;
 
     auto history = std::move(dialogue_history_);
     if (!load_script(path)) {
@@ -1674,8 +1687,146 @@ void SceneRunner::apply_dcpc_sprite_command(const MesCommand& c, bool decode) {
     scene_dirty_ = true;
 }
 
+bool SceneRunner::dispatch_dc1_fandisk_command(const MesCommand& c) {
+    switch (c.raw_op) {
+    case 0x03:
+    case 0x04:
+        track_dcpc_checkpoint(c);
+        return true;
+    case 0x07:
+    case 0x09:
+    case 0x0F:
+    case 0x14:
+    case 0x57:
+        return true;
+    case 0x16:
+        if (c.p1 == 4 && c.p2 == 1) write_dcpc_autosave();
+        if (c.p1 == 6) dcpc_history_.clear();
+        return true;
+    case 0x1A:
+        stage_dcpc_autosave(c);
+        return true;
+    case 0x0A:
+        if (dc4::save_lower(script_name_) == "start.mes" && vm_.has_label("window")) {
+            jump_to_label("window");
+            scene_chips_.clear();
+            scene_dirty_ = true;
+            return true;
+        }
+        if (dcpc_config_active()) {
+            sync_dcpc_audio();
+            persist_dcpc_system_voice();
+        }
+        dc2pc_button_wait_ = !dc2pc_scene_buttons_.empty();
+        if (dc2pc_button_wait_) dc2pc_present_pending_ = dc2pc_black_ = false;
+        script_wait_skippable_ = !dc2pc_button_wait_;
+        break;
+    case 0x0D:
+        start_dcpc_transition(c.p1, c.p2);
+        return true;
+    case 0x0E:
+        ds_quit_requested_ = true;
+        scene_end_ = true;
+        return true;
+    case 0x12:
+        if ((c.p2 & 4) && (!c.p1 || !dc2pc_wait_reference_valid_)) {
+            dc2pc_wait_reference_ms_ = dc2pc_clock_ms_;
+            dc2pc_wait_reference_valid_ = true;
+            return true;
+        }
+        if (c.p2 & 4) {
+            dc2pc_wait_reference_ms_ += double(c.p1) * 200.0;
+            script_wait_ms_ = animation_enabled_ ? std::max(0.0, dc2pc_wait_reference_ms_ - dc2pc_clock_ms_) : 0;
+            script_wait_skippable_ = !input_skip_label_.empty();
+            script_wait_pending_ = script_wait_ms_ != 0;
+            scene_dirty_ = true;
+            return true;
+        }
+        if (c.p1 == 0 && c.p2 == 1) {
+            script_wait_ms_ = -1;
+            script_wait_pending_ = script_wait_skippable_ = true;
+            scene_dirty_ = true;
+            return true;
+        }
+        script_wait_skippable_ = ((c.p2 & 1) != 0) || !input_skip_label_.empty();
+        break;
+    case 0x1B:
+        if (dcpc_config_active() && !dcpc_config_return_.empty()) return resume_dcpc_config();
+        return true;
+    case 0x1C:
+        if (c.p1 == 1 && c.p2 <= 1) set_dcpc_story_date(c.p2 == 0);
+        else if (c.p1 == 15 || c.p1 == 16 || c.p1 == 20) vm_.write_variable(6, 3, 2);
+        return true;
+    case 0x22:
+        if (c.p1 == 0 && c.p2 == 0) {
+            scene_chips_.clear();
+            pending_scene_blit_ = false;
+            scene_dirty_ = true;
+        }
+        return true;
+    case 0x2D:
+        load_sheet(c.p1 + 11, c.str);
+        if (c.p1 == 0) {
+            const auto image = sheets_.find(11);
+            if (image != sheets_.end()) sheets_[37] = image->second;
+        }
+        return true;
+    case 0x2E: {
+        const size_t idx = size_t(c.p1);
+        if (idx < sprites_.size()) {
+            if (c.str == "-") sprites_[idx] = {};
+            else if (!c.str.empty()) load_bst(int(idx), c.str, int(idx + 4));
+            scene_dirty_ = true;
+        }
+        return true;
+    }
+    case 0x30: {
+        const auto target = dc4::save_lower(c.str);
+        if (target == "option") return open_dcpc_config();
+        return true;
+    }
+    case 0x34:
+    case 0x35:
+    case 0x36:
+        load_sheet(c.raw_op - 0x34 + 6, c.str);
+        return true;
+    case 0x3C:
+        // External Windows minigame launcher (.exe): graceful return to menu in Stage 1.
+        return true;
+    case 0x3E:
+        dc2pc_back_label_ = c.str;
+        return true;
+    case 0x40:
+        if (!dc2pc_scene_buttons_.empty()) dc2pc_scene_buttons_.back().system_voice = c.str;
+        return true;
+    case 0x64:
+        scene_chip_origin_x_ = int16_t(c.words[0]);
+        scene_chip_origin_y_ = int16_t(c.words[1]);
+        return true;
+    case 0x65:
+        start_dcpc_pan(c);
+        return true;
+    case 0x67:
+        if (c.words[2] < sprites_.size()) {
+            sprites_[c.words[2]].cur_x = int16_t(c.words[0]);
+            sprites_[c.words[2]].cur_y = int16_t(c.words[1]);
+            scene_dirty_ = true;
+        }
+        return true;
+    default:
+        return false;
+    }
+    const bool voice_delay = c.raw_op == 0x0A && c.p1 == 2 && c.p2 == 1 && voice_playing();
+    const bool timed = c.p1 && (animation_enabled_ || dc2pc_button_wait_ || voice_delay);
+    script_wait_ms_ = timed ? c.p1 * 200.0 : dc2pc_button_wait_ ? -1 : 0;
+    script_wait_pending_ = script_wait_ms_ != 0;
+    scene_dirty_ = true;
+    return true;
+}
+
 bool SceneRunner::dispatch_command(const MesCommand& c, size_t& transfers) {
     if (c.dcpc && dispatch_dcpc_command(c)) return true;
+    if (c.dc1_fandisk() && dispatch_dc1_fandisk_command(c)) return true;
     // DSAO.exe 0x00424EB8: raw 0x35 settles sprite motions and clears [+0x15F0C].
     if (c.ds && !c.dsif && c.kind == CmdKind::Param2 && c.raw_op == 0x35) {
         for (auto& sprite : sprites_) sprite.finish_motion();
@@ -2031,7 +2182,7 @@ bool SceneRunner::dispatch_flow_command(const dc4::MesCommand& c, size_t& transf
 bool SceneRunner::dispatch_ui_chip_command(const dc4::MesCommand& c) {
     using K = dc4::CmdKind;
     const bool dc2pc = mes_.dc2pc_story_controls;
-    const bool script_controls = dc2pc || c.dcpc;
+    const bool script_controls = dc2pc || c.dc1();
     auto& controls = script_controls ? dc2pc_scene_buttons_ : buttons_;
     if (c.ds && c.kind == K::Words4 && c.opcode() == dc4::Opcode::CHIP_ORIGIN) {
         // DSAO 0x40E4D0 stores only the destination origin.
@@ -2067,7 +2218,7 @@ bool SceneRunner::dispatch_ui_chip_command(const dc4::MesCommand& c) {
             if (script_controls) {
                 controls.clear();
                 // D.C.P.C. paints the Character Selection panel before resetting controls.
-                if (c.dcpc) captured_slider_ = -1;
+                if (c.dc1()) captured_slider_ = -1;
                 else scene_chips_.clear();
                 scene_dirty_ = true;
             }
@@ -2126,7 +2277,7 @@ bool SceneRunner::dispatch_ui_chip_command(const dc4::MesCommand& c) {
     if (is_chip_pos) {
         pending_scene_chip_ = UiChip{int16_t(c.words[0]), int16_t(c.words[1]),
                                      c.words[2], c.words[3], 0, 0, 0, true};
-        if (c.ds) {
+        if (c.ds || c.dc1_fandisk()) {
             pending_scene_chip_.dst_x += scene_chip_origin_x_;
             pending_scene_chip_.dst_y += scene_chip_origin_y_;
         }
@@ -2144,12 +2295,12 @@ bool SceneRunner::dispatch_ui_chip_command(const dc4::MesCommand& c) {
         pending_scene_chip_.w = c.words[0];
         pending_scene_chip_.h = c.words[1];
         pending_scene_chip_.sheet = c.words[2];
-        if ((c.dcpc || ((c.dc2ty || dc2pc) && !(c.words[2] & 0x40))) && !pending_chip_is_button_) {
+        if ((c.dc1() || ((c.dc2ty || dc2pc) && !(c.words[2] & 0x40))) && !pending_chip_is_button_) {
             pending_scene_chip_.w -= pending_scene_chip_.src_x;
             pending_scene_chip_.h -= pending_scene_chip_.src_y;
         }
         int state = (c.words[3] == 99 || c.words[3] == 9) ? 0 : c.words[3];
-        if (c.dcpc) {
+        if (c.dc1()) {
             pending_scene_chip_.sheet &= 0x7F;
             if (pending_chip_is_button_ && !controls.empty() &&
                 configure_dcpc_slider(controls.back(), pending_scene_chip_, state)) {
@@ -2528,7 +2679,7 @@ void SceneRunner::handle_load_slot_command(const dc4::MesCommand& c, bool modern
 }
 
 void SceneRunner::clear_sprites_after_background(const dc4::MesCommand& c) {
-    if (c.dcpc) return;
+    if (c.dc1()) return;
     if (c.classic_dc2()) {
         // DC2PC raw30 dismisses native body layers 1..4 even
         // when bodies were loaded earlier in this command batch.
@@ -2559,17 +2710,17 @@ void SceneRunner::handle_background_command(const dc4::MesCommand& c, bool moder
     const bool is_bg = c.opcode() == dc4::Opcode::BACKGROUND || c.opcode() == dc4::Opcode::LEGACY_BACKGROUND;
     // Native background commit calls sub_425DB0, which resets the COMU timeline.
     if (modern_dc4 && is_bg) comu_command(65535, 0, 0, 0);
-    if (!c.dcpc && !(c.dc3pp && c.str.front() == '*') &&
+    if (!c.dc1() && !(c.dc3pp && c.str.front() == '*') &&
         c.str.find('\\') == std::string::npos && c.str.find('/') == std::string::npos) return;
     if (is_bg) {
         if (c.dc3()) { dc3pp_bg_offset_x_ = 0; dc3pp_bg_offset_y_ = 0; dc3_bg_pan_ = {}; }
         if (c.ds && !c.dsif && !preserve_scene_) ds_camera_locked_ = false;
-        if (c.dcpc) {
+        if (c.dc1()) {
             dcpc_background_offset_ = {};
-            if (c.str.front() == '*') load_dcpc_gallery_image(c.str);
+            if (c.dcpc && c.str.front() == '*') load_dcpc_gallery_image(c.str);
             else {
                 if (dcpc_gallery_active_) reset_dcpc_gallery();
-                if (load_layer(1, c.str)) award_dcpc_cg(c.str);
+                if (load_layer(1, c.str) && c.dcpc) award_dcpc_cg(c.str);
             }
         } else if (c.dc3pp && c.str.front() == '*') {
             uint16_t id = 0;
@@ -2957,7 +3108,7 @@ bool SceneRunner::dispatch_text_command(const dc4::MesCommand& c) {
     using K = dc4::CmdKind;
     if (c.kind != K::Text)
         return false;
-    if ((c.classic_dc2() || c.dc2dm || c.dcpc) &&
+    if ((c.classic_dc2() || c.dc2dm || c.dc1()) &&
             c.opcode() != dc4::Opcode::SPEAKER && c.opcode() != dc4::Opcode::DIALOGUE)
         return false;
     std::fill(pending_sprites_.begin(), pending_sprites_.end(), false);
@@ -2967,7 +3118,7 @@ bool SceneRunner::dispatch_text_command(const dc4::MesCommand& c) {
     // Classic DM: 0x4E speaker, 0x4F dialogue.
     if (c.opcode() == dc4::Opcode::SPEAKER || c.opcode() == dc4::Opcode::LEGACY_SPEAKER ||
         c.opcode() == dc4::Opcode::VOICE_ALT) {
-        speaker_ = c.dcpc ? expand_dcpc_given_name(c.str) : dalsegno_text(c.str);
+        speaker_ = c.dc1() ? expand_dcpc_given_name(c.str) : dalsegno_text(c.str);
         return true;
     }
     if (c.opcode() == dc4::Opcode::CHAT_TEXT) {
@@ -2979,7 +3130,7 @@ bool SceneRunner::dispatch_text_command(const dc4::MesCommand& c) {
         return true;
     }
     if (c.ds && !c.dsif) flush_dalsegno_camera();
-    current_line_ = c.dcpc ? expand_dcpc_given_name(c.str) : dalsegno_text(c.str);
+    current_line_ = c.dc1() ? expand_dcpc_given_name(c.str) : dalsegno_text(c.str);
     if (c.ds && !current_line_.empty() && !ds_dialogue_buttons_.empty())
         buttons_ = ds_dialogue_buttons_;
     if (c.dc3() && !current_line_.empty() && !dc3_toolbar_buttons_.empty())
@@ -2989,7 +3140,7 @@ bool SceneRunner::dispatch_text_command(const dc4::MesCommand& c) {
         current_line_ = dc2dm_minigame_score_text(current_line_, variable(100, index), variable(100, index + 1));
     }
     schedule_dialogue_actions();
-    if (c.classic_dc2() || c.dcpc) dc2pc_present_pending_ = dc2pc_black_ = false;
+    if (c.classic_dc2() || c.dc1()) dc2pc_present_pending_ = dc2pc_black_ = false;
     return true;
 }
 
@@ -2999,7 +3150,7 @@ bool SceneRunner::advance_to_next_text() {
     if (dcpc_title_hold_) finish_script_wait();
     last_error_.clear();
     const bool dc2pc = dc4::mes_uses_classic_dc2(mes_.dialect, mes_.version);
-    const bool dcpc = mes_.dialect == dc4::MesDialect::DCPC;
+    const bool dcpc = dc4::is_dc1_dialect(mes_.dialect);
     // Record the last presented dialogue even when the interactive host did
     // not request a frame between advances. Pending commands stay off screen.
     if ((dc2pc || (dcpc && !current_line_.empty())) && animation_enabled_) draw(-1);
@@ -3034,7 +3185,8 @@ bool SceneRunner::advance_to_next_text() {
         }
         if (observer_) observer_(c, script_name_);
         c = dc4::mes_engine_command(c);
-        if (c.dcpc && c.raw_op == 0x37 && c.str == "advmenu" &&
+        if (((c.dcpc && c.raw_op == 0x37) || (c.dc1_fandisk() && c.raw_op == 0x31)) &&
+                dc4::save_lower(c.str) == "advmenu" &&
                 !dcpc_config_return_.empty() && dcpc_config_active()) {
             return resume_dcpc_config();
         }
@@ -3102,6 +3254,15 @@ bool SceneRunner::load_sheets(const std::string& mes_path) {
             ++n;
             continue;
         }
+        if (c.dc1_fandisk() && c.op == 0x2D) {
+            load_sheet(c.p1 + 11, c.str);
+            if (c.p1 == 0) {
+                const auto image = sheets_.find(11);
+                if (image != sheets_.end()) sheets_[37] = image->second;
+            }
+            ++n;
+            continue;
+        }
         c = dc4::mes_engine_command(c);
         if (c.dc2dm && c.raw_op == 0x6C) dispatch_dc2dm_message_face(c);
         if (is_dc4_or_dc4ph_ && (ui.version == 0xAAB6 || ui.version == 0xABB6) && c.op == 0x8D)
@@ -3134,7 +3295,8 @@ void SceneRunner::load_dc2pc_sidebar() {
     if (!menu.load_file(resolve_asset(data_ + "/MES/advmenu.mes"), &error)) return;
     Image sheet;
     const int sheet_id = dc2dm_ui_ ? 22 : 38;
-    const char* asset = dcpc_ui_ ? "system/advchip.crx"
+    const char* asset = mes_.dialect == dc4::MesDialect::DCWS ? "system/advoptchip.crx"
+        : dcpc_ui_ ? "system/advchip.crx"
         : dc2dm_ui_ ? "system/advmenu_chip.crx" : "system/quickoption_chip00.crx";
     if (!load_grp_crx(asset, &sheet, &error)) return;
     sheets_[sheet_id] = std::move(sheet);
@@ -3178,7 +3340,7 @@ void SceneRunner::load_dc2pc_sidebar() {
         } else if (c.opcode() == dc4::Opcode::CHIP && pending.valid) {
             pending.w = c.words[0]; pending.h = c.words[1];
             if (control < 0 && dcpc_ui_) {
-                if (c.words[2] == 1 && pending.dst_x == 496 && pending.dst_y == 0)
+                if ((c.words[2] == 1 || c.words[2] == 6) && pending.dst_x == 496 && pending.dst_y == 0)
                     sidebar_background_ = pending;
             } else if (control < 0) sidebar_background_ = pending;
             else if (!dc2dm_ui_ || button_chip) {
@@ -3216,7 +3378,7 @@ void SceneRunner::load_dc2pc_choices(dc4::MesStream& stream) {
         const uint8_t raw_opcode = c.op;
         c = dc4::mes_engine_command(c);
         if ((c.opcode() == dc4::Opcode::END_CONTROL ||
-             (c.dcpc && c.opcode() == dc4::Opcode::CLEAR_LAYOUT)) && !dc2pc_choices_.empty()) break;
+             (c.dc1() && c.opcode() == dc4::Opcode::CLEAR_LAYOUT)) && !dc2pc_choices_.empty()) break;
         if (c.opcode() == dc4::Opcode::CONTROL) {
             candidate = ChoiceUi{};
             const double scale = dc2dm_ui_ ? 1.25 : 1.2;
@@ -3241,7 +3403,7 @@ void SceneRunner::load_dc2pc_choices(dc4::MesStream& stream) {
             if (state >= 0 && state < 3) dc2pc_choices_.back().state[state].push_back(pending);
             pending.valid = false;
         } else if (in_row && ((!dc2dm_ui_ && raw_opcode == 0x51 && c.words[3] == (c.dcpc ? 99 : 9)) ||
-                   (dc2dm_ui_ && c.opcode() == dc4::Opcode::CONTROL_CAPTION && c.words[3] == 99))) {
+                   ((dc2dm_ui_ || c.dc1_fandisk()) && c.opcode() == dc4::Opcode::CONTROL_CAPTION && c.words[3] == 99))) {
             // Raw 0x51 positions the caption. 0x44's following 0x4D supplies
             // its text at runtime, independently of the message window.
             dc2pc_choices_.back().text_x = c.words[0];
@@ -3257,14 +3419,16 @@ void SceneRunner::load_classic_dialogue_buttons(dc4::MesStream& stream) {
     while (stream.next(&c)) {
         c = dc4::mes_engine_command(c);
         if (c.opcode() == dc4::Opcode::END_CONTROL ||
-            (c.dcpc && c.opcode() == dc4::Opcode::CLEAR_LAYOUT)) {
+            (c.dc1() && c.opcode() == dc4::Opcode::CLEAR_LAYOUT)) {
             if (!buttons_.empty()) break;
             continue;
         }
         if (c.opcode() == dc4::Opcode::LOAD_SHEET && c.kind == dc4::CmdKind::ParamStr) {
             Image sheet;
-            if (load_grp_crx(c.str + ".crx", &sheet, nullptr))
-                sheets_[37] = std::move(sheet);
+            if (load_grp_crx(c.str + ".crx", &sheet, nullptr)) {
+                if (c.dc1_fandisk()) sheets_[c.p1 + 11] = sheet;
+                if (c.p1 == 0) sheets_[37] = std::move(sheet);
+            }
         } else if (c.opcode() == dc4::Opcode::CONTROL && c.kind == dc4::CmdKind::Words4) {
             UiButton button;
             button.x = 160 + int(std::lround(c.words[0] * 1.2));
@@ -3307,7 +3471,7 @@ bool SceneRunner::load_ui_script(const std::string& mes_path) {
     buttons_.clear();
     dc2pc_choices_.clear();
     dc2dm_toolbar_.clear();
-    dcpc_ui_ = ui.dialect == dc4::MesDialect::DCPC;
+    dcpc_ui_ = dc4::is_dc1_dialect(ui.dialect);
     dc2pc_ui_ = dc4::mes_uses_classic_dc2(ui.dialect, ui.version);
     dc2dm_ui_ = ui.dialect == dc4::MesDialect::ClassicDM;
     dc2dm_toolbar_count_ = 0;
@@ -3315,11 +3479,12 @@ bool SceneRunner::load_ui_script(const std::string& mes_path) {
     layout_ = MesWinLayout{};
     set_latin_mode(latin_mode_);
     if (dcpc_ui_) {
+        const bool is_dcws = ui.dialect == dc4::MesDialect::DCWS;
         ui_bar_top_ = 528;
         layout_.bg_x = 16;
-        layout_.bg_y = 376;
+        layout_.bg_y = is_dcws ? 384 : 376;
         layout_.bg_w = 760;
-        layout_.bg_h = 224;
+        layout_.bg_h = is_dcws ? 216 : 224;
         layout_.bg_src_y = 0;
         layout_.text_x = 56;
         layout_.text_w = 636;
@@ -3330,7 +3495,7 @@ bool SceneRunner::load_ui_script(const std::string& mes_path) {
         layout_.name_x = 148;
         layout_.name_baseline = 415;
         layout_.name_font = 28;
-        static_chips_.push_back(UiChip{696, 440, 0, 224, 96, 160, 37, true});
+        static_chips_.push_back(UiChip{696, 440, 0, is_dcws ? 216 : 224, 96, 160, 37, true});
         load_classic_dialogue_buttons(stream);
         load_dc2pc_choices(stream);
         load_dc2pc_sidebar();
@@ -3981,11 +4146,30 @@ void SceneRunner::draw_dc2dm_message_face() {
 
 void SceneRunner::load_bst(int idx, const std::string& name, int slot) {
     BstSprite& s = sprites_[size_t(idx)];
-    if (mes_.dialect == dc4::MesDialect::DCPC) {
+    if (dc4::is_dc1_dialect(mes_.dialect)) {
         s.name = name;
         if (s.image != name || !s.img.valid()) {
             s.img = {};
-            s.visible = load_grp_crx(name, &s.img, nullptr);
+            char marker = 0;
+            std::string asset = name;
+            s.visible = load_grp_crx(asset, &s.img, nullptr);
+            if (!s.visible && dc4::is_dc1_fandisk_dialect(mes_.dialect) &&
+                !asset.empty() && (asset.back() == '@' || asset.back() == '*')) {
+                marker = asset.back();
+                asset.pop_back();
+                s.visible = load_grp_crx(asset, &s.img, nullptr);
+            }
+            if (s.visible && marker) {
+                for (size_t i = 0; i < s.img.rgba.size(); i += 4) {
+                    if (!s.img.rgba[i + 3]) continue;
+                    if (marker == '@') {
+                        for (int ch = 0; ch < 3; ++ch) s.img.rgba[i + ch] = uint8_t(s.img.rgba[i + ch] * 3 / 4);
+                        s.img.rgba[i + 2] = uint8_t(std::min(255, int(s.img.rgba[i + 2]) + 16));
+                    } else if (marker == '*') {
+                        for (int ch = 0; ch < 3; ++ch) s.img.rgba[i + ch] = uint8_t(s.img.rgba[i + ch] * 7 / 8);
+                    }
+                }
+            }
             s.image = s.visible ? name : std::string{};
         } else {
             s.visible = true;
@@ -4228,7 +4412,7 @@ void SceneRunner::set_sprite_transform(uint16_t scale_pct, uint16_t x, uint16_t 
 void SceneRunner::prepare_classic_transition(int mode) {
     if (!dcpc_menu_exit_) {
         compose_scene();
-        if (mes_.dialect == dc4::MesDialect::DCPC && mode != 2 && mode != 14 && !dc2pc_scene_buttons_.empty()) {
+        if (dc4::is_dc1_dialect(mes_.dialect) && mode != 2 && mode != 14 && !dc2pc_scene_buttons_.empty()) {
             for (const auto& button : dc2pc_scene_buttons_) {
                 for (const auto& chip : button.layers[0]) {
                     if (chip.sheet == 0 && chip.src_x == chip.dst_x && chip.src_y == chip.dst_y) continue;
@@ -4285,7 +4469,7 @@ void SceneRunner::start_dc2pc_transition(int mode) {
     if (mode == 14) mode = 2;
     if (mode != 0 && mode != 1 && mode != 2 && mode != 5 && mode != 10 && mode != 12) return;
     prepare_classic_transition(mode);
-    const bool dcpc = mes_.dialect == dc4::MesDialect::DCPC;
+    const bool dcpc = dc4::is_dc1_dialect(mes_.dialect);
     if (!animation_enabled_ || !effects_enabled_ || mode >= 5 ||
             (dcpc && !visual_effects_enabled_)) {
         finish_dc2pc_transition();
@@ -4377,7 +4561,7 @@ void SceneRunner::finish_dc2pc_transition() {
 
 void SceneRunner::draw_dc2pc_transition() {
     if (dc2pc_transition_active_ && dc2pc_transition_mode_ == 14) { draw_dc2ty_circles(); return; }
-    const bool dcpc = mes_.dialect == dc4::MesDialect::DCPC;
+    const bool dcpc = dc4::is_dc1_dialect(mes_.dialect);
     if (dcpc && dc2pc_transition_active_ &&
             (dc2pc_transition_mode_ == 3 || dc2pc_transition_mode_ == 4 || dc2pc_transition_mode_ == 6)) {
         draw_dcpc_screen_effect();
@@ -4426,7 +4610,7 @@ bool SceneRunner::start_dc2ty_title_exit(const std::vector<uint8_t>& outgoing, i
 }
 
 bool SceneRunner::start_dcpc_menu_exit(const std::vector<uint8_t>& outgoing, DcpcMenuExit effect) {
-    if (mes_.dialect != dc4::MesDialect::DCPC || outgoing.size() != frame_.size() ||
+    if (!dc4::is_dc1_dialect(mes_.dialect) || outgoing.size() != frame_.size() ||
         dc2pc_transition_active_ || !animation_enabled_ || !effects_enabled_ || !visual_effects_enabled_) return false;
     dcpc_menu_exit_ = true;
     // The host draws black before showing the next screen. Keep the script's
@@ -4475,7 +4659,7 @@ void SceneRunner::blend_classic_crossfade() {
 
 bool SceneRunner::start_dc2ty_transition(int mode, int parameter) {
     if (mode != 13 && mode != 14 && mode != 20) return false;
-    const bool dcpc = mes_.dialect == dc4::MesDialect::DCPC;
+    const bool dcpc = dc4::is_dc1_dialect(mes_.dialect);
     const bool break_from_center = dcpc && parameter == 6;
     const bool sc_sparkle = mes_.version == 0x3B69 && parameter == 9;
     const bool has_circles = parameter == 4 || parameter == 5 || break_from_center || sc_sparkle;
@@ -5435,7 +5619,7 @@ void SceneRunner::finish_animations(bool finish_screen_effect) {
 
 void SceneRunner::compose_scene() {
     if (scene_dirty_) {
-    const bool dcpc = mes_.dialect == dc4::MesDialect::DCPC;
+    const bool dcpc = dc4::is_dc1_dialect(mes_.dialect);
     std::fill(frame_.begin(), frame_.end(), 0);
     for (size_t i = 3; i < frame_.size(); i += 4) frame_[i] = 255;
     if (ds_screen_black_) {
@@ -5606,7 +5790,7 @@ void SceneRunner::compose_scene() {
             blit_chip(chip, alpha);
         }
     }
-    if (dc4::mes_uses_classic_dc2(mes_.dialect, mes_.version) || mes_.dialect == dc4::MesDialect::DCPC)
+    if (dc4::mes_uses_classic_dc2(mes_.dialect, mes_.version) || dc4::is_dc1_dialect(mes_.dialect))
         clip_dc2pc_viewport(frame_);
     scene_frame_ = frame_;
     scene_dirty_ = false;
@@ -5724,7 +5908,7 @@ void SceneRunner::draw(int reveal_chars) {
     if (credits_active_) { draw_credits(); return; }
     compose_scene();
     const bool dc2pc = dc4::mes_uses_classic_dc2(mes_.dialect, mes_.version);
-    const bool classic_presentation = dc2pc || mes_.dialect == dc4::MesDialect::DCPC;
+    const bool classic_presentation = dc2pc || dc4::is_dc1_dialect(mes_.dialect);
     const bool dc2dm = mes_.dialect == dc4::MesDialect::ClassicDM && mes_.version == 0x9D72;
     const bool dc2dm_trans = dc2dm || is_dc3pp_profile_ || dc4::is_dc3pp_version(mes_.version);
     if (dc2dm) draw_dc2dm_scene_controls();
@@ -5824,8 +6008,14 @@ void SceneRunner::draw(int reveal_chars) {
         draw_message_window(reveal_chars);
         if (dcpc_ui_ && wait_marker_ && !reviewing_dialogue() && !waiting_for_choice() &&
             (reveal_chars < 0 || size_t(reveal_chars) >= visible_text_length())) {
-            auto marker = kDcpcWaitMarker;
-            marker.src_y += (std::max(0, wait_frame_) % 8) * marker.h;
+            const int frame_idx = std::max(0, wait_frame_) % 8;
+            UiChip marker = kDcpcWaitMarker;
+            if (mes_.dialect == dc4::MesDialect::DCWS) {
+                marker.src_x = 552 + frame_idx * marker.w;
+                marker.src_y = 216;
+            } else {
+                marker.src_y += frame_idx * marker.h;
+            }
             blit_chip(marker, 255);
         }
         if (dc2dm_ui_ || is_dc3pp_profile_) draw_dc2dm_message_face();
@@ -5934,11 +6124,12 @@ void SceneRunner::draw(int reveal_chars) {
 void SceneRunner::draw_dcpc_sidebar_date() {
     const int month = variable(9, 0), day = variable(9, 1), weekday = variable(9, 2);
     if (month <= 0) return;
+    const int sheet = dc4::is_dc1_fandisk_dialect(mes_.dialect) ? 11 : 4;
     const auto chip = [&](int x, int y, int sx, int sy, int w, int h) {
-        blit_chip(UiChip{x, y, sx, sy, w, h, 4, true}, 255);
+        blit_chip(UiChip{x, y, sx, sy, w, h, sheet, true}, 255);
     };
-    blit_chip(UiChip{24, 8, 432, 304, 192, 32, 4, true}, 144);
-    if (month <= 6) chip(64, 16, 432 + month * 16, 360, 16, 24);
+    blit_chip(UiChip{24, 8, 432, 304, 192, 32, sheet, true}, 144);
+    if (month <= 9) chip(64, 16, 432 + month * 16, 360, 16, 24);
     if (day >= 0 && day <= 31) {
         if (day >= 10) chip(96, 16, 432 + day / 10 * 16, 360, 16, 24);
         chip(112, 16, 432 + day % 10 * 16, 360, 16, 24);
@@ -6292,7 +6483,7 @@ void SceneRunner::blit_chip(const UiChip& ch, int alpha) {
     const bool dc3_alpha = (dc4::is_dc3wy_version(mes_.version) || dc4::is_dc3dd_version(mes_.version)) &&
                            ch.sheet >= 128 && ch.sheet < 256;
     const bool ds_alpha = (dc4::is_dalsegno_version(mes_.version) && ch.sheet >= 128 && ch.sheet < 256) || dc3_alpha;
-    const bool background = mes_.dc2pc_story_controls && ch.sheet == 0;
+    const bool background = (mes_.dc2pc_story_controls || dc4::is_dc1_fandisk_dialect(mes_.dialect)) && ch.sheet == 0;
     const auto& images = background ? layers_ : sheets_;
     const int base_sheet = ds_alpha ? (ch.sheet & 127) : ch.sheet;
     auto it = images.find(background ? 1 : base_sheet);
@@ -6304,7 +6495,7 @@ void SceneRunner::blit_chip(const UiChip& ch, int alpha) {
     }
     if (it == images.end() || ch.w <= 0 || ch.h <= 0 || alpha <= 0) return;
     const Image& s = it->second;
-    const bool narrow_viewport = dc2pc_ui_ || mes_.dc2pc_story_controls || mes_.dialect == dc4::MesDialect::DCPC;
+    const bool narrow_viewport = dc2pc_ui_ || mes_.dc2pc_story_controls || dc4::is_dc1_dialect(mes_.dialect);
     const float scale = narrow_viewport ? 1.2f
         : (dc2dm_ui_ || mes_.dialect == dc4::MesDialect::ClassicDM || dc4::is_dc3_version(mes_.version)) ? 1.25f : 1.0f;
     const int dst_x = (narrow_viewport ? 160 : 0) + int(std::lround(ch.dst_x * scale));
@@ -6662,7 +6853,7 @@ std::u16string SceneRunner::visible_text() const {
     const bool translated = (mes_.dialect == dc4::MesDialect::ClassicDM || dc4::is_dc3_version(mes_.version)) &&
                             dc2dm_latin_text(sjis_to_utf16(current_line_));
     return display_text(current_line_, layout_.font_size, translated, is_dalsegno_profile_,
-                        mes_.dialect == dc4::MesDialect::DCPC).text;
+                        dc4::is_dc1_dialect(mes_.dialect)).text;
 }
 size_t SceneRunner::visible_text_length() const {
     auto text = visible_text();
@@ -6999,8 +7190,9 @@ void SceneRunner::draw_classic_choices() {
             if (state == 1) blit_chip(UiChip{136, y, 0, 458, 480, 40, 37, true}, 255);
         }
         if (!font_) continue;
-        const bool dm_latin = dc2dm_ui_ && dc2dm_latin_text(sjis_to_utf16(choices[i].text));
-        auto text = display_text(choices[i].text, 22, dm_latin).text;
+        const std::string raw_choice = dcpc_ui_ ? expand_dcpc_given_name(choices[i].text) : choices[i].text;
+        const bool dm_latin = dc2dm_ui_ && dc2dm_latin_text(sjis_to_utf16(raw_choice));
+        auto text = display_text(raw_choice, 22, dm_latin).text;
         if (dc4::is_latin()) std::replace(text.begin(), text.end(), u'\u3000', u' ');
         if ((dc2ty || dc2fl || dc2sc) && dc2ty_choice_text(&text)) {
             const int panel_width = int(std::lround(b.w / 1.2)), panel_height = int(std::lround(b.h / 1.2));
@@ -7021,7 +7213,8 @@ void SceneRunner::draw_classic_choices() {
         const int text_x = ui && ui->text_x ? ui->text_x : dc2dm_ui_ ? 312 : dcpc_ui_ ? 152 : 182;
         const int text_y = (ui && ui->text_y ? ui->text_y : dc2dm_ui_ ? 80 + int(i) * 60 : 204 + int(i) * 56) + offset_y;
         const double scale = dc2dm_ui_ ? 1.25 : 1.2;
-        const int width = std::max(1, int(std::lround(b.w / scale)) - (text_x - (dc2dm_ui_ ? 256 : 136)) - 8);
+        const int panel_left = dc2dm_ui_ ? 256 : int(std::lround((b.x - 160) / scale));
+        const int width = std::max(1, int(std::lround(b.w / scale)) - std::max(0, text_x - panel_left) - 8);
         int size = dc2dm_ui_ || dcpc_ui_ ? 22 : 28;
         const bool dm_proportional = dc2dm_ui_ && font_->is_pretendard_jp_bold();
         const bool fixed_grid = dc2dm_ui_ && !dm_proportional;
@@ -7233,7 +7426,7 @@ const UiButton* SceneRunner::dc2pc_button_at(int x, int y) const {
 }
 
 void SceneRunner::play_dcpc_button_voice(int x, int y) {
-    if (mes_.dialect != dc4::MesDialect::DCPC || !dc2pc_button_wait_ || sidebar_visible_) return;
+    if (!dc4::is_dc1_dialect(mes_.dialect) || !dc2pc_button_wait_ || sidebar_visible_) return;
     const auto* button = dc2pc_button_at(x, y);
     if (button && !button->system_voice.empty()) scene_audio_.play_system_voice(button->system_voice);
 }
@@ -7374,6 +7567,18 @@ void SceneRunner::retain_dcpc_config_controls() {
 }
 
 bool SceneRunner::configure_dcpc_slider(UiButton& button, const UiChip& chip, int kind) {
+    if (dc4::is_dc1_fandisk_dialect(mes_.dialect)) {
+        switch (kind) {
+        case 20: kind = 5; break;
+        case 21: kind = 7; break;
+        case 22: kind = 2; break;
+        case 23: kind = 6; break;
+        case 24: button.layers[0].push_back(chip); return true;
+        case 25: kind = 4; break;
+        case 26: kind = 3; break;
+        default: break;
+        }
+    }
     if (kind == 3 || kind == 4) {
         button.layers[kind - 2].push_back(chip);
         return true;

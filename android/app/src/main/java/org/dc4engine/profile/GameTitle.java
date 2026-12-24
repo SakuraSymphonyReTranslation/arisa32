@@ -37,7 +37,7 @@ public final class GameTitle {
     };
     private static final Pattern DA_CAPO_II = Pattern.compile("(?:^|[\\W_])(?:ii|2)(?:$|[\\W_])");
     private static final Pattern MULTI_SPACE = Pattern.compile("\\s+");
-    private static final String[] SCRIPT_PROFILES = {"dcpc", "dc2sc", "dc2pc", "dc2ty", "dc2fl", "dc2dm"};
+    private static final String[] SCRIPT_PROFILES = {"dcpc", "dcws", "dcsv", "dc2sc", "dc2pc", "dc2ty", "dc2fl", "dc2dm"};
 
     private static final GameTitle[] TITLES = {
             DC4PH,

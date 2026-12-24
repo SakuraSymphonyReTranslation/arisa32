@@ -21,6 +21,8 @@ bool MesStream::next(MesCommand* out) {
     out->dc2sc = profile_.id == MesProfileId::DC2SC;
     out->dc2dm = profile_.id == MesProfileId::ClassicDM;
     out->dcpc = profile_.id == MesProfileId::DCPC;
+    out->dcws = profile_.id == MesProfileId::DCWS;
+    out->dcsv = profile_.id == MesProfileId::DCSV;
     out->dsif = profile_.id == MesProfileId::DalSegnoInFuture;
     out->ds = profile_.id == MesProfileId::DalSegno ||
               profile_.id == MesProfileId::DalSegnoAllAge || out->dsif;
@@ -188,7 +190,7 @@ static uint8_t canonical_dc3pp_raw_op(uint8_t op) {
 }
 
 MesCommand mes_engine_command(const MesCommand& raw) {
-    if (!raw.classic_dc2() && !raw.dc2dm && !raw.dcpc && !raw.ds && !raw.dc3()) return raw;
+    if (!raw.classic_dc2() && !raw.dc2dm && !raw.dc1() && !raw.ds && !raw.dc3()) return raw;
     MesCommand c = raw;
     c.raw_op = raw.dsif ? canonical_ds_raw_op(raw.op)
              : raw.dc3pp ? canonical_dc3pp_raw_op(raw.op)
@@ -203,6 +205,8 @@ MesCommand mes_engine_command(const MesCommand& raw) {
                                    : raw.ds ? mes_opcode_profile(MesDialect::Modern, kDalSegnoMesVersion)
                                    : raw.dc2dm ? mes_opcode_profile(MesDialect::ClassicDM, 0x9D72)
                                    : raw.dcpc ? mes_opcode_profile(MesDialect::DCPC, kDcpcMesVersion)
+                                   : raw.dcws ? mes_opcode_profile(MesDialect::DCWS, kDcwsMesVersion)
+                                   : raw.dcsv ? mes_opcode_profile(MesDialect::DCSV, kDcsvMesVersion)
                                    : mes_opcode_profile(MesDialect::ClassicDC2, classic_ver);
     const auto& opcode = profile.opcodes[raw.op];
     c.op = opcode_byte(Opcode::UNKNOWN);
@@ -227,9 +231,9 @@ MesCommand mes_engine_command(const MesCommand& raw) {
         break;
     default: break;
     }
-    if (c.dcpc && c.opcode() == Opcode::MOVIE && c.str.compare(0, 8, "advdata\\") == 0)
+    if (c.dc1() && c.opcode() == Opcode::MOVIE && c.str.compare(0, 8, "advdata\\") == 0)
         c.str.erase(0, 8);
-    if (c.dcpc && (c.opcode() == Opcode::VOICE || raw.op == 0x3E)) {
+    if (c.dc1() && (c.opcode() == Opcode::VOICE || (c.dcpc && raw.op == 0x3E) || (c.dc1_fandisk() && raw.op == 0x40))) {
         if (c.str == "--") c.str = "-";
         if (c.str.size() >= 4 && std::equal(c.str.end() - 4, c.str.end(), ".wav",
                 [](unsigned char left, char right) { return std::tolower(left) == right; }))

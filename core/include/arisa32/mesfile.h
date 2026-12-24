@@ -18,6 +18,8 @@ enum class MesDialect {
     ClassicDM,  // DC2DM (6-byte label table, version 0x009D72, pos=3)
     Modern,     // DC3, DC4, DC4PH (6-byte label table, pos=3)
     DCPC,
+    DCWS,       // D.C. White Season (4-byte label table, 0x656C / 0x005C)
+    DCSV,       // D.C. Summer Vacation (4-byte label table, 0x636C)
 };
 
 struct MesFile {

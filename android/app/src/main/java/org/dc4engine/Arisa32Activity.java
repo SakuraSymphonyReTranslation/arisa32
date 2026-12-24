@@ -436,7 +436,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     }
 
     private static boolean usesDcpcSaveData(GameLibrary.Entry game) {
-        return DcPlusCommunicationProfile.ID.equals(game.profile().getId());
+        return DcPlusCommunicationProfile.isFamily(game.profile().getId());
     }
 
     private static File gamePath(GameLibrary.Entry game) {
@@ -473,8 +473,10 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
             SaveArchive.recover(target);
             if (target != null && !target.isDirectory()) target.mkdir();
             if (!isDirectoryWritable(target)) throw new IOException("Cannot access save folder: " + target);
-            String error = dc4MigrateDcpcSaves(gamePath.getAbsolutePath(), target.getAbsolutePath(), internalDir.getAbsolutePath());
-            if (!error.isEmpty()) throw new IOException(error);
+            if (DcPlusCommunicationProfile.ID.equals(game.profile().getId())) {
+                String error = dc4MigrateDcpcSaves(gamePath.getAbsolutePath(), target.getAbsolutePath(), internalDir.getAbsolutePath());
+                if (!error.isEmpty()) throw new IOException(error);
+            }
             return target;
         }
 
@@ -1520,7 +1522,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                 break;
             case ":aatitle":
                 String profileId = currentProfile().getId();
-                if (!"dc2dm".equals(profileId) && !"dcpc".equals(profileId)) dc4CloseSidebarImmediately();
+                if (!"dc2dm".equals(profileId) && !DcPlusCommunicationProfile.isFamily(profileId)) dc4CloseSidebarImmediately();
                 autoMode=skipMode=false;handleOriginalAction(dc4RequestConfirm("title"));
                 break;
             case ":n":
@@ -1755,7 +1757,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
 
     private void openBacklog() {
         autoMode = skipMode = false;
-        if ("dcpc".equals(currentProfile().getId())) {
+        if (isDcpc()) {
             dc4BrowseDialogue(-1);
             return;
         }
@@ -1804,7 +1806,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     private void openSlots(boolean loading) {
         if (!dc4SaveLoadAllowed()) return;
         final long started = android.os.SystemClock.elapsedRealtime();
-        slotsFromSidebar = "dcpc".equals(currentProfile().getId()) && dc4SidebarVisible();
+        slotsFromSidebar = isDcpc() && dc4SidebarVisible();
         dc4CloseSidebarImmediately();
         autoMode = false;
         skipMode = false;
@@ -1828,7 +1830,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
 
     private boolean hasNativeSidebar() {
         String id = currentProfile().getId();
-        return "dcpc".equals(id) || "dc2pc".equals(id) || "dc2sc".equals(id) || "dc2dm".equals(id)
+        return DcPlusCommunicationProfile.isFamily(id) || "dc2pc".equals(id) || "dc2sc".equals(id) || "dc2dm".equals(id)
                 || "dc2ty".equals(id) || "dc2fl".equals(id)
                 || DalSegnoProfile.isFamily(id) || Dc3Profile.isFamily(id);
     }
@@ -2070,7 +2072,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
             final String error = dc4SaveWithIcon(file.getAbsolutePath(), characterIcon);
             if (!error.isEmpty()) { notifyUser(error); return; }
             try (FileOutputStream out = new FileOutputStream(file.getAbsolutePath() + ".icon")) {
-                final int iconCount = "dcpc".equals(currentProfile().getId()) ? 18 : 16;
+                final int iconCount = isDcpc() ? 18 : 16;
                 final int icon = characterIcon >= 0 && characterIcon < iconCount ? characterIcon : -1;
                 out.write(Integer.toString(icon).getBytes(StandardCharsets.UTF_8));
             } catch (IOException errorWritingIcon) { Log.w(TAG,"save icon unavailable",errorWritingIcon); }
@@ -2123,7 +2125,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     }
 
     private void updateLatestSlot() {
-        if ("dcpc".equals(currentProfile().getId()) && pickerLatestCopy != null && pickerLatestCopy.isFile()) {
+        if (isDcpc() && pickerLatestCopy != null && pickerLatestCopy.isFile()) {
             pickerLatestFile = pickerLatestCopy;
             return;
         }
@@ -2170,7 +2172,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                 catch(NumberFormatException ignored) {}
             }
         }
-        final String dcpcPath = occupied && "dcpc".equals(currentProfile().getId())
+        final String dcpcPath = occupied && isDcpc()
                 ? file.getAbsolutePath() : null;
         dc4SlotInfo(index, occupied, timestamp, excerpt, thumbnail, icon, dcpcPath);
         if(thumbnail!=null)thumbnail.recycle();
@@ -3700,7 +3702,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     }
 
     private boolean isDcpc() {
-        return org.dc4engine.profile.DcPlusCommunicationProfile.ID.equals(currentProfile().getId());
+        return org.dc4engine.profile.DcPlusCommunicationProfile.isFamily(currentProfile().getId());
     }
 
     private boolean isDalSegno() {
@@ -3732,7 +3734,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     }
     private boolean supportsVisualEffects(String id) {
         if (isDc4DisplaySettings(id)
-                || org.dc4engine.profile.DcPlusCommunicationProfile.ID.equals(id)
+                || org.dc4engine.profile.DcPlusCommunicationProfile.isFamily(id)
                 || DalSegnoProfile.isFamily(id)
                 || Dc3Profile.isFamily(id)) return true;
         return org.dc4engine.profile.Dc2PlusCommunicationProfile.ID.equals(id)

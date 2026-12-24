@@ -489,6 +489,27 @@ bool is_dcpc_game(const std::string& data_dir) {
     return has_classic_mes_version(main, kDcpcMesVersion);
 }
 
+bool is_dcws_game(const std::string& data_dir) {
+    if (data_dir.empty()) return false;
+    const auto main = case_path(case_path(absolute_path(data_dir), "MES"), "main.mes");
+    return has_classic_mes_version(main, kDcwsMesVersion) ||
+           has_classic_mes_version(main, kDcwsXmasMesVersion);
+}
+
+bool is_dcsv_game(const std::string& data_dir) {
+    if (data_dir.empty()) return false;
+    const auto main = case_path(case_path(absolute_path(data_dir), "MES"), "main.mes");
+    return has_classic_mes_version(main, kDcsvMesVersion);
+}
+
+bool is_dc1_fandisk_game(const std::string& data_dir) {
+    return is_dcws_game(data_dir) || is_dcsv_game(data_dir);
+}
+
+bool is_dc1_game(const std::string& data_dir) {
+    return is_dcpc_game(data_dir) || is_dc1_fandisk_game(data_dir);
+}
+
 bool is_dc2fl_game(const std::string& data_dir) {
     if (data_dir.empty()) return false;
     const auto mes = case_path(absolute_path(data_dir), "MES");

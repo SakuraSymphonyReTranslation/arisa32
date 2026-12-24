@@ -59,13 +59,19 @@ bool decode_xpcm_pcm(const uint8_t* data, size_t size,
         info.data_size > size - info.header_size) return false;
     const uint8_t* payload = data + info.header_size;
     size_t length = info.data_size;
-    if (info.codec == XpcmCodec::CircusVq) {
+    if (info.codec == XpcmCodec::CircusVq || info.codec == XpcmCodec::CircusVqLz) {
         if (info.format_tag != 1 || !info.sample_rate ||
             (info.channels != 1 && info.channels != 2) || info.bits != 16 ||
             info.block_align != info.channels * 2 ||
-            info.decoded_pcm_size % (info.channels * 2) != 0 ||
-            !decode_circus_vq(payload, length, info.decoded_pcm_size, info.compression_flags, out))
+            info.decoded_pcm_size % (info.channels * 2) != 0)
             return false;
+        const bool ok = info.codec == XpcmCodec::CircusVqLz
+            ? decode_circus_vq_lz(payload, length, info.decoded_pcm_size, info.compression_flags, out)
+            : decode_circus_vq(payload, length, info.decoded_pcm_size, info.compression_flags, out);
+        if (!ok) {
+            out->clear();
+            return false;
+        }
         *rate = info.sample_rate;
         *channels = info.channels;
         return true;

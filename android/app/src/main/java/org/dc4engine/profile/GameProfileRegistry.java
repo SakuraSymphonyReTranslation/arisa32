@@ -13,6 +13,8 @@ public final class GameProfileRegistry {
     private static final Dc3Profile DC3DD_PROFILE = new Dc3Profile(Dc3Profile.Edition.DREAM_DAYS);
     private static final Dc4Profile DC4_PROFILE = new Dc4Profile();
     private static final DcPlusCommunicationProfile DCPC_PROFILE = new DcPlusCommunicationProfile();
+    private static final DcwsProfile DCWS_PROFILE = new DcwsProfile();
+    private static final DcsvProfile DCSV_PROFILE = new DcsvProfile();
     private static final Dc2PlusCommunicationProfile DC2PC_PROFILE = new Dc2PlusCommunicationProfile();
     private static final Dc2SpringCelebrationProfile DC2SC_PROFILE = new Dc2SpringCelebrationProfile();
     private static final Dc2ToYouProfile DC2TY_PROFILE = new Dc2ToYouProfile();
@@ -30,6 +32,8 @@ public final class GameProfileRegistry {
         DC3WY_PROFILE,
         DC3DD_PROFILE,
         DCPC_PROFILE,
+        DCWS_PROFILE,
+        DCSV_PROFILE,
         DC2SC_PROFILE,
         DC2PC_PROFILE,
         DC2TY_PROFILE,
@@ -103,6 +107,8 @@ public final class GameProfileRegistry {
         set.addAll(DC4PH_PROFILE.getStandardScanPaths());
         set.addAll(DC4_PROFILE.getStandardScanPaths());
         set.addAll(DCPC_PROFILE.getStandardScanPaths());
+        set.addAll(DCWS_PROFILE.getStandardScanPaths());
+        set.addAll(DCSV_PROFILE.getStandardScanPaths());
         set.addAll(DC2PC_PROFILE.getStandardScanPaths());
         set.addAll(DC2SC_PROFILE.getStandardScanPaths());
         set.addAll(DC2TY_PROFILE.getStandardScanPaths());

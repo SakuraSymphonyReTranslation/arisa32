@@ -296,7 +296,7 @@ fs::path save_directory(const std::string& data, const std::string& overlay = {}
     if (const char* env = save_directory_override()) return fs::absolute(env);
     if (!data.empty()) {
         const fs::path data_path(data);
-        if (dc4::is_dcpc_game(data)) return dcpc_save_directory(data_path);
+        if (dc4::is_dc1_game(data)) return dcpc_save_directory(data_path);
         if (dc4::dalsegno_game_version(data) == dc4::kDalSegnoAllAgeMesVersion) {
             const auto patch = fs::u8path(overlay);
             const bool local_patch = !patch.empty() &&
@@ -380,7 +380,7 @@ bool is_original_save_directory(const fs::path& directory, const std::string& da
 
 bool engine_save_directory_allowed(const fs::path& directory, const std::string& data) {
     if (!is_original_save_directory(directory, data)) return true;
-    if (dc4::is_dcpc_game(data)) return true;
+    if (dc4::is_dc1_game(data)) return true;
     dc4::MesFile main_script;
     return main_script.load_file(dc4::resolve_asset((fs::path(data) / "MES/main.mes").string())) &&
         !dc4::native_save_prefix(main_script.version).empty();
@@ -564,7 +564,7 @@ struct SaveSlots {
             }
         }
         if (version == 0x5F69) read_ty_metadata(path, &entry);
-        const bool dcpc = version == dc4::kDcpcMesVersion;
+        const bool dcpc = dc4::is_dc1_version(version);
         if (dcpc) {
             auto metadata = dc4scene::read_dcpc_save_metadata(path.string());
             entry.character_icon = metadata.character_icon;
@@ -743,7 +743,7 @@ int run(const Options& o) {
         fprintf(stderr, "A Japanese font is required. Install MS Gothic or pass --font FILE.\n"); return 1;
     }
     const bool scripted_dalsegno = dc4::is_dalsegno_game(data) || dc4::is_dalsegno_in_future_game(data) || dc4::is_dc3_game(data);
-    const bool scripted_dcpc = dc4::is_dcpc_game(data);
+    const bool scripted_dcpc = dc4::is_dc1_game(data);
     if (!scripted_dcpc && !system_menu.load(data, &err) && !scripted_dalsegno) {
         fprintf(stderr, "System menus: %s\n", err.c_str()); return 1;
     }
@@ -754,7 +754,7 @@ int run(const Options& o) {
     fs::path profile_dir;
     try {
         profile_dir = save_directory(data, overlay);
-        if (scripted_dcpc && o.shot.empty() && !save_directory_override())
+        if (dc4::is_dcpc_game(data) && o.shot.empty() && !save_directory_override())
             dc4::migrate_dcpc_saves(fs::u8path(data), profile_dir);
     } catch (const std::exception& failure) {
         fprintf(stderr, "Save directory: %s\n", failure.what());
@@ -869,7 +869,7 @@ int run(const Options& o) {
             const std::string directory = profile_allowed ? profile_dir.u8string() : "";
             rebuilt->load_dcpc_given_name(directory);
             rebuilt->load_dcpc_system_voice(directory);
-            if (!rebuilt->load_dcpc_gallery_progress(directory, &err))
+            if (dc4::is_dcpc_game(data) && !rebuilt->load_dcpc_gallery_progress(directory, &err))
                 fprintf(stderr, "D.C.P.C. gallery: %s\n", err.c_str());
         }
         if (system_menu.loaded()) system_menu.initialize_scene(*rebuilt,replay);
@@ -918,8 +918,9 @@ int run(const Options& o) {
         const bool direct_menu = scripted_dcpc && o.scene.empty() && (!o.shot.empty() || o.config);
         const std::string initial = o.scene.empty()
             ? ((scripted_dcpc && !direct_menu) ? "start.mes" : "main.mes") : o.scene;
+        const char* direct_entry = dc4::is_dcws_game(data) ? "maininit" : "menu0";
         scene = build_scene(initial, o.line, o.shot.empty() || o.effect_ms >= 0, &backlog,
-                            direct_menu ? "menu0" : "");
+                            direct_menu ? direct_entry : "");
         if (!scene) return 1;
         if (o.config || o.panel == "config") {
             const bool opened = scripted_dcpc ? scene->open_dcpc_config() : scene->jump_to_label("config");
@@ -1571,9 +1572,10 @@ int run(const Options& o) {
         if (scene->handle_dacapo_action(tag) || scene->handle_dalsegno_action(tag)) return;
         if (!tag.empty() && tag[0] != ':') {
             const std::string target = tag;
-            if (scripted_dcpc && dc4::save_lower(scene->script_name()) == "main.mes") {
+            const auto lower_script = dc4::save_lower(scene->script_name());
+            if (scripted_dcpc && (lower_script == "main.mes" || lower_script == "sinariomenu.mes")) {
                 if (target == "load") { open_slots(true, true); return; }
-                if (target == "exit") { prompt_quit(); return; }
+                if (target == "exit" || target == "endgame") { prompt_quit(); return; }
             }
             if (target == scene->dalsegno_back_action() && scene->resume_dalsegno_config()) { reset_line(); return; }
             if (scene->has_label(target)) {

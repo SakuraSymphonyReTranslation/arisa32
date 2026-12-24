@@ -740,6 +740,9 @@ private:
     bool capture_dcpc_pc_save(std::vector<uint8_t>* bytes, std::string* error,
                               int icon = -1, const dc4::MesCommand* autosave = nullptr);
     bool restore_dcpc_pc_save(const std::vector<uint8_t>& bytes, std::string* error);
+    bool capture_dc1_fandisk_pc_save(std::vector<uint8_t>* bytes, std::string* error,
+                                     int icon = -1, const dc4::MesCommand* autosave = nullptr);
+    bool restore_dc1_fandisk_pc_save(const std::vector<uint8_t>& bytes, std::string* error);
     void set_dcpc_story_date(bool use_script_date);
     void track_dcpc_checkpoint(const dc4::MesCommand& marker);
     void stage_dcpc_autosave(const dc4::MesCommand& marker);
@@ -749,6 +752,15 @@ private:
     void reset_restore_transients();
     bool dispatch_timing_command(const dc4::MesCommand& c);
     bool dispatch_dcpc_command(const dc4::MesCommand& c);
+    bool dispatch_dc1_fandisk_command(const dc4::MesCommand& c);
+    uint16_t dcpc_system_voice_index() const {
+        return mes_.dialect == dc4::MesDialect::DCWS ? 10 : kDcpcSystemVoiceIndex;
+    }
+    int dcpc_last_system_voice() const {
+        if (mes_.dialect == dc4::MesDialect::DCWS) return 10;
+        if (mes_.dialect == dc4::MesDialect::DCSV) return 19;
+        return kDcpcLastSystemVoice;
+    }
     static constexpr std::array<uint16_t, 3> kDcpcReplayRouteIndices{26, 31, 32};
     static constexpr std::array<uint16_t, 14> kDcpcClearIndices{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 58};
     struct DcpcGalleryProgress {

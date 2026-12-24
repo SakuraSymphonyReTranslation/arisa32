@@ -243,7 +243,7 @@ bool MesVm::restore_snapshot(const MesVmSnapshot& snapshot, std::string* err) {
         if (!snapshot_variable_valid(variable.first.first, variable.first.second, variable.second,
                                      mes_uses_classic_dc2(mes_->dialect, mes_->version),
                                      is_dalsegno_version(mes_->version) || is_dc3_version(mes_->version),
-                                     mes_->dialect == MesDialect::DCPC))
+                                     is_dc1_dialect(mes_->dialect)))
             return reject("MES VM snapshot contains an invalid variable bank, index, or value");
     }
 
@@ -262,7 +262,7 @@ bool MesVm::restore_snapshot(const MesVmSnapshot& snapshot, std::string* err) {
     if (snapshot.transferring && previous_opcode != Opcode::TRANSFER && previous_opcode != Opcode::TRANSFER_ALT)
         return reject("MES VM snapshot transfer is not positioned after a script-transfer command");
     if (snapshot.waiting_for_choice &&
-        (mes_->dialect == MesDialect::DCPC ? previous.op != 0x09 :
+        (is_dc1_dialect(mes_->dialect) ? previous.op != 0x09 :
          (previous_opcode != Opcode::WAIT_INPUT && previous_opcode != Opcode::WAIT_INPUT_ALT) || previous.p1 != 0))
         return reject("MES VM snapshot choice wait is not positioned after a choice command");
     if (snapshot.ended && !(snapshot.pc > header_size && previous.opcode() == Opcode::END)
@@ -272,7 +272,7 @@ bool MesVm::restore_snapshot(const MesVmSnapshot& snapshot, std::string* err) {
     // Prepare allocations before changing live state. Do not replay variable
     // setters: aliases and future engine-service side effects must not fire.
     auto variables = snapshot.variables;
-    if (mes_->dialect == MesDialect::DCPC)
+    if (is_dc1_dialect(mes_->dialect))
         variables.erase({99, kDcpcVoiceIdleIndex});
     if(mes_->dialect==MesDialect::ClassicDM) {
         for(int i=0;i<=20;++i) {
@@ -414,7 +414,7 @@ int32_t MesVm::read_variable(uint16_t bank, uint16_t index) const {
     if (bank == 99 && index == 250 && bgm_playing_) {
         return bgm_playing_() ? 0 : 1;
     }
-    if (bank == 99 && mes_ && mes_->dialect == MesDialect::DCPC) {
+    if (bank == 99 && mes_ && is_dc1_dialect(mes_->dialect)) {
         if (index == kDcpcVoiceIdleIndex) return !(dcpc_voice_playing_ && dcpc_voice_playing_());
         if (index == kDcpcLocalHourIndex) return local_hour();
         if (index == kDcpcScreenEffectsIndex) {
@@ -441,7 +441,7 @@ int32_t MesVm::read_variable(uint16_t bank, uint16_t index) const {
         if (found == variables_.end()) return 1;
         return found->second;
     }
-    const int size = byte_bank_size(bank, dc2pc, mes_ && mes_->dialect == MesDialect::DCPC);
+    const int size = byte_bank_size(bank, dc2pc, mes_ && is_dc1_dialect(mes_->dialect));
     if (size && index >= size) return 0;
     if (dc2pc) {
         if (!size && bank != 99) return 0;
@@ -514,7 +514,7 @@ int32_t MesVm::read_variable(uint16_t bank, uint16_t index) const {
 }
 
 void MesVm::write_variable(uint16_t bank, uint16_t index, int32_t value) {
-    const bool dcpc = mes_ && mes_->dialect == MesDialect::DCPC;
+    const bool dcpc = mes_ && is_dc1_dialect(mes_->dialect);
     if (dcpc && bank == 99 && index == kDcpcVoiceIdleIndex) return;
     const bool dc2dm = mes_ && mes_->dialect == MesDialect::ClassicDM;
     if (dc2dm && bank == 10) { if (index <= 20) write_variable(100,index,value); return; }
@@ -713,7 +713,7 @@ bool MesVm::next(MesCommand* out) {
             break;  // host may set up the choice window here
         case Opcode::WAIT_INPUT:
         case Opcode::WAIT_INPUT_ALT:
-            if (!choices_.empty() && (!raw.dcpc || raw.op == 0x09)) {
+            if (!choices_.empty() && (!raw.dc1() || raw.op == 0x09)) {
                 waiting_for_choice_ = true;
                 return false;
             }

@@ -14,7 +14,7 @@ public final class SaveMetadata {
         try (RandomAccessFile in = new RandomAccessFile(file, "r")) {
             int header = Integer.reverseBytes(in.readInt());
             boolean dm = in.length() == 0x3FE0 && header == 0x3FE1;
-            boolean ty = in.length() == 0x2944 && header == 1;
+            boolean ty = (in.length() == 0x2944 || in.length() == 0x292C) && header == 1;
             boolean ds = in.length() == 0x11AF8;
             boolean wy = in.length() == 0x12C40;
             boolean dd = in.length() == 0x1531C;
@@ -35,7 +35,7 @@ public final class SaveMetadata {
     public static int characterIcon(File file) {
         if (file == null) return -1;
         try (RandomAccessFile in = new RandomAccessFile(file, "r")) {
-            if ((in.length() == 0x2944 || in.length() == 0x2B20)
+            if ((in.length() == 0x2944 || in.length() == 0x292C || in.length() == 0x2B20)
                     && Integer.reverseBytes(in.readInt()) == 1) {
                 in.seek(0x1388);
                 return in.readUnsignedByte();
@@ -60,7 +60,7 @@ public final class SaveMetadata {
             if (in.length() < 28) return "";
             byte[] magic = new byte[8];
             in.readFully(magic);
-            boolean ty = in.length() == 0x2944 && magic[0] == 1
+            boolean ty = (in.length() == 0x2944 || in.length() == 0x292C) && magic[0] == 1
                     && magic[1] == 0 && magic[2] == 0 && magic[3] == 0;
             int offset = dc2pc || ty ? 4 : 8;
             int limit = dc2pc || ty ? 128 : 160;

@@ -4031,6 +4031,145 @@ void dc3_identity_and_save_regressions(const fs::path& root) {
     }
 }
 
+void dc1_fandisk_native_save_regressions(const fs::path& root) {
+    struct Spec {
+        const char* name;
+        uint16_t version;
+        const char* prefix;
+        uint16_t voice_index;
+    };
+    const auto build_script = [](uint16_t version, const std::string& bg_name) {
+        std::vector<uint8_t> code{uint8_t(version & 0xFF), uint8_t(version >> 8)};
+        std::vector<uint32_t> labels;
+        auto push_str = [&](uint8_t op, const std::string& value) {
+            code.push_back(op);
+            code.insert(code.end(), value.begin(), value.end());
+            code.push_back(0);
+        };
+        auto push_enc = [&](uint8_t op, const std::string& value) {
+            code.push_back(op);
+            for (unsigned char ch : value) code.push_back(uint8_t(ch - 0x20));
+            code.push_back(0);
+        };
+        push_str(0x33, bg_name);
+        // Label 0: dialogue checkpoint
+        code.push_back(0x03); code.push_back(0); code.push_back(0);
+        labels.push_back(uint32_t(code.size()));
+        push_enc(0x4E, "Nemu");
+        push_enc(0x4F, "HELLO_DC1FD");
+        code.push_back(0x07); code.push_back(0); code.push_back(0);
+        // Label 1: choice checkpoint
+        code.push_back(0x04); code.push_back(1); code.push_back(0);
+        labels.push_back(uint32_t(code.size()));
+        code.push_back(0x08); code.push_back(1); code.push_back(0);
+        push_str(0x47, "opt1");
+        push_enc(0x50, "FIRST_OPT");
+        push_str(0x47, "opt2");
+        push_enc(0x50, "SECOND_OPT");
+        code.push_back(0x09); code.push_back(0); code.push_back(0);
+        push_str(0x38, "opt1");
+        code.push_back(0x03); code.push_back(2); code.push_back(0);
+        labels.push_back(uint32_t(code.size()));
+        push_enc(0x4F, "BRANCH_ONE");
+        code.push_back(0x07); code.push_back(0); code.push_back(0);
+        push_str(0x38, "opt2");
+        code.push_back(0x03); code.push_back(3); code.push_back(0);
+        labels.push_back(uint32_t(code.size()));
+        push_enc(0x4F, "BRANCH_TWO");
+        code.push_back(0x07); code.push_back(0); code.push_back(0);
+        code.push_back(0x00); code.push_back(0); code.push_back(0);
+
+        std::vector<uint8_t> file;
+        auto push_u32 = [&](uint32_t v) {
+            for (int i = 0; i < 4; ++i) file.push_back(uint8_t(v >> (i * 8)));
+        };
+        push_u32(uint32_t(labels.size()));
+        for (uint32_t off : labels) push_u32(off);
+        file.insert(file.end(), code.begin(), code.end());
+        return file;
+    };
+
+    for (const Spec& spec : {Spec{"dcws", dc4::kDcwsMesVersion, "DCWS", 10},
+                             Spec{"dcsv", dc4::kDcsvMesVersion, "DCSV", 85}}) {
+        const fs::path data = root / spec.name / "AdvData";
+        const fs::path saves = data / "SaveData";
+        fs::create_directories(saves);
+        write_image(data / "GRP/BG/testbg.CRX", 800, 600);
+        const auto story_bytes = build_script(spec.version, "BG\\testbg");
+        write_file(data / "MES/main.mes", story_bytes);
+        write_file(data / "MES/story01.mes", story_bytes);
+
+        // system01.dat (0x714 bytes) with custom given name + system voice.
+        std::vector<uint8_t> sys01(0x714, 0);
+        const std::string custom_name = "TestMC";
+        std::copy(custom_name.begin(), custom_name.end(), sys01.begin() + 0x5C);
+        sys01[0x70 + spec.voice_index] = 4;
+        write_file(saves / "system01.dat", sys01);
+
+        dc4scene::SceneRunner runner(data.string());
+        CHECK(runner.load_script((data / "MES/story01.mes").string()));
+        runner.load_dcpc_given_name(saves.string());
+        runner.load_dcpc_system_voice(saves.string());
+        CHECK(runner.dcpc_given_name() == custom_name);
+        CHECK(runner.variable(100, spec.voice_index) == 4);
+
+        CHECK(runner.advance_to_next_text());
+        CHECK(runner.speaker() == "Nemu" && runner.current_line() == "HELLO_DC1FD");
+        runner.set_variable(1, 5, 42);
+        if (spec.version == dc4::kDcsvMesVersion) {
+            runner.set_variable(9, 0, 7);
+            runner.set_variable(9, 1, 26);
+            runner.set_variable(9, 2, 1);
+        } else {
+            runner.set_variable(6, 10, 12);
+            runner.set_variable(6, 11, 24);
+        }
+
+        const fs::path slot1 = saves / (std::string(spec.prefix) + "02.dat");
+        const fs::path companion1 = saves / (std::string(spec.prefix) + "02.dat.arisa");
+        const fs::path latest = saves / (std::string(spec.prefix) + "01.dat");
+        const fs::path latest_companion = saves / (std::string(spec.prefix) + "01.dat.arisa");
+        CHECK(runner.save_state(slot1.string(), 3));
+        CHECK(fs::is_regular_file(slot1) && fs::file_size(slot1) == 0x292C);
+        CHECK(fs::is_regular_file(companion1));
+        CHECK(fs::is_regular_file(latest) && fs::file_size(latest) == 0x292C);
+        CHECK(fs::is_regular_file(latest_companion));
+
+        const auto meta = dc4scene::read_dcpc_save_metadata(slot1.string());
+        CHECK(meta.character_icon == 3);
+        CHECK(!meta.timestamp.empty());
+        CHECK(!meta.story_date.empty());
+
+        // Reload WITH .dat.arisa companion.
+        dc4scene::SceneRunner with_companion(data.string());
+        CHECK(with_companion.load_script((data / "MES/main.mes").string()));
+        CHECK(with_companion.load_state(slot1.string()));
+        CHECK(with_companion.current_line() == "HELLO_DC1FD" && with_companion.variable(1, 5) == 42);
+
+        // Delete .dat.arisa and reload PURE PC 0x292C .dat.
+        fs::remove(companion1);
+        dc4scene::SceneRunner pure_pc(data.string());
+        CHECK(pure_pc.load_script((data / "MES/main.mes").string()));
+        CHECK(pure_pc.load_state(slot1.string()));
+        CHECK(pure_pc.speaker() == "Nemu" && pure_pc.current_line() == "HELLO_DC1FD");
+        CHECK(pure_pc.variable(1, 5) == 42);
+
+        // Advance to choice, save pure PC + companion, delete companion, reload at choice.
+        CHECK(!pure_pc.advance_to_next_text());
+        CHECK(pure_pc.waiting_for_choice() && pure_pc.choices().size() == 2);
+        const fs::path slot2 = saves / (std::string(spec.prefix) + "03.dat");
+        CHECK(pure_pc.save_state(slot2.string(), 5));
+        CHECK(fs::file_size(slot2) == 0x292C);
+        fs::remove(saves / (std::string(spec.prefix) + "03.dat.arisa"));
+        dc4scene::SceneRunner choice_pc(data.string());
+        CHECK(choice_pc.load_script((data / "MES/main.mes").string()));
+        CHECK(choice_pc.load_state(slot2.string()));
+        CHECK(choice_pc.waiting_for_choice() && choice_pc.choices().size() == 2);
+        CHECK(choice_pc.choose(1) && choice_pc.advance_to_next_text());
+        CHECK(choice_pc.current_line() == "BRANCH_TWO");
+    }
+}
+
 int main(int argc, char** argv) {
     try {
         const fs::path root = fs::current_path() / "scene-test-data" /
@@ -4092,6 +4231,7 @@ int main(int argc, char** argv) {
         dcpc_title_transition_regression(root / "dcpc-title-transition");
         dcpc_petal_regression(root / "dcpc-petals");
         dcpc_config_panel_regression(root / "dcpc-config-panel");
+        dc1_fandisk_native_save_regressions(root / "dc1-fandisk-saves");
         sakuramusubi_text_regressions(root);
         if (const char* data = std::getenv("DC2DM_DATA")) dc2dm_game_regressions(data, root);
         if (argc > 1) game_round_trip(argv[1], root);

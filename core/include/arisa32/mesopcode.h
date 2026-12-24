@@ -5,7 +5,7 @@
 namespace dc4 {
 
 enum class CmdKind { Nop, Param2, ParamStr, Str, Text, Words4 };
-enum class MesProfileId { Modern, ClassicDC2, ClassicDM, DC2PC, DC2TY, DC2FL, DC2SC, DalSegno, DalSegnoInFuture, DCPC, DalSegnoAllAge, DC3PP, DC3WY, DC3DD };
+enum class MesProfileId { Modern, ClassicDC2, ClassicDM, DC2PC, DC2TY, DC2FL, DC2SC, DalSegno, DalSegnoInFuture, DCPC, DCWS, DCSV, DalSegnoAllAge, DC3PP, DC3WY, DC3DD };
 enum class OperandTransform { None, ButtonSource, StaticState, ByteAudio };
 
 // Values are shared engine service IDs. Operand kind still matters for legacy
@@ -130,6 +130,27 @@ struct MesOpcodeProfile {
 
 const MesOpcodeProfile& mes_opcode_profile(MesDialect dialect, uint32_t version = 0);
 constexpr uint32_t kDcpcMesVersion = 0x2163;
+constexpr uint32_t kDcwsMesVersion = 0x656C;
+constexpr uint32_t kDcwsXmasMesVersion = 0x005C;
+constexpr uint32_t kDcsvMesVersion = 0x636C;
+inline bool is_dcws_version(uint32_t version) {
+    return version == kDcwsMesVersion || (version & 0xFFu) == kDcwsXmasMesVersion;
+}
+inline bool is_dcsv_version(uint32_t version) {
+    return version == kDcsvMesVersion;
+}
+inline bool is_dc1_fandisk_version(uint32_t version) {
+    return is_dcws_version(version) || is_dcsv_version(version);
+}
+inline bool is_dc1_version(uint32_t version) {
+    return version == kDcpcMesVersion || is_dc1_fandisk_version(version);
+}
+inline bool is_dc1_fandisk_dialect(MesDialect dialect) {
+    return dialect == MesDialect::DCWS || dialect == MesDialect::DCSV;
+}
+inline bool is_dc1_dialect(MesDialect dialect) {
+    return dialect == MesDialect::DCPC || is_dc1_fandisk_dialect(dialect);
+}
 constexpr uint32_t kDalSegnoMesVersion = 0x9F9A;
 constexpr uint32_t kDalSegnoAllAgeMesVersion = 0xA29A;
 constexpr uint32_t kDalSegnoInFutureMesVersion = 0xA1A1;

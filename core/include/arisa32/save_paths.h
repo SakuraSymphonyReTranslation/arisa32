@@ -27,6 +27,8 @@ inline bool is_classic_dc2_version(uint32_t version) {
 }
 inline std::string native_save_prefix(uint32_t version) {
     if (version == kDcpcMesVersion) return "dcpc";
+    if (is_dcws_version(version)) return "DCWS";
+    if (is_dcsv_version(version)) return "DCSV";
     if (version == 0x5F69) return "dc2ty";
     if (version == 0x9969) return "DC2PC";
     if (version == 0x9C69) return "DC2FL";
@@ -67,7 +69,7 @@ inline bool dc3_save_name_matches(const std::string& filename, uint32_t version)
 // DC2PC/TY/FL have quick 00, latest-copy 01, then three regular rows on page 1
 // and five rows per later page, with an eight-record page stride.
 inline int native_save_number(uint32_t version,int logical) {
-    if(version==kDcpcMesVersion)return logical+1;
+    if(is_dc1_version(version))return logical+1;
     if(version==0x9D72 || is_dc3pp_version(version))return logical==0 ? 1 : logical+3;
     if(!is_classic_dc2_version(version))return logical+2;
     if(logical==0)return 0;
@@ -84,7 +86,7 @@ inline int save_slot_number(const std::string& filename, uint32_t version) {
     const auto digits=name.substr(legacy?4:prefix.size(),name.size()-(legacy?11:prefix.size()+4));
     if(digits.empty() || digits.size()>3 || !std::all_of(digits.begin(),digits.end(),[](unsigned char c){return std::isdigit(c)!=0;})) return -1;
     int logical=std::stoi(digits);
-    if(native && version==kDcpcMesVersion) {
+    if(native && is_dc1_version(version)) {
         return digits.size()==2 && logical>=1 && logical<=kDcpcManualSaveCount+1 ? logical-1 : -1;
     } else if(native && is_classic_dc2_version(version)) {
         const int physical=logical;
@@ -108,7 +110,7 @@ inline std::filesystem::path save_named_target(const std::filesystem::path& dire
 }
 inline std::filesystem::path save_target(const std::filesystem::path& directory, uint32_t version, int logical) {
     const auto prefix=native_save_prefix(version);
-    if(prefix.empty() || (version==kDcpcMesVersion && logical>kDcpcManualSaveCount))
+    if(prefix.empty() || (is_dc1_version(version) && logical>kDcpcManualSaveCount))
         return save_named_target(directory, logical==0?"quicksave.dc4sav":"slot"+std::to_string(logical)+".dc4sav");
     std::ostringstream out;
     out<<prefix<<std::setw(2)<<std::setfill('0')<<native_save_number(version,logical)<<".dat";
@@ -124,7 +126,8 @@ inline int64_t dc2ty_save_minute(const std::filesystem::path& path, std::filesys
     const auto fallback = std::chrono::duration_cast<std::chrono::minutes>(
         (modified - std::filesystem::file_time_type::clock::now() + std::chrono::system_clock::now()).time_since_epoch()).count();
     std::ifstream in(path,std::ios::binary|std::ios::ate);
-    if (in.tellg() != 0x2944) return fallback;
+    const auto file_size = in.tellg();
+    if (file_size != 0x2944 && file_size != 0x292C) return fallback;
     std::array<unsigned char,4> header{};
     in.seekg(0); in.read(reinterpret_cast<char*>(header.data()),header.size());
     if (header != std::array<unsigned char,4>{1,0,0,0}) return fallback;
@@ -143,7 +146,7 @@ inline int64_t dc2ty_save_minute(const std::filesystem::path& path, std::filesys
 inline std::filesystem::path latest_save(const std::filesystem::path& directory, uint32_t version) {
     std::array<std::filesystem::path,101> native{},legacy{};
     std::error_code ec;
-    if(version==kDcpcMesVersion) {
+    if(is_dc1_version(version)) {
         const auto copy = save_target(directory, version, 0);
         if(std::filesystem::is_regular_file(copy, ec)) return copy;
         ec.clear();
@@ -176,7 +179,7 @@ inline std::filesystem::path latest_save(const std::filesystem::path& directory,
     return result;
 }
 inline std::filesystem::path auto_save_target(const std::filesystem::path& directory, uint32_t version) {
-    if(version==kDcpcMesVersion) return save_named_target(directory, "dcpc00.dat");
+    if(is_dc1_version(version)) return save_named_target(directory, native_save_prefix(version) + "00.dat");
     if(version==0x9D72) return save_named_target(directory, "DC2DM02.dat");
     if(is_dc3pp_version(version)) return save_named_target(directory, "DC3PP02.dat");
     if(is_dalsegno_version(version) || is_dc3_version(version)) return save_named_target(directory, native_save_prefix(version) + "01.dat");

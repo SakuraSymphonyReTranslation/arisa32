@@ -489,7 +489,8 @@ bool SceneAudio::dispatch(const MesCommand& c) {
         if (extension) return true;
     }
     if (c.kind == CmdKind::Param2 &&
-        (((c.dc2dm || c.ds || c.dc3()) && c.raw_op == 0x06) || (!c.dc2dm && !c.ds && !c.dc3() && !c.classic_dc2() && c.op == 0x06))) {
+        (((c.dc2dm || c.ds || c.dc3()) && c.raw_op == 0x06) ||
+         (!c.dc2dm && !c.ds && !c.dc3() && !c.classic_dc2() && !c.dc1() && c.op == 0x06))) {
         // The runner consumes this wait when advancing past the voiced line.
         state_.last_voice_name.clear();
         last_voice_.clear();
@@ -510,9 +511,10 @@ bool SceneAudio::dispatch(const MesCommand& c) {
         }
     }
     if (is_voice_cmd) {
-        if (c.dcpc) {
+        if (c.dc1()) {
             const std::string path = lower(c.str);
-            if (path.rfind("voice/system/", 0) == 0 || path.rfind("voice/omake/", 0) == 0) {
+            if (path.rfind("voice/system/", 0) == 0 || path.rfind("voice/omake/", 0) == 0 ||
+                path.find("/voice_ac/") != std::string::npos) {
                 play_system_voice(c.str);
                 return true;
             }

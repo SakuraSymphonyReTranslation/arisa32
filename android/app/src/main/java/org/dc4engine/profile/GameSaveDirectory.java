@@ -69,11 +69,11 @@ public final class GameSaveDirectory {
         for (File f : files) {
             if (!f.isFile() || f.length() == 0) continue;
             String name = f.getName().toLowerCase(Locale.ROOT);
-            if (name.equals("system.dat")) {
+            if (name.equals("system.dat") || name.equals("system01.dat")) {
                 score += 1000000L + f.lastModified();
             } else if (name.equals("system-profile.dat")) {
                 score += 500000L;
-            } else if (name.matches("^(save|dc4|dc3|dc2|ds|quick|auto|qsave).*\\.dat$")) {
+            } else if (name.matches("^(save|dc4|dc3|dc2|dcpc|dcws|dcsv|ds|quick|auto|qsave).*\\.dat$")) {
                 score += 100000L;
             } else if (name.endsWith(".dc4sav")) {
                 score += 50000L;
@@ -87,7 +87,7 @@ public final class GameSaveDirectory {
         if (DalSegnoProfile.isDstEdition(detected.getId())) {
             return dalSegnoAllAgeSaveDirectory(advData != null ? advData : gameRoot, null, "en");
         }
-        if (DcPlusCommunicationProfile.ID.equals(detected.getId())) {
+        if (DcPlusCommunicationProfile.isFamily(detected.getId())) {
             File target = dcpcSaveDirectory(advData != null ? advData : gameRoot);
             return target != null && (target.isDirectory() || target.mkdir() || target.isDirectory()) ? target : null;
         }

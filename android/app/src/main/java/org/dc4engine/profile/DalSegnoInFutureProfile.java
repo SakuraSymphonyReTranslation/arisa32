@@ -47,7 +47,7 @@ public final class DalSegnoInFutureProfile implements GameProfile {
     private static boolean isExcludedGamePath(String p) {
         return p.contains("plus harmony") || p.contains("dc4") || p.contains("da capo") || p.contains("d.c.")
                 || Dc4Profile.kirikiriTitle(p) != null || p.contains("dc3") || p.contains("dc2")
-                || p.contains("dcpc") || p.contains("dcas") || p.contains("dcdx") || p.contains("dsao");
+                || p.contains("dcpc") || p.contains("dcws") || p.contains("dcsv") || p.contains("dcas") || p.contains("dcdx") || p.contains("dsao");
     }
 
     @Override

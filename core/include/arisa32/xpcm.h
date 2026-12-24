@@ -11,7 +11,7 @@
 
 namespace dc4 {
 
-enum class XpcmCodec { Unknown, Pcm, Adpcm, Vorbis, CircusVq };
+enum class XpcmCodec { Unknown, Pcm, Adpcm, Vorbis, CircusVq, CircusVqLz };
 
 struct XpcmInfo {
     uint32_t data_size = 0;    // payload bytes after the header

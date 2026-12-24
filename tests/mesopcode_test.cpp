@@ -1,5 +1,6 @@
 #include "arisa32/messtream.h"
 #include <iostream>
+#include <tuple>
 
 namespace {
 int failures = 0;
@@ -12,6 +13,19 @@ void check(bool value, int line) {
 #define CHECK(x) check(bool(x), __LINE__)
 dc4::CmdKind expected(dc4::MesDialect dialect, uint32_t version, unsigned op) {
     using K = dc4::CmdKind;
+    if (dc4::is_dc1_fandisk_dialect(dialect)) {
+        if ((version & 0xFFu) == dc4::kDcwsXmasMesVersion) {
+            return op < 0x2C   ? K::Param2
+                   : op < 0x46 ? K::Str
+                   : op < 0x4A ? K::Text
+                               : K::Words4;
+        }
+        return op <= 0x2B   ? K::Param2
+               : op <= 0x31 ? K::ParamStr
+               : op <= 0x4C ? K::Str
+               : op <= 0x50 ? K::Text
+                            : K::Words4;
+    }
     if (!op)
         return K::Nop;
     switch (dialect) {
@@ -60,7 +74,7 @@ dc4::CmdKind expected(dc4::MesDialect dialect, uint32_t version, unsigned op) {
 }
 void decode_all(dc4::MesDialect dialect, uint32_t version) {
     using K = dc4::CmdKind;
-    const size_t header = dialect == dc4::MesDialect::ClassicDC2 ? 2 : 3;
+    const size_t header = dc4::mes_opcode_profile(dialect, version).header_size;
     for (unsigned op = 0; op < 256; ++op) {
         dc4::MesFile file;
         file.dialect = dialect;
@@ -531,6 +545,57 @@ void dc3_profiles() {
     CHECK(dc4::dc3_script_matches(0, 0xAAB6));
 }
 
+void dc1_fandisk_profiles() {
+    for (auto [dialect, version, expected_id] : {
+            std::tuple{dc4::MesDialect::DCWS, dc4::kDcwsMesVersion, dc4::MesProfileId::DCWS},
+            std::tuple{dc4::MesDialect::DCSV, dc4::kDcsvMesVersion, dc4::MesProfileId::DCSV}}) {
+        const auto& profile = dc4::mes_opcode_profile(dialect, version);
+        CHECK(profile.id == expected_id);
+        CHECK(profile.header_size == 2);
+        CHECK(profile.opcodes[0x00].kind == dc4::CmdKind::Param2);
+        CHECK(profile.opcodes[0x2B].kind == dc4::CmdKind::Param2);
+        CHECK(profile.opcodes[0x2C].kind == dc4::CmdKind::ParamStr);
+        CHECK(profile.opcodes[0x31].kind == dc4::CmdKind::ParamStr);
+        CHECK(profile.opcodes[0x32].kind == dc4::CmdKind::Str);
+        CHECK(profile.opcodes[0x4C].kind == dc4::CmdKind::Str);
+        CHECK(profile.opcodes[0x4D].kind == dc4::CmdKind::Text);
+        CHECK(profile.opcodes[0x50].kind == dc4::CmdKind::Text);
+        CHECK(profile.opcodes[0x51].kind == dc4::CmdKind::Words4);
+        CHECK(profile.opcodes[0x1B].operation == dc4::Opcode::UNKNOWN);
+        CHECK(profile.opcodes[0x30].operation == dc4::Opcode::UNKNOWN);
+        CHECK(profile.opcodes[0x31].operation == dc4::Opcode::TRANSFER);
+        CHECK(profile.opcodes[0x5E].operation == dc4::Opcode::PLAY_SE);
+        decode_all(dialect, version);
+    }
+    decode_all(dc4::MesDialect::DCWS, dc4::kDcwsXmasMesVersion);
+    dc4::MesCommand raw;
+    raw.dcws = true;
+    raw.kind = dc4::CmdKind::Param2;
+    raw.op = 0x05;
+    raw.p1 = 15;
+    raw.p2 = 1;
+    auto bgm = dc4::mes_engine_command(raw);
+    CHECK(bgm.opcode() == dc4::Opcode::PLAY_BGM_ONCE && bgm.kind == dc4::CmdKind::Words4);
+    CHECK(bgm.words[0] == 15 && bgm.words[1] == 1);
+    raw.kind = dc4::CmdKind::Words4;
+    raw.op = 0x53;
+    raw.words[0] = 720; raw.words[1] = 440; raw.words[2] = 624; raw.words[3] = 144;
+    auto btn = dc4::mes_engine_command(raw);
+    CHECK(btn.opcode() == dc4::Opcode::BUTTON_POSITION && btn.words[2] == 96 && btn.words[3] == 296);
+    raw.op = 0x55;
+    raw.words[3] = 9;
+    CHECK(dc4::mes_engine_command(raw).words[3] == 99);
+    raw.dcws = false;
+    raw.dcsv = true;
+    raw.kind = dc4::CmdKind::Str;
+    raw.op = 0x3B;
+    raw.str = "advdata\\dcsvop.mpg";
+    CHECK(dc4::mes_engine_command(raw).str == "dcsvop.mpg");
+    raw.op = 0x39;
+    raw.str = "VOICE\\SYSTEM\\sy_a_01.wav";
+    CHECK(dc4::mes_engine_command(raw).str == "VOICE\\SYSTEM\\sy_a_01.pcm");
+}
+
 int main() {
     decode_all(dc4::MesDialect::Modern, 0xAAB6);
     decode_all(dc4::MesDialect::Modern, dc4::kDc3PpMesVersion);
@@ -545,6 +610,7 @@ int main() {
     dal_segno_profile();
     dal_segno_in_future_profile();
     dc3_profiles();
+    dc1_fandisk_profiles();
     dc4::MesCommand raw;
     raw.dc2pc = true;
     raw.kind = dc4::CmdKind::Text;

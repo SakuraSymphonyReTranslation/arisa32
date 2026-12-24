@@ -42,6 +42,26 @@ std::vector<uint8_t> voice(const std::vector<uint8_t>& raw, uint32_t decoded_byt
     bytes.insert(bytes.end(),packed.begin(),packed.end());
     return bytes;
 }
+std::vector<uint8_t> lz_literals(const std::vector<uint8_t>& raw) {
+    std::vector<uint8_t> out;
+    for (size_t i = 0; i < raw.size(); i += 8) {
+        out.push_back(0xFF);
+        const size_t n = std::min<size_t>(8, raw.size() - i);
+        out.insert(out.end(), raw.begin() + i, raw.begin() + i + n);
+    }
+    return out;
+}
+std::vector<uint8_t> voice_lz(const std::vector<uint8_t>& raw, uint32_t decoded_bytes, uint16_t channels = 1) {
+    const auto packed = lz_literals(raw);
+    std::vector<uint8_t> bytes(32);
+    bytes[0] = 'X'; bytes[1] = 'P'; bytes[2] = 'C'; bytes[3] = 'M';
+    put32(bytes, 4, decoded_bytes); put32(bytes, 8, 0x0301);
+    put16(bytes, 12, 1); put16(bytes, 14, channels); put32(bytes, 16, 44100);
+    put32(bytes, 20, 44100u * channels * 2); put16(bytes, 24, uint16_t(channels * 2)); put16(bytes, 26, 16);
+    put32(bytes, 28, uint32_t(packed.size()));
+    bytes.insert(bytes.end(), packed.begin(), packed.end());
+    return bytes;
+}
 std::vector<uint8_t> spectrum() {
     std::vector<uint8_t> raw(16384);
     for (int frame = 0; frame < 2; ++frame)
@@ -122,6 +142,18 @@ int main() {
     CHECK(!dc4::parse_xpcm(bytes.data(),bytes.size(),nullptr));
     CHECK(!dc4::xpcm_payload(bytes.data(),31,&payload));
     CHECK(!dc4::xpcm_payload(bytes.data(),bytes.size(),nullptr));
+
+    // Circus LZSS+VQ (f8 = 0x0101 / 0x0301, used by DCWS & DCSV SE/*.pcm)
+    const auto lz_bytes = voice_lz(raw, 16256);
+    CHECK(dc4::parse_xpcm(lz_bytes.data(), lz_bytes.size(), &info));
+    CHECK(info.codec == dc4::XpcmCodec::CircusVqLz && info.compression_flags == 3);
+    CHECK(dc4::decode_xpcm_pcm(lz_bytes.data(), lz_bytes.size(), &pcm, &rate, &channels));
+    CHECK(rate == 44100 && channels == 1 && pcm == expected);
+    const auto lz_stereo = voice_lz(raw, 16256, 2);
+    CHECK(dc4::decode_xpcm_pcm(lz_stereo.data(), lz_stereo.size(), &pcm, &rate, &channels));
+    CHECK(rate == 44100 && channels == 2 && pcm.size() == 8128);
+    auto lz_bad = lz_bytes; lz_bad.resize(40); reject(lz_bad);
+
     std::cout << "XPCM: " << checks << " checks, " << failures << " failures\n";
     return failures ? 1 : 0;
 }

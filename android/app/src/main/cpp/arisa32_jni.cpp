@@ -284,7 +284,7 @@ bool can_skip_dialogue(const Engine* e, bool skip_unread) {
     const bool replay = e->replay || e->scene->dalsegno_replay_active() ||
                         e->scene->variable(9, 7) != 0;
     return skip_unread || replay || e->current_was_read ||
-           e->scene->save_format_version() == dc4::kDcpcMesVersion;
+           dc4::is_dc1_version(e->scene->save_format_version());
 }
 
 int reveal_count(Engine* e) {
@@ -642,7 +642,7 @@ void finish_restore(Engine* e, bool prepared_audio = false) {
     e->current_bgm.clear();
     e->menu_open = e->menu_return = false; e->in_game = true; e->replay = false;
     e->save_frame_visible = false;
-    if (e->scene->save_format_version() != dc4::kDcpcMesVersion)
+    if (!dc4::is_dc1_version(e->scene->save_format_version()))
         e->menu.initialize_scene(*e->scene, false);
     e->scene->set_variable(9, 7, 0);
     e->line_key.clear();
@@ -733,7 +733,7 @@ std::string restore_save(Engine* e, const std::string& path,
         return {};
     }
     std::vector<uint8_t> outgoing;
-    if (dcpc_exit && e->scene->save_format_version() == dc4::kDcpcMesVersion)
+    if (dcpc_exit && dc4::is_dc1_version(e->scene->save_format_version()))
         capture_presentation(e, &outgoing, true);
     if (!e->scene->load_state(path)) return "Load failed: " + e->scene->last_error();
     finish_restore(e, dc4::is_dalsegno_version(e->scene->save_format_version()) ||
@@ -807,7 +807,7 @@ void return_to_title_now(Engine* e, bool dcpc_title_exit = false) {
             "title_00.mes", "title_01.mes", "title_main.mes", "title.mes", "main.mes", "start.mes"
         };
         std::string opening_script;
-        if (e->scene->save_format_version() == dc4::kDcpcMesVersion) {
+        if (dc4::is_dc1_version(e->scene->save_format_version())) {
             const bool opened = dcpc_title_exit ? e->scene->return_to_dcpc_title() : e->scene->open_dcpc_title();
             if (opened) advance_scene(e);
             e->tick = Clock::now();
@@ -851,7 +851,7 @@ void return_to_title_now(Engine* e, bool dcpc_title_exit = false) {
 
 void return_to_title(Engine* e) {
     if (e->presentation.active()) return;
-    if (e->in_game && e->scene->save_format_version() == dc4::kDcpcMesVersion) {
+    if (e->in_game && dc4::is_dc1_version(e->scene->save_format_version())) {
         return_to_title_now(e, true);
         return;
     }
@@ -1226,7 +1226,7 @@ void tick_engine(Engine* e) {
                     return;
                 }
             }
-            if (e->scene->save_format_version() == dc4::kDcpcMesVersion) {
+            if (dc4::is_dc1_version(e->scene->save_format_version())) {
                 return_to_title_now(e);
                 return;
             }
@@ -1272,7 +1272,7 @@ Java_org_dc4engine_Arisa32Activity_dc4ConfigureDisplay(JNIEnv*, jobject, jint fo
         g_engine->menu.set_visual_effects_enabled(g_config.visual_effects_enabled());
         if (g_engine->scene) {
             g_engine->scene->set_visual_effect_level(g_config.visual_effect_level);
-            if (g_engine->scene->save_format_version() != dc4::kDcpcMesVersion) {
+            if (!dc4::is_dc1_version(g_engine->scene->save_format_version())) {
                 g_config.font_size = clamped_font;
                 g_engine->scene->set_dialogue_font_size(clamped_font);
                 g_engine->log.set_font_size(clamped_font);
@@ -1364,7 +1364,7 @@ Java_org_dc4engine_Dc4Activity_dc4Init(JNIEnv* env, jobject thiz, jstring data_d
     else LOGE("VOICE.DAT: %s", err.c_str());
     if (!e->audio.init()) LOGE("audio init failed; continuing without device output");
 
-    const bool scripted_dcpc = dc4::is_dcpc_game(e->data_dir);
+    const bool scripted_dcpc = dc4::is_dc1_game(e->data_dir);
     const bool menu_ok = !scripted_dcpc && e->menu.load(e->data_dir, &err);
     bool font_ok = false;
     if (!g_config.font.empty()) {
@@ -1554,7 +1554,8 @@ Java_org_dc4engine_Dc4Activity_dc4Init(JNIEnv* env, jobject thiz, jstring data_d
     if (scripted_dcpc) {
         e->scene->load_dcpc_given_name(e->save_dir);
         e->scene->load_dcpc_system_voice(e->save_dir);
-        if (!e->scene->load_dcpc_gallery_progress(e->save_dir, &err)) LOGE("D.C.P.C. gallery: %s", err.c_str());
+        if (dc4::is_dcpc_game(e->data_dir) && !e->scene->load_dcpc_gallery_progress(e->save_dir, &err))
+            LOGE("D.C.P.C. gallery: %s", err.c_str());
     }
     if (dc4::is_dc3_version(e->scene->save_format_version())) {
         const auto parent = std::filesystem::path(e->data_dir).parent_path().string();
@@ -1774,7 +1775,7 @@ Java_org_dc4engine_Dc4Activity_dc4OpenMenu(JNIEnv* env,jobject,jstring name) {
             e->scene->handle_dacapo_action(":dsreplayexit");
         return env->NewStringUTF("");
     }
-    if (e->scene && e->scene->save_format_version() == dc4::kDcpcMesVersion && page == "config") {
+    if (e->scene && dc4::is_dc1_version(e->scene->save_format_version()) && page == "config") {
         if (!e->scene->open_dcpc_config()) return env->NewStringUTF(e->scene->last_error().c_str());
         advance_scene(e);
         e->tick = Clock::now();
@@ -2010,8 +2011,11 @@ static bool is_scripted_title_load(const Engine* e, const std::string& tag) {
     const auto version = e->scene->save_format_version();
     if ((dc4::is_dalsegno_version(version) || dc4::is_dc3wy_version(version) || dc4::is_dc3dd_version(version)) &&
         tag == "gomenu02") return true;
-    return (version == dc4::kDcpcMesVersion || dc4::is_dalsegno_version(version) || dc4::is_dc3_version(version)) &&
-        tag == "load" && dc4::save_lower(e->scene->script_name()) == "main.mes";
+    const auto script = dc4::save_lower(e->scene->script_name());
+    if (dc4::is_dc1_version(version) && tag == "load" &&
+        (script == "main.mes" || script == "sinariomenu.mes")) return true;
+    return (dc4::is_dalsegno_version(version) || dc4::is_dc3_version(version)) &&
+        tag == "load" && script == "main.mes";
 }
 
 static bool is_java_shell_action(const std::string& tag) {
@@ -2029,8 +2033,9 @@ static bool is_java_shell_action(const std::string& tag) {
 }
 
 static bool dcpc_title_active(const Engine* e) {
-    return e && e->scene && !e->paused && e->scene->save_format_version() == dc4::kDcpcMesVersion &&
-        dc4::save_lower(e->scene->script_name()) == "main.mes";
+    if (!e || !e->scene || e->paused || !dc4::is_dc1_version(e->scene->save_format_version())) return false;
+    const auto script = dc4::save_lower(e->scene->script_name());
+    return script == "main.mes" || script == "sinariomenu.mes";
 }
 
 static std::string dispatch_touch_tag(Engine* e, const std::string& tag, bool* return_immediate) {
@@ -2042,12 +2047,12 @@ static std::string dispatch_touch_tag(Engine* e, const std::string& tag, bool* r
         return ":ds";
     }
     if (dcpc_title_active(e)) {
-        if (tag == "config") return ":aaconfig";
+        if (tag == "config" || tag == "option") return ":aaconfig";
         if (tag == "name") {
             e->scene->set_pointer(-1, -1, false);
             return ":dcpcname";
         }
-        if (tag == "exit") {
+        if (tag == "exit" || tag == "endgame") {
             return request_confirm(e, dc4ui::ConfirmKind::Quit, [] { return std::string("quit"); });
         }
     }
@@ -2412,8 +2417,9 @@ Java_org_dc4engine_Dc4Activity_dc4SlotsOpen(JNIEnv* env, jobject, jboolean loadi
     e->save_mx = e->save_my = -1;
     e->save_down = false;
     play_system_voice(e, loading ? 13 : 12);
-    if (loading && e->scene->save_format_version() == dc4::kDcpcMesVersion &&
-            dc4::save_lower(e->scene->script_name()) == "main.mes") {
+    if (loading && dc4::is_dc1_version(e->scene->save_format_version()) &&
+            (dc4::save_lower(e->scene->script_name()) == "main.mes" ||
+             dc4::save_lower(e->scene->script_name()) == "sinariomenu.mes")) {
         std::vector<uint8_t> outgoing;
         capture_presentation(e, &outgoing);
         begin_dcpc_menu_exit(e, std::move(outgoing), dc4scene::DcpcMenuExit::TitleLoad);
@@ -2892,7 +2898,7 @@ Java_org_dc4engine_Arisa32Activity_dc4BrowseDialogue(JNIEnv*, jobject, jint dire
     Engine* e = g_engine;
     if (!e || !e->scene || e->paused || e->menu_open || e->presentation.active()) return JNI_FALSE;
     if (!e->scene->browse_dialogue(direction)) return JNI_FALSE;
-    if (e->scene->save_format_version() == dc4::kDcpcMesVersion) e->fully_revealed = true;
+    if (dc4::is_dc1_version(e->scene->save_format_version())) e->fully_revealed = true;
     return JNI_TRUE;
 }
 JNIEXPORT jboolean JNICALL

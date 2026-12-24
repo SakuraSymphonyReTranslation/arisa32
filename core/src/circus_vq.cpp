@@ -222,30 +222,17 @@ struct Inflater {
     ~Inflater() { if (initialized) mz_inflateEnd(&stream); }
 };
 
-bool decode(const uint8_t* data, size_t size, size_t sample_count, uint8_t flags,
-            std::vector<int16_t>* out) {
-    Inflater inflater;
-    if (mz_inflateInit(&inflater.stream) != MZ_OK) return false;
-    inflater.initialized = true;
-    auto& stream = inflater.stream;
-    stream.next_in = data;
-    stream.avail_in = unsigned(size);
-
+template <typename NextFrame>
+bool decode_frames(size_t sample_count, uint8_t flags, NextFrame&& next_frame,
+                   std::vector<int16_t>* out) {
     std::array<uint8_t, kFrameBytes> encoded{};
     std::array<int32_t, 4096> real{}, imaginary{};
     std::array<int16_t, kOverlapSamples> overlap{};
     std::vector<int16_t> pcm(sample_count);
     int32_t hist1 = 0, hist2 = 0;
-    int status = MZ_OK;
     const size_t frame_count = (sample_count + kFrameSamples - 1) / kFrameSamples;
     for (size_t frame = 0; frame < frame_count; ++frame) {
-        if (status == MZ_STREAM_END) return false;
-        stream.next_out = encoded.data();
-        stream.avail_out = unsigned(encoded.size());
-        status = mz_inflate(&stream, MZ_NO_FLUSH);
-        if ((status != MZ_OK && status != MZ_STREAM_END) || stream.avail_out != 0)
-            return false;
-
+        if (!next_frame(frame, encoded)) return false;
         unpack_frame(encoded, kScales[flags & 0x0f], &real, &imaginary);
         inverse_transform(&real, &imaginary);
         const size_t first_sample = frame * kFrameSamples;
@@ -266,6 +253,29 @@ bool decode(const uint8_t* data, size_t size, size_t sample_count, uint8_t flags
             else overlap[i - kFrameSamples] = clipped;
         }
     }
+    out->swap(pcm);
+    return true;
+}
+
+bool decode(const uint8_t* data, size_t size, size_t sample_count, uint8_t flags,
+            std::vector<int16_t>* out) {
+    Inflater inflater;
+    if (mz_inflateInit(&inflater.stream) != MZ_OK) return false;
+    inflater.initialized = true;
+    auto& stream = inflater.stream;
+    stream.next_in = data;
+    stream.avail_in = unsigned(size);
+
+    int status = MZ_OK;
+    const size_t frame_count = (sample_count + kFrameSamples - 1) / kFrameSamples;
+    const bool ok = decode_frames(sample_count, flags, [&](size_t, std::array<uint8_t, kFrameBytes>& encoded) {
+        if (status == MZ_STREAM_END) return false;
+        stream.next_out = encoded.data();
+        stream.avail_out = unsigned(encoded.size());
+        status = mz_inflate(&stream, MZ_NO_FLUSH);
+        return (status == MZ_OK || status == MZ_STREAM_END) && stream.avail_out == 0;
+    }, out);
+    if (!ok) return false;
 
     if (status != MZ_STREAM_END) {
         uint8_t extra = 0;
@@ -274,10 +284,72 @@ bool decode(const uint8_t* data, size_t size, size_t sample_count, uint8_t flags
         status = mz_inflate(&stream, MZ_FINISH);
     }
     if (status != MZ_STREAM_END || stream.total_in != size ||
-        stream.total_out != frame_count * kFrameBytes)
+        stream.total_out != frame_count * kFrameBytes) {
+        out->clear();
         return false;
-    out->swap(pcm);
+    }
     return true;
+}
+
+bool unpack_circus_lz(const uint8_t* src, size_t size, size_t expected_out,
+                      std::vector<uint8_t>* out) {
+    out->assign(expected_out, 0);
+    size_t p = 0, dst = 0;
+    uint32_t flag = 0;
+    while (p < size && dst < expected_out) {
+        flag >>= 1;
+        if (!(flag & 0x100)) {
+            if (p >= size) break;
+            flag = uint32_t(src[p++]) | 0xff00u;
+        }
+        if (flag & 1) {
+            if (p >= size) return false;
+            (*out)[dst++] = src[p++];
+            continue;
+        }
+        if (p >= size) return false;
+        const uint8_t ctl = src[p++];
+        uint32_t offset = 0, count = 0;
+        if (ctl >= 0xC0) {
+            if (p >= size) return false;
+            offset = (uint32_t(ctl & 3) << 8) | src[p++];
+            count = 4 + ((ctl >> 2) & 0x0F);
+        } else if (ctl & 0x80) {
+            offset = ctl & 0x1F;
+            count = 2 + ((ctl >> 5) & 3);
+            if (!offset) {
+                if (p >= size) return false;
+                offset = src[p++];
+            }
+        } else if (ctl == 0x7F) {
+            if (size - p < 4) return false;
+            count = 2 + (uint32_t(src[p]) | (uint32_t(src[p + 1]) << 8));
+            offset = uint32_t(src[p + 2]) | (uint32_t(src[p + 3]) << 8);
+            p += 4;
+        } else {
+            if (size - p < 2) return false;
+            offset = uint32_t(src[p]) | (uint32_t(src[p + 1]) << 8);
+            p += 2;
+            count = ctl + 4;
+        }
+        if (!offset || offset > dst) return false;
+        for (uint32_t k = 0; k < count && dst < expected_out; ++k) {
+            const uint8_t b = (*out)[dst - offset];
+            (*out)[dst++] = b;
+        }
+    }
+    return dst == expected_out;
+}
+
+bool decode_lz(const uint8_t* data, size_t size, size_t sample_count, uint8_t flags,
+               std::vector<int16_t>* out) {
+    const size_t frame_count = (sample_count + kFrameSamples - 1) / kFrameSamples;
+    std::vector<uint8_t> unpacked;
+    if (!unpack_circus_lz(data, size, frame_count * kFrameBytes, &unpacked)) return false;
+    return decode_frames(sample_count, flags, [&](size_t frame, std::array<uint8_t, kFrameBytes>& encoded) {
+        std::copy_n(unpacked.data() + frame * kFrameBytes, kFrameBytes, encoded.data());
+        return true;
+    }, out);
 }
 
 }
@@ -292,6 +364,23 @@ bool decode_circus_vq(const uint8_t* data, size_t size, uint32_t decoded_pcm_siz
         return false;
     try {
         return decode(data, size, decoded_pcm_size / 2, flags, out);
+    } catch (const std::bad_alloc&) {
+        return false;
+    } catch (const std::length_error&) {
+        return false;
+    }
+}
+
+bool decode_circus_vq_lz(const uint8_t* data, size_t size, uint32_t decoded_pcm_size,
+                         uint8_t flags, std::vector<int16_t>* out) {
+    if (!out) return false;
+    out->clear();
+    if (!data || !size || size > std::numeric_limits<unsigned>::max() ||
+        !decoded_pcm_size || (decoded_pcm_size & 1) || decoded_pcm_size > kMaxPcmBytes ||
+        (flags & 0xe0) || (flags & 0x0f) >= 5)
+        return false;
+    try {
+        return decode_lz(data, size, decoded_pcm_size / 2, flags, out);
     } catch (const std::bad_alloc&) {
         return false;
     } catch (const std::length_error&) {

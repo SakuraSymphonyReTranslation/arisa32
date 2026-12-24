@@ -22,10 +22,12 @@ bool parse_xpcm(const uint8_t* data, size_t size, XpcmInfo* out) {
     const uint32_t f8 = rd_u32(data + 8);
 
     const bool circus_vq = (f8 & 0xFFFF00FFu) == 3;
-    if (f8 == 0 || circus_vq) {
-        if (size < (circus_vq ? 32u : 28u)) return false;
+    const bool circus_vq_lz = (f8 & 0xFFFF00FFu) == 1;
+    const bool vq_compressed = circus_vq || circus_vq_lz;
+    if (f8 == 0 || vq_compressed) {
+        if (size < (vq_compressed ? 32u : 28u)) return false;
         XpcmInfo i{};
-        i.data_size = circus_vq ? rd_u32(data + 28) : f4;
+        i.data_size = vq_compressed ? rd_u32(data + 28) : f4;
         i.has_wavefmt = true;
         i.format_tag = rd_u16(data + 12);
         i.channels = rd_u16(data + 14);
@@ -33,10 +35,11 @@ bool parse_xpcm(const uint8_t* data, size_t size, XpcmInfo* out) {
         i.avg_bytes_sec = rd_u32(data + 20);
         i.block_align = rd_u16(data + 24);
         i.bits = rd_u16(data + 26);
-        i.header_size = circus_vq ? 32 : 28;
+        i.header_size = vq_compressed ? 32 : 28;
         i.decoded_pcm_size = f4;
         i.compression_flags = uint8_t(f8 >> 8);
         i.codec = circus_vq ? XpcmCodec::CircusVq
+                  : circus_vq_lz ? XpcmCodec::CircusVqLz
                   : i.format_tag == 1 ? XpcmCodec::Pcm
                   : i.format_tag == 2 ? XpcmCodec::Adpcm
                   : XpcmCodec::Unknown;

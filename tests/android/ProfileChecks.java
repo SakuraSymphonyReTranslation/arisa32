@@ -13,6 +13,9 @@ import java.util.Properties;
 import org.dc4engine.profile.DalSegnoInFutureProfile;
 import org.dc4engine.profile.DalSegnoProfile;
 import org.dc4engine.profile.Dc3Profile;
+import org.dc4engine.profile.DcPlusCommunicationProfile;
+import org.dc4engine.profile.DcwsProfile;
+import org.dc4engine.profile.DcsvProfile;
 import org.dc4engine.profile.GameProfile;
 import org.dc4engine.profile.GenericCircusProfile;
 import org.dc4engine.profile.Dc4Profile;
@@ -575,6 +578,7 @@ public final class ProfileChecks {
         Path root = Files.createTempDirectory("arisa32-profile-check-");
         try {
             checkSupportedTitles(root);
+            checkDc1FandiskProfiles(root);
             checkPresetSearch(root);
             checkAutomaticOverlays(root);
             scenarioMetadata(root);
@@ -801,7 +805,7 @@ public final class ProfileChecks {
             check(ds.resolveDefaultFont(outerData.toFile()).equals(outerFont.toFile()),
                     "Dal Segno fallback finds native font in the outer game directory");
             check(GameFonts.resolve(ds,fontData,"",fallbackFont.toFile()).equals(fallbackFont.toString()), "missing native font keeps MS Gothic fallback");
-            check(GameProfileRegistry.getAllProfiles().size() == 16, "all sixteen profiles registered");
+            check(GameProfileRegistry.getAllProfiles().size() == 18, "all eighteen profiles registered");
             check(GameProfileRegistry.getAllStandardScanPaths().contains("Gamehub/DSIF/AdvData"), "DSIF scan path");
             check(GameProfileRegistry.getAllStandardScanPaths().contains("Gamehub/DC3PP/AdvData"), "DC3PP scan path");
             check(GameProfileRegistry.getAllStandardScanPaths().contains("Gamehub/DC3WY/AdvData"), "DC3WY scan path");
@@ -1374,5 +1378,60 @@ public final class ProfileChecks {
                 "legacy circus_generic DC3WY entry auto-upgrades to dc3wy");
         check(Dc3Profile.DREAM_DAYS_ID.equals(migrated.find(ddId).profile().getId()),
                 "legacy circus_generic DC3DD entry auto-upgrades to dc3dd");
+    }
+
+    private static void checkDc1FandiskProfiles(Path root) throws Exception {
+        Path wsData = root.resolve("renamed-ws/AdvData");
+        mes(wsData, 0x656C, 4);
+        GameProfile ws = GameProfileRegistry.resolveProfile(wsData.toFile(), "unknown");
+        check(DcwsProfile.ID.equals(ws.getId()), "DCWS 0x656C detected in renamed folder");
+        check("DCWS".equals(ws.getSaveFilePrefix()), "DCWS save prefix");
+        check("SaveData".equals(ws.getSaveSubdir()), "DCWS save subdir");
+        check(DcPlusCommunicationProfile.isFamily(ws.getId()), "DCWS belongs to DC1 family");
+        check(!GameProfileRegistry.getProfileById(DcPlusCommunicationProfile.ID).matches(wsData.toFile(), null),
+                "DCPC rejects DCWS folder");
+        check(ws.extractSlotNumber("DCWS01.dat") == 0 && ws.extractSlotNumber("DCWS02.dat") == 1,
+                "DCWS slot numbering");
+        check(ws.extractSlotNumber("DCWS49.dat") == 48 && ws.extractSlotNumber("DCWS50.dat") == -1,
+                "DCWS 48 manual slot cap");
+        check(ws.isNativeSaveFile("dcws-name.dat") && ws.isNativeSaveFile("dcws-system-voice.dat")
+                        && ws.isNativeSaveFile("DCWS02.dat.arisa") && ws.isNativeSaveFile("system01.dat"),
+                "DCWS accepts name, system voice, companion, and system01.dat");
+        check(!ws.isNativeSaveFile("DCSV02.dat"), "DCWS rejects DCSV saves");
+
+        Path svData = root.resolve("renamed-sv/AdvData");
+        mes(svData, 0x636C, 4);
+        GameProfile sv = GameProfileRegistry.resolveProfile(svData.toFile(), "unknown");
+        check(DcsvProfile.ID.equals(sv.getId()), "DCSV 0x636C detected in renamed folder");
+        check("DCSV".equals(sv.getSaveFilePrefix()), "DCSV save prefix");
+        check(DcPlusCommunicationProfile.isFamily(sv.getId()), "DCSV belongs to DC1 family");
+        check(!ws.matches(svData.toFile(), null), "DCWS rejects DCSV folder");
+        Path svMovie = Files.write(svData.resolve("dcsvop.mpg"), new byte[]{1});
+        check(svMovie.toFile().equals(sv.resolveMovieFile(svData.toFile(), "jp", "dcsvop.mpg")),
+                "DCSV resolves root AdvData/dcsvop.mpg");
+        check(sv.isNativeSaveFile("dcsv-name.dat") && sv.isNativeSaveFile("DCSV02.dat")
+                        && sv.isNativeSaveFile("DCSV02.dat.arisa") && sv.isNativeSaveFile("system01.dat"),
+                "DCSV accepts own save files, companion, and system01.dat");
+        check(!sv.isNativeSaveFile("DCWS02.dat"), "DCSV rejects DCWS saves");
+        File svSaves = GameSaveDirectory.resolve(svData.getParent().toFile(), svData.toFile(), svData.toFile());
+        check(svSaves.equals(svData.resolve("SaveData").toFile()) && svSaves.isDirectory(),
+                "DCSV creates AdvData/SaveData");
+
+        byte[] fdSave = new byte[0x292C];
+        fdSave[0] = 1;
+        System.arraycopy("ms_a_0726_01".getBytes(StandardCharsets.US_ASCII), 0, fdSave, 4, 12);
+        fdSave[0x1388] = 4;
+        fdSave[0x1389] = 12; fdSave[0x138A] = 24; fdSave[0x138B] = 18; fdSave[0x138C] = 45; fdSave[0x138D] = 26;
+        Path fdSaveFile = svSaves.toPath().resolve("DCSV02.dat");
+        Files.write(fdSaveFile, fdSave);
+        java.util.Calendar fdCal = java.util.Calendar.getInstance();
+        fdCal.clear();
+        fdCal.set(2026, 11, 24, 18, 45, 0);
+        check(SaveMetadata.timestamp(fdSaveFile.toFile()) == fdCal.getTimeInMillis(),
+                "DCWS/DCSV 0x292C native timestamp");
+        check(SaveMetadata.characterIcon(fdSaveFile.toFile()) == 4,
+                "DCWS/DCSV 0x292C native icon");
+        check("ms_a_0726_01".equals(SaveMetadata.script(fdSaveFile.toFile(), false)),
+                "DCWS/DCSV 0x292C native scenario name");
     }
 }

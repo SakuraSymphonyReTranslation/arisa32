@@ -83,6 +83,110 @@ const auto dcpc = [] {
     p.opcodes[0x50].transform = OperandTransform::ButtonSource;
     return p;
 }();
+const auto dcws = [] {
+    auto p = make_profile(MesProfileId::DCWS, "dcws", 2, 0x2C, 0x32, 0x4D, 0x51);
+    for (auto& op : p.opcodes)
+        op.operation = Opcode::UNKNOWN;
+    p.opcodes[0x00].kind = CmdKind::Param2;
+    p.opcodes[0x00].engine_kind = CmdKind::Param2;
+    const struct { uint8_t raw; Opcode operation; } aliases[] = {
+        {0x00, Opcode::END},
+        {0x02, Opcode::SCOPE_MARKER},
+        {0x05, Opcode::PLAY_BGM_ONCE},
+        {0x08, Opcode::CLEAR_CHOICES},
+        {0x09, Opcode::WAIT_INPUT},
+        {0x0A, Opcode::WAIT_INPUT},
+        {0x0B, Opcode::WAIT_INPUT},
+        {0x0D, Opcode::TRANSITION},
+        {0x0E, Opcode::EXIT},
+        {0x11, Opcode::STOP_BGM},
+        {0x12, Opcode::WAIT},
+        {0x17, Opcode::END_CONTROL},
+        {0x1C, Opcode::SYSTEM_SERVICE},
+        {0x1E, Opcode::SCOPE},
+        {0x21, Opcode::CLEAR_LAYOUT},
+        {0x26, Opcode::EFFECT_SETUP},
+        {0x2D, Opcode::LOAD_SHEET},
+        {0x2E, Opcode::CHARACTER_LAYER},
+        {0x2F, Opcode::FACE_LAYER},
+        {0x31, Opcode::TRANSFER},
+        {0x33, Opcode::BACKGROUND},
+        {0x34, Opcode::LEGACY_SHEET_1},
+        {0x35, Opcode::LEGACY_SHEET_2},
+        {0x36, Opcode::LEGACY_SHEET_3},
+        {0x38, Opcode::LABEL},
+        {0x39, Opcode::VOICE},
+        {0x3A, Opcode::ENTRY},
+        {0x3B, Opcode::MOVIE},
+        {0x3D, Opcode::JUMP},
+        {0x3E, Opcode::INPUT_SKIP_TARGET},
+        {0x47, Opcode::CHOICE},
+        {0x49, Opcode::VOICE},
+        {0x4E, Opcode::SPEAKER},
+        {0x4F, Opcode::DIALOGUE},
+        {0x50, Opcode::TEXT},
+        {0x52, Opcode::CONTROL},
+        {0x53, Opcode::BUTTON_POSITION},
+        {0x54, Opcode::CONTROL_CAPTION},
+        {0x55, Opcode::CHIP},
+        {0x56, Opcode::CHIP_POSITION},
+        {0x58, Opcode::LIST_RECT},
+        {0x59, Opcode::CONTROL},
+        {0x5E, Opcode::PLAY_SE},
+        {0x5F, Opcode::ASSIGN},
+        {0x60, Opcode::COPY},
+        {0x61, Opcode::ADD},
+        {0x62, Opcode::COMPARE},
+        {0x63, Opcode::CAPTION},
+        {0x67, Opcode::SPRITE_TRANSFORM},
+    };
+    for (const auto& alias : aliases)
+        p.opcodes[alias.raw].operation = alias.operation;
+    p.opcodes[0x05].engine_kind = CmdKind::Words4;
+    p.opcodes[0x05].transform = OperandTransform::ByteAudio;
+    p.opcodes[0x31].engine_kind = CmdKind::Str;
+    p.opcodes[0x53].transform = OperandTransform::ButtonSource;
+    p.opcodes[0x54].transform = OperandTransform::StaticState;
+    p.opcodes[0x55].transform = OperandTransform::StaticState;
+    return p;
+}();
+const auto dcws_xmas = [] {
+    auto p = make_profile(MesProfileId::DCWS, "dcws0", 2, 0x2C, 0x2C, 0x46, 0x4A);
+    for (auto& op : p.opcodes)
+        op.operation = Opcode::UNKNOWN;
+    p.opcodes[0x00].kind = CmdKind::Param2;
+    p.opcodes[0x00].engine_kind = CmdKind::Param2;
+    const struct { uint8_t raw; Opcode operation; } aliases[] = {
+        {0x00, Opcode::END},
+        {0x02, Opcode::SCOPE_MARKER},
+        {0x05, Opcode::PLAY_BGM_ONCE},
+        {0x08, Opcode::CLEAR_CHOICES},
+        {0x09, Opcode::WAIT_INPUT},
+        {0x0A, Opcode::WAIT_INPUT},
+        {0x0D, Opcode::TRANSITION},
+        {0x0E, Opcode::EXIT},
+        {0x11, Opcode::STOP_BGM},
+        {0x12, Opcode::WAIT},
+        {0x17, Opcode::END_CONTROL},
+        {0x1C, Opcode::SYSTEM_SERVICE},
+        {0x1E, Opcode::SCOPE},
+        {0x21, Opcode::CLEAR_LAYOUT},
+        {0x47, Opcode::SPEAKER},
+        {0x48, Opcode::DIALOGUE},
+        {0x49, Opcode::TEXT},
+    };
+    for (const auto& alias : aliases)
+        p.opcodes[alias.raw].operation = alias.operation;
+    p.opcodes[0x05].engine_kind = CmdKind::Words4;
+    p.opcodes[0x05].transform = OperandTransform::ByteAudio;
+    return p;
+}();
+const auto dcsv = [] {
+    auto p = dcws;
+    p.id = MesProfileId::DCSV;
+    p.name = "dcsv";
+    return p;
+}();
 const auto marriage = [] {
     auto p = make_profile(MesProfileId::ClassicDM, "classic-dm", 3, 0x2A, 0x32, 0x4D, 0x51);
     for (auto& op : p.opcodes)
@@ -635,6 +739,10 @@ const MesOpcodeProfile& mes_opcode_profile(MesDialect dialect, uint32_t version)
     switch (dialect) {
     case MesDialect::DCPC:
         return dcpc;
+    case MesDialect::DCWS:
+        return (version & 0xFFu) == kDcwsXmasMesVersion ? dcws_xmas : dcws;
+    case MesDialect::DCSV:
+        return dcsv;
     case MesDialect::ClassicDC2: {
         const uint16_t ver16 = uint16_t(version & 0xFFFF);
         if (ver16 == 0x5F69) return dc2ty;
