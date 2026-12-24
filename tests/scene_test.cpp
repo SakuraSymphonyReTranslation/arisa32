@@ -4052,14 +4052,20 @@ void dc1_fandisk_native_save_regressions(const fs::path& root) {
             code.push_back(0);
         };
         push_str(0x33, bg_name);
-        // Label 0: dialogue checkpoint
-        code.push_back(0x03); code.push_back(0); code.push_back(0);
+        // DCSV-style autoload checkpoint (0x1A + companion 0x3D "autoload") must not loop.
+        push_str(0x38, "autoload");
+        code.push_back(0x04); code.push_back(0); code.push_back(0);
         labels.push_back(uint32_t(code.size()));
-        push_enc(0x4E, "Nemu");
+        code.push_back(0x1A); code.push_back(1); code.push_back(0);
+        push_str(0x3D, "autoload");
+        // Label 1: dialogue checkpoint with bare "n" speaker (DCWS Indonesian patch format)
+        code.push_back(0x03); code.push_back(1); code.push_back(0);
+        labels.push_back(uint32_t(code.size()));
+        push_enc(0x4E, "n");
         push_enc(0x4F, "HELLO_DC1FD");
         code.push_back(0x07); code.push_back(0); code.push_back(0);
-        // Label 1: choice checkpoint
-        code.push_back(0x04); code.push_back(1); code.push_back(0);
+        // Label 2: choice checkpoint
+        code.push_back(0x04); code.push_back(2); code.push_back(0);
         labels.push_back(uint32_t(code.size()));
         code.push_back(0x08); code.push_back(1); code.push_back(0);
         push_str(0x47, "opt1");
@@ -4068,12 +4074,12 @@ void dc1_fandisk_native_save_regressions(const fs::path& root) {
         push_enc(0x50, "SECOND_OPT");
         code.push_back(0x09); code.push_back(0); code.push_back(0);
         push_str(0x38, "opt1");
-        code.push_back(0x03); code.push_back(2); code.push_back(0);
+        code.push_back(0x03); code.push_back(3); code.push_back(0);
         labels.push_back(uint32_t(code.size()));
         push_enc(0x4F, "BRANCH_ONE");
         code.push_back(0x07); code.push_back(0); code.push_back(0);
         push_str(0x38, "opt2");
-        code.push_back(0x03); code.push_back(3); code.push_back(0);
+        code.push_back(0x03); code.push_back(4); code.push_back(0);
         labels.push_back(uint32_t(code.size()));
         push_enc(0x4F, "BRANCH_TWO");
         code.push_back(0x07); code.push_back(0); code.push_back(0);
@@ -4114,13 +4120,14 @@ void dc1_fandisk_native_save_regressions(const fs::path& root) {
         CHECK(runner.variable(100, spec.voice_index) == 4);
 
         CHECK(runner.advance_to_next_text());
-        CHECK(runner.speaker() == "Nemu" && runner.current_line() == "HELLO_DC1FD");
+        CHECK(runner.speaker() == custom_name && runner.current_line() == "HELLO_DC1FD");
         runner.set_variable(1, 5, 42);
         if (spec.version == dc4::kDcsvMesVersion) {
             runner.set_variable(9, 0, 7);
             runner.set_variable(9, 1, 26);
             runner.set_variable(9, 2, 1);
         } else {
+            runner.set_variable(5, 10, 3);
             runner.set_variable(6, 10, 12);
             runner.set_variable(6, 11, 24);
         }
@@ -4135,10 +4142,62 @@ void dc1_fandisk_native_save_regressions(const fs::path& root) {
         CHECK(fs::is_regular_file(latest) && fs::file_size(latest) == 0x292C);
         CHECK(fs::is_regular_file(latest_companion));
 
+        const bool is_dcsv = spec.version == 0x636C;
         const auto meta = dc4scene::read_dcpc_save_metadata(slot1.string());
         CHECK(meta.character_icon == 3);
         CHECK(!meta.timestamp.empty());
-        CHECK(!meta.story_date.empty());
+        CHECK(meta.story_date == (is_dcsv ? u"７月２６日（月）" : u"１２月２４"));
+
+        // Verify DCSV ms_h_0702_01 script-date parsing (1c 1, 0) and confirm dialog (0x42/0x43/0x57/0x46).
+        if (is_dcsv) {
+            // Code offsets: 0..1 ver, 2..4 1c 01 00, 5..13 33 "bg\test\0", 14..16 03 00 00 -> table_pc = 17.
+            Script date_script;
+            date_script.bytes = {1, 0, 0, 0, 17, 0, 0, 0, uint8_t(spec.version & 0xFF), uint8_t(spec.version >> 8)};
+            date_script.bytes.insert(date_script.bytes.end(), {0x1C, 0x01, 0x00});
+            date_script.bytes.insert(date_script.bytes.end(), {0x33, 'b', 'g', '\\', 't', 'e', 's', 't', 0});
+            date_script.bytes.insert(date_script.bytes.end(), {0x03, 0, 0});
+            const auto push_line = [&](const char* txt) {
+                date_script.bytes.push_back(0x4F);
+                for (const char* p = txt; *p; ++p) date_script.bytes.push_back(uint8_t(uint8_t(*p) - 0x20));
+                date_script.bytes.push_back(0);
+            };
+            push_line("DCSV_DATE_LINE");
+            date_script.bytes.insert(date_script.bytes.end(), {0x07, 0, 0, 0, 0, 0});
+            const fs::path dcsv_dated = data / "MES/ms_h_0702_01.mes";
+            write_file(dcsv_dated, date_script.bytes);
+
+            dc4scene::SceneRunner dated(data.string());
+            CHECK(dated.load_script(dcsv_dated.string()));
+            CHECK(dated.advance_to_next_text());
+            CHECK(dated.variable(9, 0) == 7 && dated.variable(9, 1) == 2 && dated.variable(9, 2) == 2);
+            const fs::path dated_slot = saves / "DCSV04.dat";
+            CHECK(dated.save_state(dated_slot.string(), 0));
+            const auto dated_meta = dc4scene::read_dcpc_save_metadata(dated_slot.string());
+            CHECK(dated_meta.story_date == u"７月２日（火）");
+
+            // Confirm prompt (0x42/0x43/0x57/0x46) opens Yes/No buttons pointing to targets.
+            Script confirm_script;
+            confirm_script.bytes = {0, 0, 0, 0, uint8_t(spec.version & 0xFF), uint8_t(spec.version >> 8)};
+            confirm_script.string(0x42, "yes_lbl");
+            confirm_script.string(0x43, "no_lbl");
+            confirm_script.words(0x57, 240, 180, 0, 0);
+            confirm_script.string(0x46, "Confirm?");
+            confirm_script.string(0x38, "yes_lbl");
+            confirm_script.bytes.insert(confirm_script.bytes.end(), {0, 0, 0});
+            confirm_script.string(0x38, "no_lbl");
+            confirm_script.bytes.insert(confirm_script.bytes.end(), {0, 0, 0});
+            const fs::path confirm_path = data / "MES/confirm_test.mes";
+            write_file(confirm_path, confirm_script.bytes);
+            dc4scene::SceneRunner conf(data.string());
+            CHECK(conf.load_script(confirm_path.string()));
+            CHECK(!conf.advance_to_next_text());
+            const auto* yes_hit = conf.hit_test(160 + int(std::lround((240 + 50) * 1.2)),
+                                                int(std::lround((180 + 96) * 1.2)));
+            const auto* no_hit = conf.hit_test(160 + int(std::lround((240 + 190) * 1.2)),
+                                               int(std::lround((180 + 96) * 1.2)));
+            CHECK(yes_hit && *yes_hit == "yes_lbl");
+            CHECK(no_hit && *no_hit == "no_lbl");
+        }
 
         // Reload WITH .dat.arisa companion.
         dc4scene::SceneRunner with_companion(data.string());
@@ -4150,8 +4209,9 @@ void dc1_fandisk_native_save_regressions(const fs::path& root) {
         fs::remove(companion1);
         dc4scene::SceneRunner pure_pc(data.string());
         CHECK(pure_pc.load_script((data / "MES/main.mes").string()));
+        pure_pc.load_dcpc_given_name(saves.string());
         CHECK(pure_pc.load_state(slot1.string()));
-        CHECK(pure_pc.speaker() == "Nemu" && pure_pc.current_line() == "HELLO_DC1FD");
+        CHECK(pure_pc.speaker() == custom_name && pure_pc.current_line() == "HELLO_DC1FD");
         CHECK(pure_pc.variable(1, 5) == 42);
 
         // Advance to choice, save pure PC + companion, delete companion, reload at choice.

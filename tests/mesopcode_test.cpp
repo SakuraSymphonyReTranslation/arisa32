@@ -561,9 +561,11 @@ void dc1_fandisk_profiles() {
         CHECK(profile.opcodes[0x4D].kind == dc4::CmdKind::Text);
         CHECK(profile.opcodes[0x50].kind == dc4::CmdKind::Text);
         CHECK(profile.opcodes[0x51].kind == dc4::CmdKind::Words4);
+        CHECK(profile.opcodes[0x1A].operation == dc4::Opcode::CHECKPOINT);
         CHECK(profile.opcodes[0x1B].operation == dc4::Opcode::UNKNOWN);
         CHECK(profile.opcodes[0x30].operation == dc4::Opcode::UNKNOWN);
         CHECK(profile.opcodes[0x31].operation == dc4::Opcode::TRANSFER);
+        CHECK(profile.opcodes[0x3F].operation == dc4::Opcode::INPUT_SKIP_TARGET);
         CHECK(profile.opcodes[0x5E].operation == dc4::Opcode::PLAY_SE);
         decode_all(dialect, version);
     }

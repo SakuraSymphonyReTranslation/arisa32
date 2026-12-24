@@ -680,7 +680,10 @@ void sync_quick_save_availability(Engine* e) {
 std::string restore_save(Engine* e, const std::string& path,
                          std::optional<dc4scene::DcpcMenuExit> dcpc_exit = std::nullopt) {
     if (e->presentation.active()) return "Scene transition in progress";
-    if (!e->scene->save_load_allowed()) return "Save/Load unavailable during scene replay";
+    const bool dcws_replay_load = dc4::is_dcws_version(e->scene->save_format_version()) &&
+                                  e->scene->variable(9, 7) == 0;
+    if (!e->scene->save_load_allowed() && !dcws_replay_load)
+        return "Save/Load unavailable during scene replay";
     if (dc2pc_menu(e)) {
         // Validate and decode into a silent mixer. Failed loads leave the live
         // scene/audio intact; successful loads become audible only behind black.
@@ -1554,7 +1557,7 @@ Java_org_dc4engine_Dc4Activity_dc4Init(JNIEnv* env, jobject thiz, jstring data_d
     if (scripted_dcpc) {
         e->scene->load_dcpc_given_name(e->save_dir);
         e->scene->load_dcpc_system_voice(e->save_dir);
-        if (dc4::is_dcpc_game(e->data_dir) && !e->scene->load_dcpc_gallery_progress(e->save_dir, &err))
+        if (dc4::is_dc1_game(e->data_dir) && !e->scene->load_dcpc_gallery_progress(e->save_dir, &err))
             LOGE("D.C.P.C. gallery: %s", err.c_str());
     }
     if (dc4::is_dc3_version(e->scene->save_format_version())) {
@@ -2395,7 +2398,10 @@ Java_org_dc4engine_Dc4Activity_dc4SlotsOpen(JNIEnv* env, jobject, jboolean loadi
     Engine* e = g_engine;
     if (!e || !e->scene || e->paused) return env->NewStringUTF("Engine is not running");
     if (e->presentation.active()) return env->NewStringUTF("Scene transition in progress");
-    if (!e->scene->save_load_allowed()) return env->NewStringUTF("Save/Load unavailable during scene replay");
+    const bool dcws_replay_load = loading && dc4::is_dcws_version(e->scene->save_format_version()) &&
+                                  e->scene->variable(9, 7) == 0;
+    if (!e->scene->save_load_allowed() && !dcws_replay_load)
+        return env->NewStringUTF("Save/Load unavailable during scene replay");
     std::string error;
     if ((!e->save_screen.loaded() || e->save_screen_overlay != g_config.overlay) &&
         !e->save_screen.load(e->data_dir, &error))

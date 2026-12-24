@@ -1145,26 +1145,52 @@ void SaveScreen::draw_dcpc(const std::vector<SaveSlot>& slots, int mx, int my, b
         const auto action = visible_slot_action(row);
         const bool highlight = action.type != SaveActionType::None &&
             (same_action(hovered, action) || same_action(pending_action_, action));
-        blit(chip_, 0, highlight ? kDcpcSlotH : 0, kDcpcSlotW, kDcpcSlotH, kDcpcSlotX, y, frame);
+        if (dcws_) {
+            const int sx = (special && row == 0) ? kDcpcSlotW
+                : (special && row == 1) ? (highlight ? kDcpcSlotW : 0) : 0;
+            const int sy = (special && row == 1) ? (kDcpcSlotH * 2)
+                : (highlight ? kDcpcSlotH : 0);
+            blit(chip_, sx, sy, kDcpcSlotW, kDcpcSlotH, kDcpcSlotX, y, frame);
+        } else {
+            blit(chip_, 0, highlight ? kDcpcSlotH : 0, kDcpcSlotW, kDcpcSlotH, kDcpcSlotX, y, frame);
+        }
         if (!slot || !slot->occupied) continue;
-        if (special) text(row == 0 ? u"自動" : u"最新", 481, y + 8, 48, 25, 0x14515B);
+        if (special && !dcws_) text(row == 0 ? u"自動" : u"最新", 481, y + 8, 48, 25, 0x14515B);
         const int icon = slot->character_icon;
-        if (!dcws_ && !special && icon >= 0 && icon < dc4scene::kDcpcSaveIconCount)
+        if (dcws_ && !special && icon >= 0 && icon <= 16) {
+            blit(chip_, 288 + (icon % 6) * 64, 144 + (icon / 6) * 64,
+                 56, 56, kDcpcSlotX + 8, y + 8, frame);
+        } else if (!dcws_ && !special && icon >= 0 && icon < dc4scene::kDcpcSaveIconCount) {
             blit(system_goto_, icon % kDcpcIconColumns * kDcpcIconSize,
                  icon / kDcpcIconColumns * kDcpcIconSize, kDcpcIconSize, kDcpcIconSize,
                  kDcpcSlotX, y + 8, frame);
+        }
         if (slot->story_date.empty())
-            text(slot->excerpt, 538, y + 9, 211, 22);
+            text(slot->excerpt, dcws_ ? 546 : 538, y + 9, 211, 22);
         else
-            text(slot->story_date, 538, y + 5, 211, 28);
+            text(slot->story_date, dcws_ ? 546 : 538, y + 5, 211, 28);
         std::u16string stamp = slot->timestamp;
         if (stamp.size() >= 16 && stamp[4] == u' ' && stamp[13] == u':') {
-            stamp = stamp.substr(5, 11);
-            if (stamp[0] == u'0') stamp[0] = u' ';
-            if (stamp[3] == u'0') stamp[3] = u' ';
-            stamp = u"【" + stamp + u"】";
+            if (dcws_) {
+                auto strip_zero = [](char16_t tens, char16_t ones) {
+                    std::u16string s;
+                    s += (tens == u'0' ? u' ' : tens);
+                    s += ones;
+                    return s;
+                };
+                stamp = stamp.substr(0, 4) + u"年" + strip_zero(stamp[5], stamp[6]) + u"月" +
+                        strip_zero(stamp[8], stamp[9]) + u"日 " +
+                        strip_zero(stamp[11], stamp[12]) + u"時" +
+                        strip_zero(stamp[14], stamp[15]) + u"分";
+            } else {
+                stamp = stamp.substr(5, 11);
+                if (stamp[0] == u'0') stamp[0] = u' ';
+                if (stamp[3] == u'0') stamp[3] = u' ';
+                stamp = u"【" + stamp + u"】";
+            }
         }
-        text(stamp, 582, y + 40, 157, 22);
+        if (dcws_) text(stamp, 546, y + 46, 208, 17);
+        else text(stamp, 582, y + 40, 157, 22);
     }
     const int hovered_button = modal ? -1 : dcpc_page_button_at(nx, ny);
     if (dcws_) {

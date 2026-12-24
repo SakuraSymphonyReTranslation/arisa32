@@ -44,6 +44,8 @@ constexpr size_t kDcpcSystemRoutesOffset = 0x70;
 constexpr size_t kDcpcSystemVoiceOffset = 0xC5;
 constexpr size_t kDcpcSystemCgOffset = 0xD4;
 constexpr size_t kDcpcSystemReplayOffset = 0x2D4;
+constexpr size_t kDc1FdSystemCgCount = 500;
+constexpr size_t kDc1FdSystemReplayOffset = 0x2C8;
 constexpr int kDalSegnoSettings[] = {5,7,8,9,10,11,12,14,15,26,27,28,29,30,190,194,
     197,198,199,200,201,202,203,205,206,207,208,209,210,211,212,213,214,218,221,222,225,237};
 constexpr std::pair<int,size_t> kDalSegnoNativeSettings[] = {
@@ -123,23 +125,51 @@ int dcpc_weekday(int month, int day) {
     return (kDcpcMonthStarts[month - 1] + day + 1) % 7;
 }
 
-std::pair<int, int> dcpc_script_date(const std::string& script) {
-    if (script.size() < 4 || !std::all_of(script.begin(), script.begin() + 4,
-            [](char ch) { return ch >= '0' && ch <= '9'; })) return {};
-    const int month = 10 * (script[0] - '0') + (script[1] - '0');
-    const int day = 10 * (script[2] - '0') + (script[3] - '0');
+std::pair<int, int> parse_mmdd_at(std::string_view text, size_t offset) {
+    if (text.size() < offset + 4) return {};
+    for (size_t i = 0; i < 4; ++i) {
+        if (text[offset + i] < '0' || text[offset + i] > '9') return {};
+    }
+    const int month = 10 * (text[offset] - '0') + (text[offset + 1] - '0');
+    const int day = 10 * (text[offset + 2] - '0') + (text[offset + 3] - '0');
     return dcpc_valid_date(month, day) ? std::make_pair(month, day) : std::pair<int, int>{};
+}
+
+std::pair<int, int> dcpc_script_date(const std::string& script) {
+    const auto slash = script.find_last_of("/\\");
+    const std::string_view base = slash == std::string::npos
+        ? std::string_view(script) : std::string_view(script).substr(slash + 1);
+    if (const auto direct = parse_mmdd_at(base, 0); direct.first) return direct;
+    // DCSV.EXE 0x407A21: ms_<route>_<MMDD>_<seq> (optional '_' after 5th char).
+    if (base.size() >= 9 && (base[0] == 'm' || base[0] == 'M') &&
+        (base[1] == 's' || base[1] == 'S') && base[2] == '_') {
+        size_t pos = 5;
+        if (pos < base.size() && base[pos] == '_') ++pos;
+        if (const auto dcsv = parse_mmdd_at(base, pos); dcsv.first) return dcsv;
+    }
+    // DCWS fallback: <route>_<MMDD>_<seq> (e.g. f_1221_a).
+    if (base.size() >= 6 && std::isalpha(static_cast<unsigned char>(base[0])) && base[1] == '_') {
+        if (const auto dcws = parse_mmdd_at(base, 2); dcws.first) return dcws;
+    }
+    return {};
+}
+
+std::u16string fullwidth_digits(int value) {
+    std::u16string digits;
+    for (char digit : std::to_string(value)) digits += char16_t(u'０' + digit - '0');
+    return digits;
 }
 
 std::u16string dcpc_story_date(int month, int day, int weekday) {
     constexpr char16_t weekdays[] = u"日月火水木金土";
     if (!dcpc_valid_date(month, day) || weekday < 0 || weekday >= 7) return {};
-    const auto number = [](int value) {
-        std::u16string digits;
-        for (char digit : std::to_string(value)) digits += char16_t(u'０' + digit - '0');
-        return digits;
-    };
-    return number(month) + u"月" + number(day) + u"日（" + weekdays[weekday] + u"）";
+    return fullwidth_digits(month) + u"月" + fullwidth_digits(day) + u"日（" + weekdays[weekday] + u"）";
+}
+
+// DCWS.EXE 0x407140: full-width <month>月<day> without trailing 日 or weekday.
+std::u16string dcws_story_date(int month, int day) {
+    if (!dcpc_valid_date(month, day)) return {};
+    return fullwidth_digits(month) + u"月" + fullwidth_digits(day);
 }
 constexpr size_t kDcpcNativeSize = 0x1F44;
 constexpr size_t kDcpcNativeBgm = 0x484;
@@ -1399,12 +1429,21 @@ bool SceneRunner::DcpcGalleryProgress::merge(const DcpcGalleryProgress& source) 
 SceneRunner::DcpcGalleryProgress SceneRunner::read_dcpc_gallery_system(const std::string& path) {
     DcpcGalleryProgress progress;
     std::vector<uint8_t> bytes;
-    if (!read_bytes(path, &bytes) || bytes.size() != kDcpcSystemDataSize ||
-        std::any_of(bytes.begin() + kDcpcSystemCgOffset, bytes.end(), [](uint8_t flag) { return flag > 1; })) {
+    if (!read_bytes(path, &bytes)) return progress;
+    const bool is_dcpc = bytes.size() == kDcpcSystemDataSize;
+    const bool is_fd = bytes.size() == kDc1FdSystemDataSize;
+    if (!is_dcpc && !is_fd) return progress;
+    const size_t cg_count = is_fd ? kDc1FdSystemCgCount : progress.cg.size();
+    const size_t replay_off = is_fd ? kDc1FdSystemReplayOffset : kDcpcSystemReplayOffset;
+    const size_t replay_count = std::min(progress.replay.size(), bytes.size() - replay_off);
+    if (std::any_of(bytes.begin() + kDcpcSystemCgOffset, bytes.begin() + kDcpcSystemCgOffset + cg_count,
+                    [](uint8_t flag) { return flag > 1; }) ||
+        std::any_of(bytes.begin() + replay_off, bytes.begin() + replay_off + replay_count,
+                    [](uint8_t flag) { return flag > 1; })) {
         return progress;
     }
-    std::copy_n(bytes.begin() + kDcpcSystemCgOffset, progress.cg.size(), progress.cg.begin());
-    std::copy_n(bytes.begin() + kDcpcSystemReplayOffset, progress.replay.size(), progress.replay.begin());
+    std::copy_n(bytes.begin() + kDcpcSystemCgOffset, cg_count, progress.cg.begin());
+    std::copy_n(bytes.begin() + replay_off, replay_count, progress.replay.begin());
     for (size_t i = 0; i < kDcpcReplayRouteIndices.size(); ++i)
         progress.routes[i] = bytes[kDcpcSystemRoutesOffset + kDcpcReplayRouteIndices[i]] != 0;
     return progress;
@@ -2089,6 +2128,7 @@ bool SceneRunner::restore_dalsegno_pc_save(const std::vector<uint8_t>& bytes, st
 
 bool SceneRunner::save_load_allowed() const {
     if (ds_replay_active_ || dalsegno_gallery_active() || dcpc_gallery_active_ || minigame_active()) return false;
+    if (mes_.dialect == dc4::MesDialect::DCWS) return variable(5, 4) == 0 && variable(9, 7) == 0;
     if (dc4::is_dc1_dialect(mes_.dialect)) return variable(9, 7) == 0;
     if (dc2dm_ui_ || mes_.dialect == dc4::MesDialect::ClassicDM)
         return variable(9, 7) == 0;
@@ -2115,7 +2155,7 @@ void SceneRunner::finish_replay() {
         script_wait_ms_ = 0;
         script_wait_skippable_ = true;
     }
-    if (mes_.dialect == dc4::MesDialect::DCPC) merge_dcpc_clear_progress();
+    if (dc4::is_dc1_dialect(mes_.dialect)) merge_dcpc_clear_progress();
     set_variable(9, 7, 0);
     if (dc2pc_ui_ || dc4::mes_uses_classic_dc2(mes_.dialect, mes_.version))
         set_variable(3, 30, 0);
@@ -2210,7 +2250,9 @@ bool SceneRunner::save_state(const std::string& filename, int dcpc_save_icon) {
 
 bool SceneRunner::load_state(const std::string& filename) {
     try {
-        if (!save_load_allowed()) throw std::runtime_error("Save/Load unavailable during scene replay");
+        const bool dcws_replay_load = mes_.dialect == dc4::MesDialect::DCWS && variable(9, 7) == 0;
+        if (!save_load_allowed() && !dcws_replay_load)
+            throw std::runtime_error("Save/Load unavailable during scene replay");
         const std::filesystem::path target(filename);
         if (!dc4::dalsegno_save_name_matches(target.filename().string(), dalsegno_game_version_))
             throw std::runtime_error("The save belongs to a different Dal Segno edition");
@@ -2618,6 +2660,10 @@ bool SceneRunner::restore_dc2pc_pc_save(const std::vector<uint8_t>& bytes, std::
         if (!resource_name(script, false)) throw std::runtime_error("invalid DC2PC saved scenario");
         if (script.find('.') == std::string::npos) script += ".mes";
         SceneRunner candidate(data_);
+        candidate.latin_mode_ = latin_mode_;
+        candidate.dcpc_native_given_name_ = dcpc_inherited_given_name();
+        candidate.dcpc_native_given_name_loaded_ = true;
+        candidate.dcpc_given_name_override_ = dcpc_given_name_override_;
         if (!candidate.load_script(data_ + "/MES/" + script)) throw std::runtime_error(candidate.last_error_);
         const uint32_t expected_version = sc ? 0x3B69 : fl ? 0x9C69 : ty ? 0x5F69 : 0x9969;
         if (candidate.mes_.version != expected_version)
@@ -3469,7 +3515,7 @@ struct StateRestore {
         owner.comu_visible_ = restored_comu_visible;
         owner.comu_group_ = false;
         owner.comu_items_ = std::move(restored_comu);
-        if (owner.mes_.dialect == dc4::MesDialect::DCPC) owner.merge_dcpc_gallery_progress();
+        if (dc4::is_dc1_dialect(owner.mes_.dialect)) owner.merge_dcpc_gallery_progress();
         if (candidate.mes_.dialect == dc4::MesDialect::DCPC && h.version < kDcpcSnapshotVersion)
             owner.clear_dcpc_legacy_gallery_flags(h.vm);
         if (dc4::is_dc1_dialect(candidate.mes_.dialect) && candidate.mes_.dialect == owner.mes_.dialect) {
@@ -3499,6 +3545,8 @@ struct StateRestore {
         owner.reset_restore_transients();
         if (owner.mes_.dialect == dc4::MesDialect::DCPC) {
             commit_dcpc_scene(owner, candidate, h);
+        }
+        if (dc4::is_dc1_dialect(owner.mes_.dialect)) {
             owner.merge_dcpc_gallery_progress();
             const auto background = owner.layers_.find(1);
             if (background != owner.layers_.end()) owner.award_dcpc_cg(background->second.name);
@@ -3678,6 +3726,10 @@ bool SceneRunner::restore_dc1_fandisk_pc_save(const std::vector<uint8_t>& bytes,
         if (!resource_name(script, false)) throw std::runtime_error("invalid DCWS/DCSV saved scenario");
         if (dc4::save_lower(std::filesystem::path(script).extension().string()) != ".mes") script += ".mes";
         SceneRunner candidate(data_);
+        candidate.latin_mode_ = latin_mode_;
+        candidate.dcpc_native_given_name_ = dcpc_inherited_given_name();
+        candidate.dcpc_native_given_name_loaded_ = true;
+        candidate.dcpc_given_name_override_ = dcpc_given_name_override_;
         if (!candidate.load_script(data_ + "/MES/" + script)) throw std::runtime_error(candidate.last_error_);
         if (!dc4::is_dc1_fandisk_dialect(candidate.mes_.dialect))
             throw std::runtime_error("PC save scenario is not DCWS or DCSV");
@@ -3838,7 +3890,7 @@ bool SceneRunner::restore_dc1_fandisk_pc_save(const std::vector<uint8_t>& bytes,
         sprites_.swap(candidate.sprites_);
         script_name_ = script;
         current_line_ = expand_dcpc_given_name(std::move(candidate.current_line_));
-        speaker_ = expand_dcpc_given_name(std::move(candidate.speaker_));
+        speaker_ = expand_dcpc_speaker(std::move(candidate.speaker_));
         transition_type_ = 0;
         reset_camera();
         scene_dirty_ = true;
@@ -4083,31 +4135,44 @@ void SceneRunner::persist_dcpc_system_voice() {
 }
 
 bool SceneRunner::load_dcpc_gallery_progress(const std::string& directory, std::string* error) {
-    if (mes_.dialect != dc4::MesDialect::DCPC) {
-        if (error) *error = "not a D.C.P.C. profile";
+    if (!dc4::is_dc1_dialect(mes_.dialect)) {
+        if (error) *error = "not a D.C. 1-series profile";
         return false;
     }
     if (error) error->clear();
     if (directory.empty()) return true;
 
     const auto root = dcpc_game_root(data_);
-    dcpc_legacy_gallery_flags_ = read_dcpc_gallery_system(dc4::resolve_original_asset(root.u8string(), "system.dat"));
-    dcpc_legacy_gallery_flags_.merge(read_dcpc_gallery_system(dc4::resolve_original_asset(directory, "system.dat")));
+    const bool is_fd = dc4::is_dc1_fandisk_dialect(mes_.dialect);
+    const char* native_sys = is_fd ? "system01.dat" : "system.dat";
+    const char* auto_slot = mes_.dialect == dc4::MesDialect::DCWS ? "dcws00.dat"
+        : mes_.dialect == dc4::MesDialect::DCSV ? "dcsv00.dat" : "dcpc00.dat";
+    const auto native_flags = [&](const std::string& dir) {
+        auto progress = read_dcpc_gallery_system(dc4::resolve_original_asset(dir, native_sys));
+        if (is_fd) dcpc_gallery_progress_.merge(progress);
+        else dcpc_legacy_gallery_flags_.merge(progress);
+    };
+    dcpc_legacy_gallery_flags_ = {};
+    native_flags(root.u8string());
+    native_flags(data_);
+    native_flags(directory);
 
     std::error_code ec;
     const auto saves = std::filesystem::u8path(directory);
     for (std::filesystem::directory_iterator file(saves, ec), end; !ec && file != end; file.increment(ec)) {
         const auto slot = dc4::save_lower(file->path().filename().u8string());
-        if (slot != "dcpc00.dat" && slot != "autosave.dc4sav" && dc4::save_slot_number(slot, mes_.version) < 0)
+        if (slot != auto_slot && slot != "autosave.dc4sav" && dc4::save_slot_number(slot, mes_.version) < 0)
             continue;
         if (!file->is_regular_file(ec)) continue;
         std::vector<uint8_t> record;
         if (!read_bytes(file->path().u8string(), &record)) continue;
 
         try {
-            if (dcpc_native_record(record)) {
-                if (record[kDcpcNativeVariables + 9 * 100 + 7] != 0) continue;
+            if (dcpc_native_record(record) || dc1_fandisk_native_record(record)) {
+                const size_t var_base = dc1_fandisk_native_record(record) ? 0xFF0 : kDcpcNativeVariables;
+                if (record[var_base + 9 * 100 + 7] != 0) continue;
                 award_dcpc_cg(dcpc_read_name(record, 0x84));
+                award_dcpc_replay(dcpc_read_name(record, 4));
                 const auto sidecar = dc4::save_named_target(saves, file->path().filename().u8string() + ".arisa");
                 std::vector<uint8_t> companion, snapshot;
                 if (!read_bytes(sidecar.u8string(), &companion) || !unpack_pc_companion(record, companion, &snapshot))
@@ -4159,7 +4224,11 @@ dc4scene::DcpcSaveMetadata read_dcpc_save_metadata(const std::string& path) {
         }
         if (dc1_fandisk_native_record(bytes)) {
             DcpcSaveMetadata metadata;
-            const int icon = bytes[kDc1FdNativeIcon];
+            const auto script = dcpc_read_name(bytes, 4);
+            const bool is_dcsv_story = bytes[kDc1FdNativeStoryDate] != 0 ||
+                (script.size() >= 3 && (script[0] == 'm' || script[0] == 'M') &&
+                 (script[1] == 's' || script[1] == 'S') && script[2] == '_');
+            const int icon = is_dcsv_story ? bytes[kDc1FdNativeIcon] : bytes[kDc1FdNativeDcwsBadge];
             if (icon < kDcpcSaveIconCount) metadata.character_icon = icon;
             const int dcsv_month = bytes[kDc1FdNativeStoryDate];
             const int dcsv_day = bytes[kDc1FdNativeStoryDate + 1];
@@ -4170,12 +4239,20 @@ dc4scene::DcpcSaveMetadata read_dcpc_save_metadata(const std::string& path) {
                 const int dcws_month = bytes[kDc1FdNativeDcwsDate];
                 const int dcws_day = bytes[kDc1FdNativeDcwsDate + 1];
                 if (dcpc_valid_date(dcws_month, dcws_day))
-                    metadata.story_date = dcpc_story_date(dcws_month, dcws_day, dcpc_weekday(dcws_month, dcws_day));
+                    metadata.story_date = dcws_story_date(dcws_month, dcws_day);
             }
             if (metadata.story_date.empty()) {
-                const auto script = dcpc_read_name(bytes, 4);
                 const auto [month, day] = dcpc_script_date(script);
-                if (month) metadata.story_date = dcpc_story_date(month, day, dcpc_weekday(month, day));
+                if (month) {
+                    metadata.story_date = is_dcsv_story
+                        ? dcpc_story_date(month, day, dcpc_weekday(month, day))
+                        : dcws_story_date(month, day);
+                }
+            }
+            if (metadata.story_date.empty() && bytes.size() >= 0x28C4 + 60 && bytes[0x28C4] != 0) {
+                const auto begin = bytes.begin() + 0x28C4;
+                const auto end = std::find(begin, begin + 60, 0);
+                metadata.story_date = sjis_to_utf16(std::string(begin, end));
             }
             metadata.timestamp = format_native_timestamp(bytes, kDc1FdNativeTimestamp);
             return metadata;

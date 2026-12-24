@@ -263,12 +263,18 @@ struct ComuItem {
     std::string text;       // SJIS bubble text; empty for stamps
 };
 
+struct ButtonCaption {
+    int x = 0, y = 0, flags = 0;
+    std::u16string text;
+};
+
 // One interactive widget from the UI script (0x72 hit rect + 0x54 action).
 struct UiButton {
     int x = 0, y = 0, w = 0, h = 0;
     std::string action;
     UiChip state[3];
     std::array<std::vector<UiChip>, 3> layers;
+    std::array<std::vector<ButtonCaption>, 3> captions;
     bool is_slider = false;
     int slider_bank = -1;
     int slider_index = 0;
@@ -362,9 +368,11 @@ public:
     bool waiting_for_time() const {
         if (!script_wait_pending_) return false;
         if (script_wait_ms_ == kDc2dmVoiceWait) {
-            return dc4::is_dalsegno_version(mes_.version)
-                ? (audio_ && audio_->device_ready() && voice_playing())
-                : dc2dm_voice_audible();
+            if (dc4::is_dalsegno_version(mes_.version) || dc4::is_dc1_dialect(mes_.dialect)) {
+                return audio_ && audio_->device_ready() && voice_playing() &&
+                       audio_->master_volume() > 0 && audio_->user_volume(dc4::AudioGroup::Voice) > 0;
+            }
+            return dc2dm_voice_audible();
         }
         return script_wait_ms_ != 0;
     }
@@ -753,6 +761,9 @@ private:
     bool dispatch_timing_command(const dc4::MesCommand& c);
     bool dispatch_dcpc_command(const dc4::MesCommand& c);
     bool dispatch_dc1_fandisk_command(const dc4::MesCommand& c);
+    std::u16string format_dc1_caption(const std::string& raw, bool* small_font) const;
+    void open_dc1_confirm_prompt(const std::string& raw_prompt);
+    void draw_dc1_confirm_prompt();
     uint16_t dcpc_system_voice_index() const {
         return mes_.dialect == dc4::MesDialect::DCWS ? 10 : kDcpcSystemVoiceIndex;
     }
@@ -820,6 +831,7 @@ private:
     static constexpr const char* kDcpcGivenNameMarker = "$n";
     std::string dcpc_inherited_given_name();
     std::string expand_dcpc_given_name(std::string text);
+    std::string expand_dcpc_speaker(std::string speaker);
     bool dispatch_dc3pp_music(const dc4::MesCommand& c);
     void update_dc3pp_music();
     void draw_dc3pp_music();
@@ -1046,6 +1058,15 @@ private:
     MesWinLayout layout_;
     bool dc2pc_ui_ = false;
     bool dcpc_ui_ = false;
+    bool dc1_has_pending_caption_ = false;
+    int dc1_pending_caption_x_ = 0, dc1_pending_caption_y_ = 0;
+    int dc1_pending_caption_flags_ = 0, dc1_pending_caption_state_ = 0;
+    struct Dc1ConfirmPrompt {
+        bool active = false;
+        int x = 300, y = 200;
+        std::string yes_label, no_label;
+        std::u16string prompt;
+    } dc1_confirm_;
     bool dcpc_gallery_script_ = false;
     bool dcpc_gallery_active_ = false;
     uint32_t dcpc_gallery_revision_ = 0, dcpc_gallery_image_revision_ = 0;
