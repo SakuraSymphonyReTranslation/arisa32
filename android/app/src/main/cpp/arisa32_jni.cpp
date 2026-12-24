@@ -394,7 +394,9 @@ bool advance_scene(Engine* e) {
 }
 
 bool over_widget(Engine* e, int x, int y) {
-    if (e->scene->waiting_for_choice() || e->scene->credits_active() || !e->scene->pending_movie().empty())
+    if (e->scene->credits_active() || !e->scene->pending_movie().empty())
+        return false;
+    if (e->scene->waiting_for_choice() && !e->scene->sidebar_visible() && e->scene->choice_at(x, y) >= 0)
         return false;
     return e->scene->hit_test(x, y) != nullptr;
 }
@@ -2177,9 +2179,13 @@ Java_org_dc4engine_Dc4Activity_dc4Touch(JNIEnv* env, jobject thiz, jint action, 
         return env->NewStringUTF("");
     }
     std::string message;
-    if (e->scene->waiting_for_choice() && !e->scene->sidebar_visible()) {
-        const int choice = e->scene->choice_at(x, y);
-        if (choice >= 0 && (e->pressed_choice < 0 || choice == e->pressed_choice) && e->scene->choose(size_t(choice))) {
+    const bool choice_mode = e->scene->waiting_for_choice() && !e->scene->sidebar_visible();
+    const int choice = (choice_mode && e->scene->message_visible()) ? e->scene->choice_at(x, y) : -1;
+    if (choice_mode && !e->scene->message_visible()) {
+        if (x >= 0 && x < dc4scene::kScreenW && y >= 0 && y < dc4scene::kScreenH)
+            e->scene->set_message_visible(true);
+    } else if (choice >= 0) {
+        if ((e->pressed_choice < 0 || choice == e->pressed_choice) && e->scene->choose(size_t(choice))) {
             e->pressed_choice = -1;
             if (!advance_scene(e)) message = stopped_message(e);
         }
@@ -2198,7 +2204,7 @@ Java_org_dc4engine_Dc4Activity_dc4Touch(JNIEnv* env, jobject thiz, jint action, 
                 return env->NewStringUTF(message.c_str());
             }
         }
-    } else if (x >= 0 && x < dc4scene::kScreenW && y >= 0 && y < dc4scene::kScreenH) {
+    } else if (!choice_mode && x >= 0 && x < dc4scene::kScreenW && y >= 0 && y < dc4scene::kScreenH) {
         if (!e->scene->dalsegno_menu_active() && !Java_org_dc4engine_Dc4Activity_dc4Advance(env, thiz)) {
             message = stopped_message(e);
         }

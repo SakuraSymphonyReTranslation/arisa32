@@ -1222,6 +1222,7 @@ bool SceneRunner::load_script(const std::string& mes_path, const std::string& en
     if (dcpc_ui_) captured_slider_ = -1;
     minigame_.reset();
     dc1_shoot_.reset();
+    if (dc4::save_lower(script_name_) != "pin_ball.mes") dcsv_pinball_.reset();
     script_wait_pending_ = false;
     script_wait_ms_ = 0;
     script_wait_skippable_ = true;
@@ -1427,10 +1428,44 @@ bool SceneRunner::jump_to_label(std::string label) {
 }
 
 bool SceneRunner::minigame_active() const {
-    return (minigame_ && minigame_->active()) || (dc1_shoot_ && dc1_shoot_->active());
+    return (minigame_ && minigame_->active()) ||
+           (dc1_shoot_ && dc1_shoot_->active()) ||
+           (dcsv_pinball_ && dcsv_pinball_->active());
 }
 
 void SceneRunner::sync_minigame() {
+    if (dcsv_pinball_ && script_wait_pending_ && !dc1_shoot_ && !minigame_) {
+        for (std::string se = dcsv_pinball_->take_se_request(); !se.empty(); se = dcsv_pinball_->take_se_request()) {
+            if (audio_) {
+                const int ch = audio_->free_channel(dc4::AudioGroup::Se);
+                audio_->play_file(ch >= 0 ? ch : 3, se);
+            }
+        }
+        if (!dcsv_pinball_->active()) {
+            using Out = DcsvPinballMinigame::Outcome;
+            const auto out = dcsv_pinball_->outcome();
+            if (out == Out::StartGame) {
+                vm_.write_variable(6, 3, 1);
+            } else if (out == Out::ExitToMenu) {
+                vm_.write_variable(6, 3, 2);
+            } else if (out == Out::TriggerHanabi) {
+                vm_.write_variable(6, 2, 1);
+                vm_.write_variable(6, 4, 2);
+                vm_.write_variable(6, 5, 0);
+            } else if (out == Out::RetryGame) {
+                vm_.write_variable(6, 2, 0);
+                vm_.write_variable(6, 4, 0);
+                vm_.write_variable(6, 5, 0);
+            } else if (out == Out::ReturnTitle) {
+                vm_.write_variable(6, 2, 0);
+                vm_.write_variable(6, 4, 1);
+                vm_.write_variable(6, 5, 0);
+            }
+            script_wait_ms_ = 0;
+            scene_dirty_ = true;
+        }
+        return;
+    }
     if (dc1_shoot_) {
         std::string bgm_path;
         bool stop_only = false;
@@ -1479,6 +1514,11 @@ void SceneRunner::sync_minigame() {
 }
 
 void SceneRunner::minigame_pointer(int action, int x, int y) {
+    if (dcsv_pinball_ && dcsv_pinball_->active()) {
+        dcsv_pinball_->pointer(action, x, y);
+        sync_minigame();
+        return;
+    }
     if (dc1_shoot_) {
         dc1_shoot_->pointer(action, x, y);
         sync_minigame();
@@ -1490,6 +1530,11 @@ void SceneRunner::minigame_pointer(int action, int x, int y) {
 }
 
 void SceneRunner::minigame_key(Dc2dmMinigame::Key key) {
+    if (dcsv_pinball_ && dcsv_pinball_->active()) {
+        dcsv_pinball_->key(key);
+        sync_minigame();
+        return;
+    }
     if (dc1_shoot_) {
         dc1_shoot_->key(key);
         sync_minigame();
@@ -1531,6 +1576,32 @@ bool SceneRunner::launch_dc1_external_minigame(const std::string& command) {
     script_wait_ms_ = -1;
     script_wait_skippable_ = false;
     scene_dirty_ = true;
+    return true;
+}
+
+bool SceneRunner::handle_dcsv_pinball_opcode(uint16_t p1, uint16_t p2) {
+    if (!dcsv_pinball_) {
+        dcsv_pinball_ = std::make_unique<DcsvPinballMinigame>();
+        const uint32_t seed = uint32_t(std::chrono::steady_clock::now().time_since_epoch().count());
+        dcsv_pinball_->configure(data_, data_ + "/SaveData/dcsv-pinball-rank.dat", seed);
+    }
+    if (p1 == 15) {
+        dcsv_pinball_->reset_game();
+        return true;
+    }
+    bool started = false;
+    if (p1 == 20 && p2 == 0) started = dcsv_pinball_->enter_title();
+    else if (p1 == 20 && p2 == 1) started = dcsv_pinball_->enter_hanabi();
+    else if (p1 == 16) started = dcsv_pinball_->enter_play();
+    if (!started) {
+        vm_.write_variable(6, 3, 2);
+        return true;
+    }
+    script_wait_pending_ = true;
+    script_wait_ms_ = -1;
+    script_wait_skippable_ = false;
+    scene_dirty_ = true;
+    sync_minigame();
     return true;
 }
 
@@ -1855,7 +1926,7 @@ bool SceneRunner::dispatch_dc1_fandisk_command(const MesCommand& c) {
         return true;
     case 0x1C:
         if (c.p1 == 1 && c.p2 <= 1) set_dcpc_story_date(c.p2 == 0);
-        else if (c.p1 == 15 || c.p1 == 16 || c.p1 == 20) vm_.write_variable(6, 3, 2);
+        else if (c.p1 == 15 || c.p1 == 16 || c.p1 == 20) handle_dcsv_pinball_opcode(c.p1, c.p2);
         return true;
     case 0x22:
         if (c.p1 == 0 && c.p2 == 0) {
@@ -5613,6 +5684,11 @@ void SceneRunner::update(uint32_t elapsed_ms) {
         for (auto& caption : ds_captions_) caption.elapsed_ms += elapsed_ms;
     if (sidebar_visible_) return;
     if (reviewing_dialogue() || !pending_movie_.empty()) return;
+    if (dcsv_pinball_ && dcsv_pinball_->active()) {
+        dcsv_pinball_->update(elapsed_ms);
+        sync_minigame();
+        return;
+    }
     if (dc1_shoot_) {
         dc1_shoot_->update(elapsed_ms);
         sync_minigame();
@@ -6060,6 +6136,7 @@ void SceneRunner::draw(int reveal_chars) {
         return;
     }
     if (ds_name_pending_) { draw_dalsegno_name(); return; }
+    if (dcsv_pinball_ && dcsv_pinball_->active()) { dcsv_pinball_->draw(font_, &frame_); return; }
     if (dc1_shoot_ && dc1_shoot_->active()) { dc1_shoot_->draw(font_, &frame_); return; }
     if (minigame_active()) { minigame_->draw(font_, &frame_); return; }
     if (dc2dm_ending_.active) { draw_dc2dm_ending(); return; }
@@ -6285,7 +6362,8 @@ void SceneRunner::draw(int reveal_chars) {
             const int state = hover ? (pointer_down_ ? 2 : 1) : 0;
             blit_chip(b.state[state].valid ? b.state[state] : b.state[0], 255);
         }
-    } else if (waiting_for_choice()) {
+    } else if (waiting_for_choice() &&
+               (message_visible_ || (!is_dc4_or_dc4ph_ && mes_.version != 0xAAB6 && mes_.version != 0xABB6))) {
         draw_choices();
     }
     if (ds && !current_line_.empty()) draw_dalsegno_confirmation();
@@ -7660,7 +7738,10 @@ const std::string* SceneRunner::hit_test(int x, int y) const {
                 return &b.action;
         return nullptr;
     }
-    if (vm_.waiting_for_choice()) return nullptr;
+    if (vm_.waiting_for_choice()) {
+        const bool allow_choice_toolbar = is_dc4_or_dc4ph_ || mes_.version == 0xAAB6 || mes_.version == 0xABB6;
+        if (!allow_choice_toolbar || choice_at(x, y) >= 0) return nullptr;
+    }
     if (dc2pc_button_wait_) {
         const auto* button = dc2pc_button_at(x, y);
         return button ? &button->action : nullptr;

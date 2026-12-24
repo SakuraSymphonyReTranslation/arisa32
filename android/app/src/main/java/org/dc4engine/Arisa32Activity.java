@@ -812,13 +812,13 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
             }
             int action = event.getActionMasked();
             RectF viewport = inputViewport(surface.getWidth(), surface.getHeight());
-            // Allow a second finger to press right-margin minigame controls (x >= 1120)
-            // while the primary finger drags the character inside the playfield.
+            // Allow a second finger to press side-margin minigame controls (x < 160 or x >= 1120)
+            // while the primary finger drags or holds the opposite flipper/playfield.
             if (action == MotionEvent.ACTION_POINTER_DOWN && secondaryPointerId < 0) {
                 int pIdx = event.getActionIndex();
                 int sx = ScreenViewport.gameX(viewport, event.getX(pIdx), event.getY(pIdx));
                 int sy = ScreenViewport.gameY(viewport, event.getX(pIdx), event.getY(pIdx));
-                if (sx >= 1120) {
+                if (sx >= 0 && (sx < 160 || sx >= 1120)) {
                     secondaryPointerId = event.getPointerId(pIdx);
                     touches.offer(new Touch(MotionEvent.ACTION_DOWN, sx, sy));
                 }

@@ -23,6 +23,7 @@
 #include "arisa32/voice.h"
 #include "arisa32/dc2dm_minigame.h"
 #include "arisa32/dc1_shoot_minigame.h"
+#include "arisa32/dcsv_pinball_minigame.h"
 
 #include <cstdint>
 #include <array>
@@ -504,6 +505,7 @@ public:
     void minigame_key(Dc2dmMinigame::Key key);
     const Dc2dmMinigame* minigame() const { return minigame_.get(); }
     const Dc1ShootMinigame* dc1_shoot() const { return dc1_shoot_.get(); }
+    const DcsvPinballMinigame* dcsv_pinball() const { return dcsv_pinball_.get(); }
     void set_message_visible(bool visible) { message_visible_ = visible; scene_dirty_ = true; }
     bool message_visible() const { return message_visible_; }
     void set_taskbar_visible(bool visible) { taskbar_visible_ = visible; scene_dirty_ = true; }
@@ -820,6 +822,7 @@ private:
     void sync_dcpc_audio();
     void sync_minigame();
     bool launch_dc1_external_minigame(const std::string& command);
+    bool handle_dcsv_pinball_opcode(uint16_t p1, uint16_t p2);
     bool dispatch_flow_command(const dc4::MesCommand& c, size_t& transfers);
     bool dispatch_ui_chip_command(const dc4::MesCommand& c);
     bool dispatch_layer_command(const dc4::MesCommand& c);
@@ -937,6 +940,7 @@ private:
     double script_wait_ms_ = 0;
     std::unique_ptr<Dc2dmMinigame> minigame_;
     std::unique_ptr<Dc1ShootMinigame> dc1_shoot_;
+    std::unique_ptr<DcsvPinballMinigame> dcsv_pinball_;
     bool script_wait_pending_ = false;
     bool script_wait_skippable_ = true;
     double dc2pc_clock_ms_ = 0, dc2pc_wait_reference_ms_ = 0;

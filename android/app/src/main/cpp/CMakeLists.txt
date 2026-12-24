@@ -32,6 +32,7 @@ set(DC4_CORE_SRC
     ${DC4_CORE}/src/scene_endings.cpp
     ${DC4_CORE}/src/dc2dm_minigame.cpp
     ${DC4_CORE}/src/dc1_shoot_minigame.cpp
+    ${DC4_CORE}/src/dcsv_pinball_minigame.cpp
     ${DC4_CORE}/src/dc2dm_suit.cpp
     ${DC4_CORE}/src/dc2dm_reversi.cpp
     ${DC4_CORE}/src/log_screen.cpp
