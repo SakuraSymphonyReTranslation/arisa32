@@ -1,5 +1,6 @@
 #include "arisa32/dc1_shoot_minigame.h"
 #include "arisa32/crx.h"
+#include "arisa32/dc1_minigame_help.h"
 #include "arisa32/resource.h"
 #include "arisa32/scene.h"
 
@@ -46,6 +47,9 @@ constexpr ScreenRect kBtnMenuDown = {1144, 266, 112, 72};
 constexpr ScreenRect kBtnMenuOk = {1144, 366, 112, 84};
 constexpr ScreenRect kBtnMenuX = {1144, 470, 112, 72};
 constexpr ScreenRect kBtnLeftBack = {14, 260, 132, 64};
+constexpr ScreenRect kBtnHelpMargin = {14, 634, 132, 56};
+constexpr ScreenRect kBtnHelpLang = {288, 126, 152, 46};
+constexpr ScreenRect kBtnHelpClose = {546, 566, 188, 48};
 
 // Native 640x480 bullet atlas rects in mg/tama.CRX (Shoot 1) and fallback.
 constexpr Dc1ShootRect kTamaPetals[4] = {
@@ -465,6 +469,9 @@ struct Dc1ShootMinigame::Impl {
 
     Edition edition = Edition::AfterBanana1;
     Phase phase = Phase::Finished;
+    bool help_open = false;
+    bool help_from_pause = false;
+    Dc1HelpLang help_lang = Dc1HelpLang::En;
     std::string root_dir;
     std::string rank_path;
     uint32_t rng = 1;
@@ -1366,15 +1373,35 @@ struct Dc1ShootMinigame::Impl {
         }
     }
 
+    void open_help(bool from_pause) {
+        help_from_pause = from_pause;
+        help_lang = dc1_help_initial_lang(false);
+        help_open = true;
+    }
+
+    void handle_help_tap(int x, int y) {
+        if (dc1_help_has_toggle(false) && kBtnHelpLang.contains(x, y)) {
+            help_lang = dc1_help_toggle_lang(help_lang, false);
+            queue_se(0);
+            return;
+        }
+        if (kBtnHelpClose.contains(x, y) || kBtnLeftBack.contains(x, y) || kBtnMenuX.contains(x, y)) {
+            help_open = false;
+            queue_se(0);
+        }
+    }
+
     void handle_paused_tap(int x, int y) {
-        const ScreenRect btns[3] = {
-            {to_screen_x(190), to_screen_y(180), to_screen_size(260), to_screen_size(58)},
-            {to_screen_x(190), to_screen_y(254), to_screen_size(260), to_screen_size(58)},
-            {to_screen_x(190), to_screen_y(328), to_screen_size(260), to_screen_size(58)},
+        const ScreenRect btns[4] = {
+            {to_screen_x(190), to_screen_y(148), to_screen_size(260), to_screen_size(56)},
+            {to_screen_x(190), to_screen_y(218), to_screen_size(260), to_screen_size(56)},
+            {to_screen_x(190), to_screen_y(288), to_screen_size(260), to_screen_size(56)},
+            {to_screen_x(190), to_screen_y(358), to_screen_size(260), to_screen_size(56)},
         };
         if (btns[0].contains(x, y) || kBtnPause.contains(x, y)) { phase = Phase::Playing; return; }
-        if (btns[1].contains(x, y)) { enter_title(); return; }
-        if (btns[2].contains(x, y)) { queue_bgm_stop(); phase = Phase::Finished; }
+        if (btns[1].contains(x, y)) { open_help(true); return; }
+        if (btns[2].contains(x, y)) { enter_title(); return; }
+        if (btns[3].contains(x, y)) { queue_bgm_stop(); phase = Phase::Finished; }
     }
 
     void handle_end_tap(int x, int y) {
@@ -1458,13 +1485,13 @@ struct Dc1ShootMinigame::Impl {
 
         if (action == 0) {
             pointer_down = true;
-            if (phase == Phase::Title) {
+            if (!help_open && phase == Phase::Title) {
                 const int hit = title_hit_index(x, y);
                 if (hit >= 0) menu_cursor = hit;
             }
             return;
         }
-        if (action == 2 && pointer_down && phase == Phase::Title) {
+        if (action == 2 && pointer_down && !help_open && phase == Phase::Title) {
             const int hit = title_hit_index(x, y);
             if (hit >= 0) menu_cursor = hit;
             return;
@@ -1472,6 +1499,8 @@ struct Dc1ShootMinigame::Impl {
         if (action != 1 || !pointer_down) return;
         pointer_down = false;
 
+        if (help_open) { handle_help_tap(x, y); return; }
+        if (phase == Phase::Title && kBtnHelpMargin.contains(x, y)) { open_help(false); return; }
         if (phase == Phase::Title) { handle_title_tap(x, y); return; }
         if (phase == Phase::CharSelect || phase == Phase::PartnerSelect) { handle_select_tap(x, y); return; }
         if (phase == Phase::Paused) { handle_paused_tap(x, y); return; }
@@ -1481,6 +1510,14 @@ struct Dc1ShootMinigame::Impl {
     void key(Dc2dmMinigame::Key k) {
         if (phase == Phase::Finished) return;
         using K = Dc2dmMinigame::Key;
+
+        if (help_open) {
+            if (k == K::Cancel || k == K::Accept) help_open = false;
+            else if ((k == K::Left || k == K::Right) && dc1_help_has_toggle(false)) {
+                help_lang = dc1_help_toggle_lang(help_lang, false);
+            }
+            return;
+        }
 
         if (phase == Phase::Title) {
             const int count = title_item_count();
@@ -1549,7 +1586,12 @@ struct Dc1ShootMinigame::Impl {
         fill_rect(frame, kPlayX - 2, 0, 2, kScreenH, 52, 66, 102);
         fill_rect(frame, kPlayX + kPlayW, 0, 2, kScreenH, 52, 66, 102);
 
+        if (help_open) {
+            draw_panel_button(font, frame, kBtnMenuX, "BACK", "", false, 64, 72, 118);
+            return;
+        }
         if (phase == Phase::Title) {
+            draw_panel_button(font, frame, kBtnHelpMargin, dc1_help_margin_label(), "", false, 48, 86, 152);
             draw_panel_button(font, frame, kBtnMenuUp, "UP", "", false, 38, 48, 84);
             draw_panel_button(font, frame, kBtnMenuDown, "DOWN", "", false, 38, 48, 84);
             draw_panel_button(font, frame, kBtnMenuOk, "OK", "", true, 54, 126, 84);
@@ -1904,15 +1946,65 @@ struct Dc1ShootMinigame::Impl {
         }
     }
 
+    void draw_help_overlay(const FontRenderer* font, std::vector<uint8_t>& frame) const {
+        fill_rect(frame, kPlayX, kPlayY, kPlayW, kPlayH, 8, 12, 26, 210);
+        const int card_x = 264, card_y = 104, card_w = 752, card_h = 528;
+        fill_rect(frame, card_x, card_y, card_w, card_h, 22, 36, 118, 248);
+        stroke_rect(frame, card_x, card_y, card_w, card_h, 180, 210, 255, 3);
+
+        const bool is_id = (help_lang == Dc1HelpLang::Id);
+        const std::string title = is_id
+            ? (edition == Edition::AfterBanana1 ? "CARA MAIN: AFTER BANANA 1" : "CARA MAIN: AFTER BANANA 2")
+            : (edition == Edition::AfterBanana1 ? "HOW TO PLAY: AFTER BANANA 1" : "HOW TO PLAY: AFTER BANANA 2");
+        draw_text_centered(font, frame, title, kPlayX + kPlayW / 2, card_y + 28, 24.0f, 0xFFE66D);
+        if (dc1_help_has_toggle(false)) {
+            draw_panel_button(font, frame, kBtnHelpLang, dc1_help_toggle_label(help_lang), "", false, 36, 74, 138);
+        }
+
+        const int lx = card_x + 38;
+        draw_text(font, frame, is_id ? "1. TUJUAN" : "1. GOAL", lx, card_y + 92, 20.0f, 0xFFE66D);
+        draw_text(font, frame, is_id
+            ? "Hindari proyektil musuh & kalahkan boss di setiap stage."
+            : "Dodge enemy bullets and defeat each stage boss.", lx, card_y + 124, 18.0f, 0xFFFFFF);
+        draw_text(font, frame, is_id
+            ? "Ambil item untuk menaikkan level senjata & mengisi energi."
+            : "Collect pickups to upgrade weapon level and restore energy.", lx, card_y + 154, 18.0f, 0x93C5FD);
+
+        draw_text(font, frame, is_id ? "2. KONTROL SENTUH" : "2. TOUCH CONTROLS", lx, card_y + 206, 20.0f, 0xFFE66D);
+        draw_text(font, frame, is_id
+            ? "- Geser area tengah untuk menggerakkan karakter."
+            : "- Drag anywhere on the playfield to move.", lx, card_y + 238, 18.0f, 0xFFFFFF);
+        draw_text(font, frame, is_id
+            ? "- Tahan FIRE untuk menembak manual."
+            : "- Hold FIRE to shoot continuously.", lx, card_y + 268, 18.0f, 0xFFFFFF);
+        draw_text(font, frame, is_id
+            ? "- BOMB: serangan spesial saat stok tersedia / 100%."
+            : "- BOMB: special attack when stock > 0 or gauge is 100%.", lx, card_y + 298, 18.0f, 0xFBBF24);
+        draw_text(font, frame, is_id
+            ? "- BANANA/ONIGIRI/CAT: aktifkan mode perisai (menyerap hit)."
+            : "- BANANA/ONIGIRI/CAT: toggle guard suit (drains energy).", lx, card_y + 328, 18.0f, 0x7CFFB2);
+
+        draw_text(font, frame, is_id
+            ? "TIPS: Matikan mode perisai untuk kembali menembak cepat!"
+            : "TIP: Turn the guard suit off to fire at full speed again!", lx, card_y + 388, 18.0f, 0x7CFFB2);
+
+        draw_panel_button(font, frame, kBtnHelpClose, dc1_help_close_label(help_lang, help_from_pause),
+                          "", false, 146, 56, 72);
+    }
+
     void draw_overlay(const FontRenderer* font, std::vector<uint8_t>& frame) const {
+        if (help_open) {
+            draw_help_overlay(font, frame);
+            return;
+        }
         if (phase == Phase::Paused) {
             fill_rect(frame, kPlayX, kPlayY, kPlayW, kPlayH, 0, 0, 0, 170);
             const int cx = kPlayX + kPlayW / 2;
-            draw_text_centered(font, frame, "PAUSED", cx, to_screen_y(112), 36.0f, 0xFFE680);
-            const char* opts[3] = {"RESUME", "RETURN TO TITLE", "EXIT MINIGAME"};
-            for (int i = 0; i < 3; ++i) {
-                const ScreenRect r{to_screen_x(190), to_screen_y(float(180 + i * 74)), to_screen_size(260), to_screen_size(58)};
-                draw_panel_button(font, frame, r, opts[i], "", i == 0, 56, 82, 140);
+            draw_text_centered(font, frame, "PAUSED", cx, to_screen_y(84), 36.0f, 0xFFE680);
+            const char* opts[4] = {"RESUME", dc1_help_pause_label(), "RETURN TO TITLE", "EXIT MINIGAME"};
+            for (int i = 0; i < 4; ++i) {
+                const ScreenRect r{to_screen_x(190), to_screen_y(float(148 + i * 70)), to_screen_size(260), to_screen_size(56)};
+                draw_panel_button(font, frame, r, opts[i], "", i == 0, i == 1 ? 48 : 56, i == 1 ? 86 : 82, i == 1 ? 152 : 140);
             }
             return;
         }
@@ -2030,6 +2122,13 @@ struct Dc1ShootMinigame::Impl {
         for (size_t i = 3; i < frame->size(); i += 4) (*frame)[i] = 255;
 
         draw_side_panels(font, *frame);
+        if (help_open) {
+            if (phase == Phase::Title) draw_title(font, *frame);
+            else if (phase == Phase::CharSelect || phase == Phase::PartnerSelect) draw_select(font, *frame);
+            else draw_playfield(font, *frame);
+            draw_help_overlay(font, *frame);
+            return;
+        }
         if (phase == Phase::Title) { draw_title(font, *frame); return; }
         if (phase == Phase::CharSelect || phase == Phase::PartnerSelect) { draw_select(font, *frame); return; }
         if (phase == Phase::Playing || phase == Phase::StageIntro || phase == Phase::Paused) {

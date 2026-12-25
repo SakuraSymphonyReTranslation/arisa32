@@ -158,9 +158,9 @@ int test_shoot1_lifecycle() {
 
     // Exit from Pause menu -> Finished
     game.key(dc4scene::Dc2dmMinigame::Key::Cancel);
-    // Tap EXIT MINIGAME button (native y=328..386 -> screen y=492..579, native x=190..450 -> screen x=445..835)
-    game.pointer(0, 640, 530);
-    game.pointer(1, 640, 530);
+    // Tap EXIT MINIGAME button (native y=358..414 -> screen y=537..621, native x=190..450 -> screen x=445..835)
+    game.pointer(0, 640, 575);
+    game.pointer(1, 640, 575);
     if (game.active()) return fail("shoot1 expected inactive after Exit tap");
 
     fs::remove(rank_file, ec);

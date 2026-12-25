@@ -1,5 +1,6 @@
 #include "arisa32/dcsv_circus_party_minigame.h"
 
+#include "arisa32/dc1_minigame_help.h"
 #include "arisa32/scene.h"
 
 #include <algorithm>
@@ -46,6 +47,207 @@ uint16_t read_u16(const uint8_t* p) {
 uint32_t read_u32(const uint8_t* p) {
     return uint32_t(p[0]) | (uint32_t(p[1]) << 8) |
            (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24);
+}
+
+static constexpr uint8_t kSpd8PredDelta[256] = {
+     16,  15,  14,  13,  12,  11,  10,   9, 247, 246, 245, 244, 243, 242, 241, 240,
+      8,   8,   7,   7,   6,   6,   5,   5, 251, 251, 250, 250, 249, 249, 248, 248,
+      4,   4,   4,   4,   4,   4,   4,   4,   3,   3,   3,   3,   3,   3,   3,   3,
+    253, 253, 253, 253, 253, 253, 253, 253, 252, 252, 252, 252, 252, 252, 252, 252,
+      0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
+      0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
+      0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
+      0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
+      2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,
+      2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,
+      1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,
+      1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254,
+    254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254,
+};
+
+static constexpr uint8_t kSpd8PredBits[256] = {
+     8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,
+     7,  7,  7,  7,  7,  7,  7,  7,  7,  7,  7,  7,  7,  7,  7,  7,
+     5,  5,  5,  5,  5,  5,  5,  5,  5,  5,  5,  5,  5,  5,  5,  5,
+     5,  5,  5,  5,  5,  5,  5,  5,  5,  5,  5,  5,  5,  5,  5,  5,
+     2,  2,  2,  2,  2,  2,  2,  2,  2,  2,  2,  2,  2,  2,  2,  2,
+     2,  2,  2,  2,  2,  2,  2,  2,  2,  2,  2,  2,  2,  2,  2,  2,
+     2,  2,  2,  2,  2,  2,  2,  2,  2,  2,  2,  2,  2,  2,  2,  2,
+     2,  2,  2,  2,  2,  2,  2,  2,  2,  2,  2,  2,  2,  2,  2,  2,
+     3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,
+     3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,
+     3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,
+     3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,
+     3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,
+     3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,
+     3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,
+     3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,
+};
+
+static constexpr uint8_t kSpd8PredMode[28] = {
+    4, 4, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5, 5, 5, 5, 5,
+    6, 6, 6, 6, 7, 7, 7, 7, 10, 11, 10, 11,
+};
+
+uint32_t read_be32(const uint8_t* p) {
+    return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) |
+           (uint32_t(p[2]) << 8) | uint32_t(p[3]);
+}
+
+uint32_t rotl32(uint32_t v, uint32_t shift) {
+    shift &= 31u;
+    if (shift == 0) return v;
+    return (v << shift) | (v >> (32u - shift));
+}
+
+void decode_spd8_pred24(const uint8_t* src, size_t src_sz, uint32_t w, uint32_t h,
+                        std::vector<uint8_t>* bgr_out) {
+    const size_t total_px = size_t(w) * size_t(h);
+    bgr_out->assign(total_px * 3 + 8, 0);
+    if (src_sz < 3 || total_px == 0) return;
+
+    std::vector<uint8_t> padded(src_sz + 16, 0);
+    std::memcpy(padded.data(), src, src_sz);
+
+    int pred[28];
+    const int row_bytes = int(w) * 3;
+    for (int i = 0; i < 16; ++i) pred[i] = -3;
+    for (int i = 16; i < 24; ++i) pred[i] = -row_bytes;
+    pred[24] = -row_bytes - 3;
+    pred[25] = -row_bytes - 3;
+    pred[26] = -row_bytes + 3;
+    pred[27] = -row_bytes + 3;
+
+    uint8_t* out = bgr_out->data();
+    out[0] = padded[0];
+    out[1] = padded[1];
+    out[2] = padded[2];
+
+    size_t di = 3;
+    size_t bitpos = 24;
+    for (size_t rem = total_px - 1; rem > 0; --rem, di += 3) {
+        const size_t bpos = bitpos >> 3;
+        if (bpos + 5 > padded.size()) break;
+        const uint32_t sh = uint32_t(bitpos & 7u);
+        uint32_t edx = read_be32(padded.data() + bpos);
+        const uint32_t esi = read_u32(padded.data() + bpos + 1);
+        if (sh != 0) edx = (edx << sh) | (esi >> (32u - sh));
+
+        const uint32_t sym = (edx >> 27) & 0x1Fu;
+        if (sym > 0x1Bu) {
+            const uint32_t val = edx >> 5;
+            out[di + 0] = uint8_t(val & 0xFFu);
+            out[di + 1] = uint8_t((val >> 8) & 0xFFu);
+            out[di + 2] = uint8_t((val >> 16) & 0xFFu);
+            bitpos += 27;
+            continue;
+        }
+
+        const int p_off = int(di) + pred[sym];
+        if (p_off >= 0) {
+            out[di + 0] = out[p_off + 0];
+            out[di + 1] = out[p_off + 1];
+            out[di + 2] = out[p_off + 2];
+        }
+        const uint32_t mode = kSpd8PredMode[sym];
+        const uint32_t bits = mode >> 1;
+        bitpos += bits;
+        if ((mode & 1u) == 0) continue;
+
+        edx = rotl32(edx, bits + 8u);
+        const uint8_t b0 = uint8_t(edx & 0xFFu);
+        const uint32_t c0 = kSpd8PredBits[b0];
+        uint8_t al = kSpd8PredDelta[b0];
+        edx = rotl32(edx, c0);
+        bitpos += c0;
+        out[di + 0] = uint8_t(out[di + 0] + al);
+        uint8_t ah = al;
+
+        const uint8_t b1 = uint8_t(edx & 0xFFu);
+        const uint32_t c1 = kSpd8PredBits[b1];
+        al = uint8_t(al + kSpd8PredDelta[b1]);
+        edx = rotl32(edx, c1);
+        bitpos += c1;
+        out[di + 1] = uint8_t(out[di + 1] + al);
+
+        const uint8_t b2 = uint8_t(edx & 0xFFu);
+        const uint32_t c2 = kSpd8PredBits[b2];
+        ah = uint8_t(ah + kSpd8PredDelta[b2]);
+        bitpos += c2;
+        out[di + 2] = uint8_t(out[di + 2] + ah);
+    }
+    bgr_out->resize(total_px * 3);
+}
+
+void unpack_spd8_mode0(const std::vector<uint8_t>& dec, uint32_t w, uint32_t h,
+                       std::vector<uint8_t>* rgba) {
+    const size_t total = size_t(w) * size_t(h);
+    rgba->assign(total * 4, 0);
+    if (dec.size() < 16) return;
+    const uint32_t pix_off = read_u32(dec.data());
+    if (pix_off < 12 || pix_off > dec.size()) return;
+
+    bool opaque = (read_u32(dec.data() + 8) != 0);
+    size_t cp = 12;
+    size_t pp = pix_off;
+    size_t di = 0;
+    while (di < total && cp + 4 <= pix_off) {
+        const uint32_t run = read_u32(dec.data() + cp);
+        cp += 4;
+        const size_t n = std::min<size_t>(run, total - di);
+        if (opaque) {
+            for (size_t k = 0; k < n && pp + 3 <= dec.size(); ++k, pp += 3, ++di) {
+                (*rgba)[di * 4 + 0] = dec[pp + 2];
+                (*rgba)[di * 4 + 1] = dec[pp + 1];
+                (*rgba)[di * 4 + 2] = dec[pp + 0];
+                (*rgba)[di * 4 + 3] = 255;
+            }
+        } else {
+            di += n;
+        }
+        opaque = !opaque;
+    }
+}
+
+void unpack_spd8_mode2(const std::vector<uint8_t>& dec, uint32_t w, uint32_t h,
+                       std::vector<uint8_t>* rgba) {
+    const size_t total = size_t(w) * size_t(h);
+    rgba->assign(total * 4, 0);
+    if (dec.size() < 12) return;
+    const uint32_t pix_off = read_u32(dec.data());
+    if (pix_off < 8 || pix_off > dec.size()) return;
+
+    size_t cp = 8;
+    size_t pp = pix_off;
+    size_t di = 0;
+    while (di < total && cp < pix_off) {
+        const uint8_t op = dec[cp++];
+        if (op == 0) {
+            if (cp >= pix_off) break;
+            const size_t cnt = size_t(dec[cp++]) + 1;
+            di = std::min(total, di + cnt);
+        } else if (op == 1) {
+            if (cp >= pix_off) break;
+            const size_t cnt = size_t(dec[cp++]) + 1;
+            for (size_t k = 0; k < cnt && di < total && pp + 3 <= dec.size(); ++k, pp += 3, ++di) {
+                (*rgba)[di * 4 + 0] = dec[pp + 2];
+                (*rgba)[di * 4 + 1] = dec[pp + 1];
+                (*rgba)[di * 4 + 2] = dec[pp + 0];
+                (*rgba)[di * 4 + 3] = 255;
+            }
+        } else {
+            if (pp + 3 > dec.size()) break;
+            (*rgba)[di * 4 + 0] = dec[pp + 2];
+            (*rgba)[di * 4 + 1] = dec[pp + 1];
+            (*rgba)[di * 4 + 2] = dec[pp + 0];
+            (*rgba)[di * 4 + 3] = uint8_t(256u - op);
+            pp += 3;
+            ++di;
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -96,7 +298,7 @@ public:
         return bool(f);
     }
 
-    bool decode_spd8(const std::string& name, Sprite* out, bool key_transparent = false) const {
+    bool decode_spd8(const std::string& name, Sprite* out, bool /*key_transparent*/ = false) const {
         std::vector<uint8_t> raw;
         if (!read_raw("GD/" + name, &raw) || raw.size() < 20) return false;
 
@@ -111,41 +313,51 @@ public:
         const uint32_t bpp = df4 >> 16;
         if (w == 0 || h == 0 || w > 2048 || h > 2048 || (bpp != 24 && bpp != 32)) return false;
 
-        const size_t bytes_per_px = bpp / 8;
-        const size_t raw_sz = size_t(w) * size_t(h) * bytes_per_px;
+        out->w = int(w);
+        out->h = int(h);
+
+        const uint32_t ah = (df4 >> 8) & 0xFFu;
+        const uint32_t mode = df4 & 0x3Fu;
+        if (ah != 0) {
+            std::vector<uint8_t> bgr;
+            decode_spd8_pred24(raw.data() + 20, raw.size() - 20, w, h, &bgr);
+            const size_t count = size_t(w) * size_t(h);
+            out->rgba.resize(count * 4);
+            for (size_t i = 0; i < count; ++i) {
+                out->rgba[i * 4 + 0] = bgr[i * 3 + 2];
+                out->rgba[i * 4 + 1] = bgr[i * 3 + 1];
+                out->rgba[i * 4 + 2] = bgr[i * 3 + 0];
+                out->rgba[i * 4 + 3] = 255;
+            }
+            return true;
+        }
+
+        const size_t raw_sz = (f10 > 0 && f10 <= 16u * 1024u * 1024u)
+            ? size_t(f10)
+            : size_t(w) * size_t(h) * (bpp / 8);
         std::vector<uint8_t> dec(raw_sz, 0);
         lzss_decompress(raw.data() + 20, raw.size() - 20, dec.data(), raw_sz);
 
-        // Top-left corner color is colorkey when key_transparent is enabled
-        const uint8_t kb = dec[0];
-        const uint8_t kg = dec[1];
-        const uint8_t kr = dec[2];
-        const bool key_is_magenta = (kr > 235 && kg < 20 && kb > 235);
-        const bool key_is_black = (kr < 12 && kg < 12 && kb < 12);
-        const bool key_is_green = (kr < 20 && kg > 235 && kb < 20);
-
-        out->w = int(w);
-        out->h = int(h);
-        out->rgba.resize(size_t(w) * size_t(h) * 4);
-        const size_t count = size_t(w) * size_t(h);
-        for (size_t i = 0; i < count; ++i) {
-            const uint8_t b = dec[i * bytes_per_px + 0];
-            const uint8_t g = dec[i * bytes_per_px + 1];
-            const uint8_t r = dec[i * bytes_per_px + 2];
-            uint8_t a = (bytes_per_px == 4) ? dec[i * bytes_per_px + 3] : 255;
-            if (key_transparent) {
-                if ((key_is_black && r < 12 && g < 12 && b < 12) ||
-                    (key_is_magenta && r > 235 && g < 20 && b > 235) ||
-                    (key_is_green && r < 20 && g > 235 && b < 20) ||
-                    (std::abs(int(r) - int(kr)) <= 6 && std::abs(int(g) - int(kg)) <= 6 &&
-                     std::abs(int(b) - int(kb)) <= 6 && (key_is_black || key_is_magenta || key_is_green))) {
-                    a = 0;
-                }
+        if (mode == 2) {
+            unpack_spd8_mode2(dec, w, h, &out->rgba);
+            return true;
+        }
+        if (mode == 0 && dec.size() >= 16) {
+            const uint32_t pix_off = read_u32(dec.data());
+            if (pix_off >= 12 && pix_off < dec.size()) {
+                unpack_spd8_mode0(dec, w, h, &out->rgba);
+                return true;
             }
-            out->rgba[i * 4 + 0] = r;
-            out->rgba[i * 4 + 1] = g;
-            out->rgba[i * 4 + 2] = b;
-            out->rgba[i * 4 + 3] = a;
+        }
+
+        const size_t bytes_per_px = bpp / 8;
+        const size_t count = size_t(w) * size_t(h);
+        out->rgba.assign(count * 4, 0);
+        for (size_t i = 0; i < count && (i + 1) * bytes_per_px <= dec.size(); ++i) {
+            out->rgba[i * 4 + 0] = dec[i * bytes_per_px + 2];
+            out->rgba[i * 4 + 1] = dec[i * bytes_per_px + 1];
+            out->rgba[i * 4 + 2] = dec[i * bytes_per_px + 0];
+            out->rgba[i * 4 + 3] = (bytes_per_px == 4) ? dec[i * bytes_per_px + 3] : 255;
         }
         return true;
     }
@@ -382,6 +594,29 @@ void draw_text_centered(const FontRenderer* font, std::vector<uint8_t>* frame,
                          size, rgb, false, outline, false, 0);
 }
 
+void draw_text_left(const FontRenderer* font, std::vector<uint8_t>* frame,
+                    const std::string& text, int x, int baseline,
+                    float size, uint32_t rgb, uint32_t outline = 0x101828) {
+    if (!font || !frame || text.empty()) return;
+    const std::u16string u = to_u16(text);
+    font->rasterize_line(u, x, baseline, frame, kScreenW, kScreenH,
+                         size, rgb, false, outline, false, 0);
+}
+
+// Convert PC 800x600 coordinate into centered 960x720 (exact 1.2x scale).
+inline int pc_to_screen_x(int px) { return kPlayX + (px * 6) / 5; }
+inline int pc_to_screen_y(int py) { return (py * 6) / 5; }
+inline int pc_to_screen_len(int len) { return (len * 6) / 5; }
+inline int screen_to_pc_x(int sx) { return ((sx - kPlayX) * 5) / 6; }
+inline int screen_to_pc_y(int sy) { return (sy * 5) / 6; }
+
+void blit_sprite_pc(std::vector<uint8_t>* frame, const Sprite& sp,
+                    int px, int py, uint8_t alpha = 255) {
+    if (!sp.valid()) return;
+    blit_sprite_scaled(frame, sp, pc_to_screen_x(px), pc_to_screen_y(py),
+                       pc_to_screen_len(sp.w), pc_to_screen_len(sp.h), alpha);
+}
+
 void draw_button(const FontRenderer* font, std::vector<uint8_t>* frame,
                  const Rect& r, const std::string& label, bool active,
                  uint8_t bg_r, uint8_t bg_g, uint8_t bg_b, float font_sz = 20.0f) {
@@ -408,7 +643,7 @@ const char* game_title(DcsvCircusPartyMinigame::Game g) {
     switch (g) {
     case DcsvCircusPartyMinigame::Game::JetCoaster: return "CIRCUS COASTER";
     case DcsvCircusPartyMinigame::Game::ForestRun: return "FOREST FRUITS";
-    case DcsvCircusPartyMinigame::Game::HorrorDoor: return "HAUNTED DOORS";
+    case DcsvCircusPartyMinigame::Game::HorrorDoor: return "THE LOCKED DOOR";
     }
     return "CIRCUS PARTY";
 }
@@ -417,7 +652,7 @@ const char* game_subtitle(DcsvCircusPartyMinigame::Game g) {
     switch (g) {
     case DcsvCircusPartyMinigame::Game::JetCoaster: return "Track the coaster car & snap Kotori when she smiles!";
     case DcsvCircusPartyMinigame::Game::ForestRun: return "Shake trees & bushes to grab more fruits than Nemu!";
-    case DcsvCircusPartyMinigame::Game::HorrorDoor: return "Count fast! Match the target number of Utamaru ghosts!";
+    case DcsvCircusPartyMinigame::Game::HorrorDoor: return "Deduce the secret 4-statue order using HIT & BLOW clues!";
     }
     return "";
 }
@@ -426,9 +661,44 @@ int clear_target_score(DcsvCircusPartyMinigame::Game g) {
     switch (g) {
     case DcsvCircusPartyMinigame::Game::JetCoaster: return 1000;
     case DcsvCircusPartyMinigame::Game::ForestRun: return 600;
-    case DcsvCircusPartyMinigame::Game::HorrorDoor: return 5; // 5 rounds cleared
+    case DcsvCircusPartyMinigame::Game::HorrorDoor: return 4; // 4 HITs to clear
     }
     return 1000;
+}
+
+// Exact PC (800x600) layout constants for Game 3 (/3: Akazu no Tobira / The Locked Door)
+constexpr int kDoorTimeLimitMs = 300000; // 5 minutes (0x45ACB8 stage 0 = 300,000 ms)
+constexpr int kDoorPedestalX[4] = {168, 248, 328, 408};
+constexpr int kDoorPedestalY = 168;
+constexpr int kDoorFloorX[4] = {152, 232, 312, 392};
+constexpr int kDoorFloorY = 392;
+constexpr Rect kDoorBtnConfirmPc{504, 168, 64, 64};
+constexpr Rect kDoorBtnHistoryPc{532, 234, 88, 34};
+constexpr Rect kDoorBtnHourglassPc{584, 168, 64, 64};
+constexpr Rect kDoorTitleBtnPc[3] = {
+    {260, 336, 284, 46}, // GAME START
+    {260, 403, 284, 46}, // HOW TO PLAY
+    {260, 472, 284, 46}, // EXIT
+};
+
+const char* door_color_name(int id) {
+    switch (id) {
+    case 1: return "WHITE";
+    case 2: return "RED";
+    case 3: return "BLUE";
+    case 4: return "GREEN";
+    default: return "?";
+    }
+}
+
+uint32_t door_color_rgb(int id) {
+    switch (id) {
+    case 1: return 0xF8FAFC;
+    case 2: return 0xFF6B6B;
+    case 3: return 0x60A5FA;
+    case 4: return 0x4ADE80;
+    default: return 0xCBD5E1;
+    }
 }
 
 } // namespace
@@ -485,8 +755,22 @@ struct DcsvCircusPartyMinigame::Impl {
     Sprite sp_title;
     Sprite sp_h2p[2];
     int h2p_page = 0;
+    Dc1HelpLang help_lang = Dc1HelpLang::En; // Resolved from dc4::get_language() (ID patch: ID/EN toggle, EN patch: EN only)
+    bool h2p_return_to_play = false;
     Sprite sp_bg[2];
     Sprite sp_frame_overlay;
+
+    // Shared title / overlay sprites from DATA.TCD
+    std::array<Sprite, 3> sp_title_trg1;  // T_TRG01_1..3 (GAME START)
+    std::array<Sprite, 2> sp_title_trg2;  // T_TRG02_1..2 (HOW TO PLAY)
+    std::array<Sprite, 2> sp_title_trg3;  // T_TRG03_1..2 (EXIT)
+    std::array<Sprite, 17> sp_ready_l;    // READY001..017
+    std::array<Sprite, 17> sp_ready_r;    // READY001R..017R
+    std::array<Sprite, 14> sp_go_l;       // GO_001A..014A
+    std::array<Sprite, 14> sp_go_r;       // GO_001B..014B
+    std::array<Sprite, 6> sp_over;        // OVER001..006 (TIME OVER)
+    std::array<Sprite, 5> sp_clear;       // CLEAR_001..005
+    std::array<Sprite, 6> sp_miss;        // MISS_001..006
 
     // Game 1 (/1 Jet Coaster) sprites
     std::array<Sprite, 12> jet_course;    // JET_COURSE000..330
@@ -505,11 +789,22 @@ struct DcsvCircusPartyMinigame::Impl {
     std::array<Sprite, 6> ara_fruits;     // ARA_FOODB03..08
     std::array<Sprite, 2> ara_jama;       // ARA_JAMA01..02 (trap/bug)
 
-    // Game 3 (/3 Haunted Doors - Utamaru Counting!) sprites
-    std::array<Sprite, 8> door_uta_a;     // DOOR_UTA01..08 (standing/dancing)
-    std::array<Sprite, 8> door_uta_b;     // DOOR_UTAB01..08 (walking/peeking)
-    std::array<Sprite, 8> door_uta_c;     // DOOR_UTAC01..08 (pop-out!)
-    std::array<Sprite, 3> door_panels;    // DOOR_FLAME01..03
+    // Game 3 (/3 Akazu no Tobira — Mastermind / Hit & Blow) sprites
+    Sprite door_flame_stage1;             // DOOR_FLAME01 (4 pedestals + 4 sealed boxes)
+    Sprite door_flame_history;            // DOOR_FLAME02 (30-attempt full history screen)
+    Sprite door_btn_enter;                // DOOR_ENTER01 (決定)
+    Sprite door_btn_back;                 // DOOR_BACK01 (戻る)
+    Sprite door_btn_recode;               // DOOR_RECODE01 (履歴)
+    Sprite door_btn_give;                 // DOOR_GIVE01 (Give up?)
+    std::array<Sprite, 8> door_uta_a;     // DOOR_UTA01..08 (64x64 statues)
+    std::array<Sprite, 8> door_uta_b;     // DOOR_UTAB01..08 (32x32 sidebar icons)
+    std::array<Sprite, 8> door_uta_c;     // DOOR_UTAC01..08 (16x16 full-history icons)
+    std::array<Sprite, 10> door_num;      // FONT_NUMA00..09 (16x16 digits)
+    Sprite door_time_full;                // DOOR_TIME000
+    Sprite door_time_empty;               // DOOR_TIME011
+    std::array<Sprite, 10> door_time_a;   // DOOR_TIME001A..010A
+    std::array<Sprite, 10> door_time_b;   // DOOR_TIME001B..010B
+    std::array<Sprite, 8> door_hurry;     // DOOR_FONTB00..07 ("Hurry up!")
 
     // --- Game 1: Jet Coaster Rail Photo Shoot (/1) ---
     float jet_cam_x = 640.0f;
@@ -556,25 +851,33 @@ struct DcsvCircusPartyMinigame::Impl {
     std::vector<ForestSpot> ara_spots;
     std::vector<FallingFruit> ara_drops;
 
-    // --- Game 3: Haunted Doors — Utamaru Counting (/3) ---
-    struct UtamaruGhost {
-        float x = 0, y = 0;
-        float vx = 0, vy = 0;
-        int style = 0;     // 0=UTA, 1=UTAB, 2=UTAC
-        int anim_offset = 0;
-        int room_slot = 0;
-        bool visible = true;
+    // --- Game 3: Akazu no Tobira — Utamaru Hit & Blow Logic Puzzle (/3) ---
+    struct DoorAttempt {
+        std::array<int, 4> guess = {0, 0, 0, 0}; // statue IDs 1..4
+        int hit = 0;
+        int blow = 0;
     };
-    int door_round = 1;
-    int door_clears = 0;
-    int door_lives = 3;
-    int door_actual_count = 5;
-    int door_guess = 5;
-    int door_round_ms = 0;
-    int door_round_limit_ms = 8000;
-    int door_reveal_ms = 0;
-    bool door_last_ok = false;
-    std::vector<UtamaruGhost> door_ghosts;
+    enum class DoorOutcome { None, TimeOver, Miss, Clear };
+
+    int door_title_sel = 0;                  // 0=START, 1=HOW TO PLAY, 2=EXIT
+    std::array<int, 4> door_secret = {1, 2, 3, 4};
+    std::array<int, 4> door_pedestal = {0, 0, 0, 0}; // 0=empty, 1..4=statue ID
+    std::array<int, 4> door_floor = {1, 2, 3, 4};    // floor home slots
+    int door_held = 0;                       // 0=none, 1..4=currently held statue ID
+    bool door_drag_moved = false;            // true if user dragged after picking up
+    int door_pick_px = 0;                    // PC x/y where statue was picked up
+    int door_pick_py = 0;
+    int door_cursor_px = 400;                // live pointer in PC 800x600 space
+    int door_cursor_py = 300;
+    int door_kbd_slot = 0;                   // keyboard/D-pad slot focus 0..3
+    int door_elapsed_ms = 0;                 // 0..kDoorTimeLimitMs
+    int door_last_step = -1;                 // 0..9 hourglass step tracker
+    int door_hurry_ms = 0;                   // >0 while "Hurry up!" animates
+    bool door_history_open = false;          // true when viewing 30-attempt DOOR_FLAME02
+    int door_giveup_arm_ms = 0;              // >0 when Give Up? confirmation is armed
+    DoorOutcome door_outcome = DoorOutcome::None;
+    int door_outcome_ms = 0;
+    std::vector<DoorAttempt> door_history;
 
     // Touch button rects (top-left x<160, y<230 stays clear of Android pills!)
     Rect rc_pause{1136, 20, 124, 52};
@@ -582,9 +885,22 @@ struct DcsvCircusPartyMinigame::Impl {
     Rect rc_title_h2p{670, 560, 190, 58};
     Rect rc_title_exit{1136, 20, 124, 52};
     Rect rc_h2p_next{540, 628, 200, 56};
+    Rect rc_door_help_margin{14, 634, 132, 56};
+    Rect rc_door_menu_up{1144, 290, 112, 72};
+    Rect rc_door_menu_down{1144, 376, 112, 72};
+    Rect rc_door_menu_ok{1144, 472, 112, 84};
+    Rect rc_door_clear_margin{1134, 558, 132, 56};
+    Rect rc_door_confirm_margin{1134, 634, 132, 56};
+
+    // How-to-Play overlay controls for Game 3 (inside play window + bottom margin)
+    Rect rc_h2p_lang{342, 194, 140, 42};
+    Rect rc_h2p_nav{780, 194, 152, 42};
+    Rect rc_h2p_close{546, 654, 188, 46};
+    Rect rc_h2p_lang_full{kPlayX + 42, 40, 152, 46};
 
     Rect rc_modal_primary{470, 412, 340, 58};
     Rect rc_modal_secondary{470, 486, 340, 58};
+    Rect rc_modal_tertiary{470, 560, 340, 50};
 
     // Left D-pad (below y=350, clear of top-left Android pills)
     Rect rc_pad_up{48, 360, 68, 68};
@@ -594,11 +910,6 @@ struct DcsvCircusPartyMinigame::Impl {
     // Right action buttons
     Rect rc_act_primary{1130, 468, 136, 112};
     Rect rc_act_secondary{1130, 342, 136, 102};
-
-    // Game 3 bottom counter bar buttons (inside playfield bottom)
-    Rect rc_door_minus{kPlayX + 180, 616, 120, 66};
-    Rect rc_door_plus{kPlayX + 430, 616, 120, 66};
-    Rect rc_door_enter{kPlayX + 600, 616, 210, 66};
 
     uint32_t next_rand() {
         rng = rng * 1664525u + 1013904223u;
@@ -628,6 +939,60 @@ struct DcsvCircusPartyMinigame::Impl {
         char buf[32];
         std::snprintf(buf, sizeof(buf), "%s%02d", prefix, n);
         return std::string(buf);
+    }
+
+    static std::string fmt3(const char* prefix, int n, const char* suffix = "") {
+        char buf[40];
+        std::snprintf(buf, sizeof(buf), "%s%03d%s", prefix, n, suffix);
+        return std::string(buf);
+    }
+
+    void load_door_assets() {
+        tcd.decode_spd8("TITLE03", &sp_title);
+        tcd.decode_spd8("H2P03", &sp_h2p[0]);
+        tcd.decode_spd8("H2P04", &sp_h2p[1]);
+        tcd.decode_spd8("DOOR_FLAME", &sp_bg[0]);
+        tcd.decode_spd8("DOOR_FLAME01", &door_flame_stage1);
+        tcd.decode_spd8("DOOR_FLAME02", &door_flame_history);
+        tcd.decode_spd8("DOOR_ENTER01", &door_btn_enter);
+        tcd.decode_spd8("DOOR_BACK01", &door_btn_back);
+        tcd.decode_spd8("DOOR_RECODE01", &door_btn_recode);
+        tcd.decode_spd8("DOOR_GIVE01", &door_btn_give);
+        tcd.decode_spd8("DOOR_TIME000", &door_time_full);
+        tcd.decode_spd8("DOOR_TIME011", &door_time_empty);
+        for (int i = 0; i < 10; ++i) {
+            tcd.decode_spd8(fmt3("DOOR_TIME", i + 1, "A"), &door_time_a[i]);
+            tcd.decode_spd8(fmt3("DOOR_TIME", i + 1, "B"), &door_time_b[i]);
+            tcd.decode_spd8(fmt2("FONT_NUMA", i), &door_num[i]);
+        }
+        for (int i = 0; i < 8; ++i) {
+            tcd.decode_spd8(fmt2("DOOR_UTA", i + 1), &door_uta_a[i]);
+            tcd.decode_spd8(fmt2("DOOR_UTAB", i + 1), &door_uta_b[i]);
+            tcd.decode_spd8(fmt2("DOOR_UTAC", i + 1), &door_uta_c[i]);
+            tcd.decode_spd8(fmt2("DOOR_FONTB", i), &door_hurry[i]);
+        }
+        for (int i = 0; i < 3; ++i) {
+            tcd.decode_spd8("T_TRG01_" + std::to_string(i + 1), &sp_title_trg1[i]);
+        }
+        for (int i = 0; i < 2; ++i) {
+            tcd.decode_spd8("T_TRG02_" + std::to_string(i + 1), &sp_title_trg2[i]);
+            tcd.decode_spd8("T_TRG03_" + std::to_string(i + 1), &sp_title_trg3[i]);
+        }
+        for (int i = 0; i < 17; ++i) {
+            tcd.decode_spd8(fmt3("READY", i + 1), &sp_ready_l[i]);
+            tcd.decode_spd8(fmt3("READY", i + 1, "R"), &sp_ready_r[i]);
+        }
+        for (int i = 0; i < 14; ++i) {
+            tcd.decode_spd8(fmt3("GO_", i + 1, "A"), &sp_go_l[i]);
+            tcd.decode_spd8(fmt3("GO_", i + 1, "B"), &sp_go_r[i]);
+        }
+        for (int i = 0; i < 6; ++i) {
+            tcd.decode_spd8(fmt3("OVER", i + 1), &sp_over[i]);
+            tcd.decode_spd8(fmt3("MISS_", i + 1), &sp_miss[i]);
+        }
+        for (int i = 0; i < 5; ++i) {
+            tcd.decode_spd8(fmt3("CLEAR_", i + 1), &sp_clear[i]);
+        }
     }
 
     void load_game_assets() {
@@ -684,18 +1049,7 @@ struct DcsvCircusPartyMinigame::Impl {
             break;
 
         case Game::HorrorDoor:
-            tcd.decode_spd8("TITLE03", &sp_title);
-            tcd.decode_spd8("H2P03", &sp_h2p[0]);
-            tcd.decode_spd8("H2P04", &sp_h2p[1]);
-            tcd.decode_spd8("DOOR_FLAME", &sp_bg[0]);
-            tcd.decode_spd8("DOOR_FLAME01", &door_panels[0], true);
-            tcd.decode_spd8("DOOR_FLAME02", &door_panels[1], true);
-            tcd.decode_spd8("DOOR_FLAME03", &door_panels[2], true);
-            for (int i = 0; i < 8; ++i) {
-                tcd.decode_spd8(fmt2("DOOR_UTA", i + 1), &door_uta_a[i], true);
-                tcd.decode_spd8(fmt2("DOOR_UTAB", i + 1), &door_uta_b[i], true);
-                tcd.decode_spd8(fmt2("DOOR_UTAC", i + 1), &door_uta_c[i], true);
-            }
+            load_door_assets();
             break;
         }
     }
@@ -751,12 +1105,8 @@ struct DcsvCircusPartyMinigame::Impl {
             break;
 
         case Game::HorrorDoor:
-            time_left_ms = 60000;
-            door_round = 1;
-            door_clears = 0;
-            door_lives = 3;
-            door_reveal_ms = 0;
-            setup_door_round();
+            time_left_ms = kDoorTimeLimitMs;
+            setup_door_game();
             queue_se("0X_BGM_HORROR", true, true);
             break;
         }
@@ -772,7 +1122,7 @@ struct DcsvCircusPartyMinigame::Impl {
         const int target = clear_target_score(cur_game);
         bool ok = false;
         if (cur_game == Game::HorrorDoor) {
-            ok = (door_clears >= target);
+            ok = (door_outcome == DoorOutcome::Clear);
         } else if (cur_game == Game::ForestRun) {
             ok = (score >= target && score >= cpu_score);
         } else {
@@ -783,9 +1133,9 @@ struct DcsvCircusPartyMinigame::Impl {
         const int idx = game_index(cur_game);
         if (ok) {
             persist.cleared[idx] = true;
-            queue_se("17_GAMECLEAR");
+            if (cur_game != Game::HorrorDoor) queue_se("17_GAMECLEAR");
         } else {
-            queue_se("0X_GAMEOVER");
+            if (cur_game != Game::HorrorDoor) queue_se("0X_GAMEOVER");
         }
         if (score > persist.high_score[idx]) {
             persist.high_score[idx] = score;
@@ -1018,87 +1368,457 @@ struct DcsvCircusPartyMinigame::Impl {
     }
 
     // -----------------------------------------------------------------------
-    // Game 3 (/3): Haunted Doors — Utamaru Ghost Counting!
-    // Matches the PC gameplay in dc1svminigame.mp4: animated Utamaru ghosts
-    // pop out, walk, and dance around the haunted hall; player adjusts the
-    // counter (- / +) and presses ENTER before the candle timer runs out!
+    // Game 3 (/3): Akazu no Tobira (The Locked Door) — Utamaru Hit & Blow!
+    // Matches CIRCUS.exe /3 (0x4130E0..0x4150EB) & dc1svminigame.mp4:
+    // - 4 colored Utamaru statues (1=White, 2=Red, 3=Blue, 4=Green)
+    // - Secret = unique random permutation of {1,2,3,4}
+    // - Drag & drop (or tap) statues onto the 4 top pedestals, press 決定
+    // - HIT = right color & right slot; BLOW = right color, wrong slot
+    // - 3-row live sidebar history + 30-attempt full history screen (履歴 / 戻る)
+    // - 10-step hourglass timer (300s), "Hurry up!" at 80% (60s left),
+    //   Give Up? over hourglass -> TIME OVER -> ミス！, 4 HIT -> CLEAR!
     // -----------------------------------------------------------------------
-    void setup_door_round() {
-        door_ghosts.clear();
-        const int min_g = std::min(3 + door_round / 2, 7);
-        const int max_g = std::min(6 + door_round, 14);
-        door_actual_count = rand_range(min_g, max_g);
-        door_guess = std::clamp(door_actual_count + rand_range(-2, 2), 1, 20);
-        door_round_ms = 0;
-        door_round_limit_ms = std::max(5500, 10500 - (door_round - 1) * 450);
-        door_reveal_ms = 0;
+    void setup_door_game() {
+        door_history.clear();
+        door_held = 0;
+        door_drag_moved = false;
+        door_kbd_slot = 0;
+        door_elapsed_ms = 0;
+        door_last_step = -1;
+        door_hurry_ms = 0;
+        door_history_open = false;
+        door_giveup_arm_ms = 0;
+        door_outcome = DoorOutcome::None;
+        door_outcome_ms = 0;
+        door_reset_board_to_floor();
 
-        for (int i = 0; i < door_actual_count; ++i) {
-            UtamaruGhost g;
-            g.style = int(next_rand() % 3u);
-            g.anim_offset = int(next_rand() % 800u);
-            g.room_slot = i % 3;
-            g.x = float(kPlayX + 110 + rand_range(0, kPlayW - 220));
-            g.y = float(190 + rand_range(0, 310));
-            g.vx = float(rand_range(-85, 85));
-            if (std::fabs(g.vx) < 28.0f) g.vx = (i % 2 == 0) ? 45.0f : -45.0f;
-            g.vy = float(rand_range(-35, 35));
-            g.visible = true;
-            door_ghosts.push_back(g);
+        // Fisher-Yates shuffle for unique permutation of {1, 2, 3, 4} (matches 0x4135B0)
+        door_secret = {1, 2, 3, 4};
+        for (int i = 3; i > 0; --i) {
+            const int j = rand_range(0, i);
+            std::swap(door_secret[i], door_secret[j]);
         }
     }
 
-    void submit_door_answer() {
-        if (door_reveal_ms > 0) return;
-        door_reveal_ms = 1150;
-        if (door_guess == door_actual_count) {
-            door_last_ok = true;
-            ++door_clears;
-            ++hits;
-            ++combo;
-            best_combo = std::max(best_combo, combo);
-            const int speed_bonus = std::max(0, (door_round_limit_ms - door_round_ms) / 25);
-            const int pts = 300 + speed_bonus + (combo - 1) * 60;
-            score += pts;
-            queue_se("15_PIC_01");
-            show_popup("EXACT COUNT (" + std::to_string(door_actual_count) + ")! +" + std::to_string(pts),
-                       0x7CFFB2, 1050);
-        } else {
-            door_last_ok = false;
-            combo = 0;
-            ++misses;
-            --door_lives;
-            queue_se("16_DOWN_01");
-            show_popup("WRONG! ACTUAL: " + std::to_string(door_actual_count), 0xFF6B6B, 1050);
+    void door_reset_board_to_floor() {
+        door_pedestal = {0, 0, 0, 0};
+        door_floor = {1, 2, 3, 4};
+        door_held = 0;
+        door_drag_moved = false;
+    }
+
+    bool door_all_placed() const {
+        for (int i = 0; i < 4; ++i) {
+            if (door_pedestal[i] == 0) return false;
         }
+        return true;
+    }
+
+    void door_return_held() {
+        if (door_held < 1 || door_held > 4) return;
+        door_floor[door_held - 1] = door_held;
+        door_held = 0;
+        door_drag_moved = false;
+    }
+
+    int door_hit_pedestal(int px, int py) const {
+        for (int i = 0; i < 4; ++i) {
+            if (px >= kDoorPedestalX[i] && px < kDoorPedestalX[i] + 64 &&
+                py >= kDoorPedestalY && py < kDoorPedestalY + 64) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    int door_hit_floor(int px, int py) const {
+        for (int i = 0; i < 4; ++i) {
+            if (px >= kDoorFloorX[i] && px < kDoorFloorX[i] + 64 &&
+                py >= kDoorFloorY && py < kDoorFloorY + 64) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    void door_place_or_swap_pedestal(int slot, bool from_drag_release) {
+        if (slot < 0 || slot >= 4 || door_held == 0) return;
+        const int prev = door_pedestal[slot];
+        door_pedestal[slot] = door_held;
+        queue_se("16_DOWN_01");
+        if (prev != 0) {
+            if (from_drag_release) {
+                door_floor[prev - 1] = prev;
+                door_held = 0;
+            } else {
+                door_held = prev;
+            }
+        } else {
+            door_held = 0;
+        }
+        door_drag_moved = false;
+    }
+
+    void door_submit_guess() {
+        if (door_outcome != DoorOutcome::None || door_held != 0 || !door_all_placed()) return;
+        int hit = 0;
+        int blow = 0;
+        for (int i = 0; i < 4; ++i) {
+            if (door_pedestal[i] == door_secret[i]) {
+                ++hit;
+                continue;
+            }
+            for (int j = 0; j < 4; ++j) {
+                if (door_pedestal[i] == door_secret[j]) {
+                    ++blow;
+                    break;
+                }
+            }
+        }
+
+        if (door_history.size() >= 99) {
+            door_history.back() = DoorAttempt{door_pedestal, hit, blow};
+        } else {
+            door_history.push_back(DoorAttempt{door_pedestal, hit, blow});
+        }
+        hits = hit;
+
+        if (hit == 4) {
+            const int tries = int(door_history.size());
+            const int rem_s = std::max(0, (kDoorTimeLimitMs - door_elapsed_ms) / 1000);
+            score = std::max(1000, 10000 - (tries - 1) * 450 + rem_s * 12);
+            door_outcome = DoorOutcome::Clear;
+            door_outcome_ms = 0;
+            door_history_open = false;
+            door_giveup_arm_ms = 0;
+            stop_bgm_pending = true;
+            queue_se("17_GAMECLEAR");
+            return;
+        }
+
+        // Wrong guess: reset statues back to floor (matches CIRCUS.exe 0x413832..0x4138F2)
+        door_reset_board_to_floor();
+        queue_se(hit > 0 ? "16_DOWN_01" : "08_MISS_02");
+    }
+
+    void door_trigger_timeout() {
+        if (door_outcome != DoorOutcome::None) return;
+        door_elapsed_ms = kDoorTimeLimitMs;
+        time_left_ms = 0;
+        door_held = 0;
+        door_history_open = false;
+        door_giveup_arm_ms = 0;
+        door_outcome = DoorOutcome::TimeOver;
+        door_outcome_ms = 0;
+        stop_bgm_pending = true;
     }
 
     void update_door(uint32_t dt_ms) {
-        const float dt = float(dt_ms) / 1000.0f;
-        for (auto& g : door_ghosts) {
-            g.x += g.vx * dt;
-            g.y += g.vy * dt + std::sin(float(total_ms + g.anim_offset) * 0.005f) * 28.0f * dt;
-            if (g.x < float(kPlayX + 72) || g.x > float(kPlayX + kPlayW - 72)) g.vx = -g.vx;
-            if (g.y < 168.0f || g.y > 518.0f) g.vy = -g.vy;
-            g.x = std::clamp(g.x, float(kPlayX + 72), float(kPlayX + kPlayW - 72));
-            g.y = std::clamp(g.y, 168.0f, 518.0f);
-        }
-
-        if (door_reveal_ms > 0) {
-            door_reveal_ms -= int(dt_ms);
-            if (door_reveal_ms <= 0) {
-                if (door_lives <= 0 || door_round >= 8) {
-                    finish_gameplay();
-                    return;
-                }
-                ++door_round;
-                setup_door_round();
+        if (door_outcome != DoorOutcome::None) {
+            door_outcome_ms += int(dt_ms);
+            if (door_outcome == DoorOutcome::TimeOver && door_outcome_ms >= 1100) {
+                door_outcome = DoorOutcome::Miss;
+                door_outcome_ms = 0;
+                queue_se("08_MISS");
+            } else if (door_outcome == DoorOutcome::Miss && door_outcome_ms >= 1400) {
+                finish_gameplay();
+            } else if (door_outcome == DoorOutcome::Clear && door_outcome_ms >= 1600) {
+                finish_gameplay();
             }
             return;
         }
-        door_round_ms += int(dt_ms);
-        if (door_round_ms >= door_round_limit_ms) {
-            submit_door_answer();
+
+        if (door_hurry_ms > 0) door_hurry_ms = std::max(0, door_hurry_ms - int(dt_ms));
+        if (door_giveup_arm_ms > 0) door_giveup_arm_ms = std::max(0, door_giveup_arm_ms - int(dt_ms));
+
+        door_elapsed_ms = std::min(kDoorTimeLimitMs, door_elapsed_ms + int(dt_ms));
+        time_left_ms = std::max(0, kDoorTimeLimitMs - door_elapsed_ms);
+
+        // 10 hourglass steps (matches 0x413130..0x413255)
+        const int step_ms = kDoorTimeLimitMs / 10;
+        int step = -1;
+        for (int s = 9; s >= 0; --s) {
+            if (door_elapsed_ms >= (s + 1) * step_ms) {
+                step = s;
+                break;
+            }
+        }
+        if (step >= 0 && step != door_last_step) {
+            door_last_step = step;
+            if (step == 7) {
+                door_hurry_ms = 2400;
+                queue_se("0X_HARRYUP");
+            } else if (step == 9) {
+                door_trigger_timeout();
+            }
+        }
+    }
+
+    void open_help(bool return_to_play) {
+        h2p_page = 0;
+        h2p_return_to_play = return_to_play;
+        help_lang = dc1_help_initial_lang(sp_h2p[0].valid());
+        phase = Phase::HowToPlay;
+    }
+
+    void door_confirm_title_selection() {
+        if (door_title_sel == 0) {
+            begin_gameplay();
+        } else if (door_title_sel == 1) {
+            open_help(false);
+            queue_se("15_PIC_02");
+        } else {
+            stop_bgm_pending = true;
+            finished = true;
+            phase = Phase::Idle;
+        }
+    }
+
+    void handle_door_title_down(int x, int y) {
+        if (rc_title_exit.contains(x, y)) {
+            stop_bgm_pending = true;
+            finished = true;
+            phase = Phase::Idle;
+            return;
+        }
+        if (rc_door_menu_up.contains(x, y)) {
+            door_title_sel = (door_title_sel + 2) % 3;
+            queue_se("15_PIC_02");
+            return;
+        }
+        if (rc_door_menu_down.contains(x, y)) {
+            door_title_sel = (door_title_sel + 1) % 3;
+            queue_se("15_PIC_02");
+            return;
+        }
+        if (rc_door_menu_ok.contains(x, y)) {
+            door_confirm_title_selection();
+            return;
+        }
+        const int px = screen_to_pc_x(x);
+        const int py = screen_to_pc_y(y);
+        for (int i = 0; i < 3; ++i) {
+            if (!kDoorTitleBtnPc[i].contains(px, py)) continue;
+            door_title_sel = i;
+            door_confirm_title_selection();
+            return;
+        }
+        if (rc_door_help_margin.contains(x, y)) {
+            open_help(false);
+            queue_se("15_PIC_02");
+        }
+    }
+
+    void handle_door_h2p_down(int x, int y) {
+        const bool has_toggle = dc1_help_has_toggle(sp_h2p[0].valid());
+        if (has_toggle && rc_h2p_lang.contains(x, y)) {
+            help_lang = dc1_help_toggle_lang(help_lang, sp_h2p[0].valid());
+            queue_se("15_PIC_02");
+            return;
+        }
+        if (rc_h2p_nav.contains(x, y)) {
+            h2p_page = (h2p_page == 0) ? 1 : 0;
+            queue_se("15_PIC_02");
+            return;
+        }
+        if (rc_h2p_close.contains(x, y) || rc_h2p_next.contains(x, y)) {
+            phase = h2p_return_to_play ? Phase::Playing : Phase::Title;
+            h2p_return_to_play = false;
+            queue_se("15_PIC_02");
+            return;
+        }
+        if (x >= kScreenW / 2 && h2p_page == 0) {
+            h2p_page = 1;
+            queue_se("15_PIC_02");
+        } else if (x < kScreenW / 2 && h2p_page == 1) {
+            h2p_page = 0;
+            queue_se("15_PIC_02");
+        }
+    }
+
+    void handle_door_play_down(int x, int y) {
+        if (door_outcome != DoorOutcome::None) return;
+
+        if (rc_door_help_margin.contains(x, y)) {
+            door_return_held();
+            open_help(true);
+            queue_se("15_PIC_02");
+            return;
+        }
+        if (!door_history_open && rc_door_clear_margin.contains(x, y)) {
+            door_reset_board_to_floor();
+            queue_se("15_PIC_02");
+            return;
+        }
+        if (!door_history_open && rc_door_confirm_margin.contains(x, y)) {
+            door_submit_guess();
+            return;
+        }
+
+        const int px = screen_to_pc_x(x);
+        const int py = screen_to_pc_y(y);
+        door_cursor_px = px;
+        door_cursor_py = py;
+
+        // Full History view (DOOR_FLAME02): only Back (戻る) and Hourglass work
+        if (door_history_open) {
+            if (kDoorBtnConfirmPc.contains(px, py)) {
+                door_history_open = false;
+                door_giveup_arm_ms = 0;
+                queue_se("15_PIC_02");
+            }
+            return;
+        }
+
+        // Hourglass / Give Up button (2-tap confirm on touch)
+        if (kDoorBtnHourglassPc.contains(px, py) && door_held == 0) {
+            if (door_giveup_arm_ms > 0) {
+                door_trigger_timeout();
+            } else {
+                door_giveup_arm_ms = 3500;
+                queue_se("15_PIC_02");
+            }
+            return;
+        }
+        door_giveup_arm_ms = 0;
+
+        // Confirm (決定) button
+        if (kDoorBtnConfirmPc.contains(px, py) && door_held == 0) {
+            door_submit_guess();
+            return;
+        }
+
+        // History (履歴) button (enabled after >= 1 attempt)
+        if (kDoorBtnHistoryPc.contains(px, py) && door_held == 0 && !door_history.empty()) {
+            door_history_open = true;
+            queue_se("15_PIC_02");
+            return;
+        }
+
+        // Pedestal interaction (0..3)
+        const int ped = door_hit_pedestal(px, py);
+        if (ped >= 0) {
+            if (door_held != 0) {
+                door_place_or_swap_pedestal(ped, false);
+            } else if (door_pedestal[ped] != 0) {
+                door_held = door_pedestal[ped];
+                door_pedestal[ped] = 0;
+                door_pick_px = px;
+                door_pick_py = py;
+                door_drag_moved = false;
+                queue_se("15_PIC_02");
+            }
+            return;
+        }
+
+        // Floor home slot interaction (0..3)
+        const int fl = door_hit_floor(px, py);
+        if (fl >= 0) {
+            if (door_held != 0) {
+                door_return_held();
+                queue_se("16_DOWN_01");
+            } else if (door_floor[fl] != 0) {
+                door_held = door_floor[fl];
+                door_floor[fl] = 0;
+                door_pick_px = px;
+                door_pick_py = py;
+                door_drag_moved = false;
+                queue_se("15_PIC_02");
+            }
+            return;
+        }
+
+        // Tap anywhere else while holding returns statue to floor
+        if (door_held != 0) {
+            door_return_held();
+            queue_se("16_DOWN_01");
+        }
+    }
+
+    void handle_door_play_move(int x, int y) {
+        if (door_outcome != DoorOutcome::None || door_history_open) return;
+        const int px = screen_to_pc_x(x);
+        const int py = screen_to_pc_y(y);
+        door_cursor_px = px;
+        door_cursor_py = py;
+        if (door_held != 0) {
+            const int dx = px - door_pick_px;
+            const int dy = py - door_pick_py;
+            if (dx * dx + dy * dy > 14 * 14) {
+                door_drag_moved = true;
+            }
+        }
+    }
+
+    void handle_door_play_up(int x, int y) {
+        if (door_outcome != DoorOutcome::None || door_history_open || door_held == 0) return;
+        if (!door_drag_moved) return; // Keep statue held for tap-to-place mode
+        const int px = screen_to_pc_x(x);
+        const int py = screen_to_pc_y(y);
+        const int ped = door_hit_pedestal(px, py);
+        if (ped >= 0) {
+            door_place_or_swap_pedestal(ped, true);
+            return;
+        }
+        door_return_held();
+        queue_se("16_DOWN_01");
+    }
+
+    void handle_door_key(Dc2dmMinigame::Key key) {
+        using K = Dc2dmMinigame::Key;
+        if (door_outcome != DoorOutcome::None) return;
+        if (door_history_open) {
+            if (key == K::Accept) door_history_open = false;
+            return;
+        }
+        if (key == K::Left) {
+            door_kbd_slot = (door_kbd_slot + 3) % 4;
+            return;
+        }
+        if (key == K::Right) {
+            door_kbd_slot = (door_kbd_slot + 1) % 4;
+            return;
+        }
+        if (key == K::Up) {
+            if (door_held == 0) {
+                for (int i = 0; i < 4; ++i) {
+                    if (door_floor[i] != 0) {
+                        door_held = door_floor[i];
+                        door_floor[i] = 0;
+                        queue_se("15_PIC_02");
+                        break;
+                    }
+                }
+            } else {
+                door_place_or_swap_pedestal(door_kbd_slot, false);
+            }
+            return;
+        }
+        if (key == K::Down) {
+            if (door_held != 0) door_return_held();
+            else if (door_pedestal[door_kbd_slot] != 0) {
+                const int id = door_pedestal[door_kbd_slot];
+                door_pedestal[door_kbd_slot] = 0;
+                door_floor[id - 1] = id;
+            }
+            return;
+        }
+        if (key == K::Accept) {
+            if (door_held != 0) {
+                door_place_or_swap_pedestal(door_kbd_slot, false);
+            } else if (door_all_placed()) {
+                door_submit_guess();
+            } else {
+                for (int i = 0; i < 4; ++i) {
+                    if (door_floor[i] != 0) {
+                        door_held = door_floor[i];
+                        door_floor[i] = 0;
+                        door_place_or_swap_pedestal(door_kbd_slot, true);
+                        door_kbd_slot = (door_kbd_slot + 1) % 4;
+                        break;
+                    }
+                }
+            }
         }
     }
 
@@ -1107,15 +1827,18 @@ struct DcsvCircusPartyMinigame::Impl {
     // -----------------------------------------------------------------------
     void handle_pointer_down(int x, int y) {
         if (phase == Phase::Title) {
+            if (cur_game == Game::HorrorDoor) {
+                handle_door_title_down(x, y);
+                return;
+            }
             if (rc_title_exit.contains(x, y)) {
                 stop_bgm_pending = true;
                 finished = true;
                 phase = Phase::Idle;
                 return;
             }
-            if (rc_title_h2p.contains(x, y)) {
-                phase = Phase::HowToPlay;
-                h2p_page = 0;
+            if (rc_title_h2p.contains(x, y) || rc_door_help_margin.contains(x, y)) {
+                open_help(false);
                 queue_se("14_GET");
                 return;
             }
@@ -1127,11 +1850,28 @@ struct DcsvCircusPartyMinigame::Impl {
         }
 
         if (phase == Phase::HowToPlay) {
+            if (cur_game == Game::HorrorDoor) {
+                handle_door_h2p_down(x, y);
+                return;
+            }
+            const bool has_toggle = dc1_help_has_toggle(sp_h2p[0].valid());
+            if (has_toggle && rc_h2p_lang_full.contains(x, y)) {
+                help_lang = dc1_help_toggle_lang(help_lang, sp_h2p[0].valid());
+                queue_se("14_GET");
+                return;
+            }
+            if (rc_h2p_close.contains(x, y) || rc_h2p_next.contains(x, y)) {
+                phase = h2p_return_to_play ? Phase::Playing : Phase::Title;
+                h2p_return_to_play = false;
+                queue_se("14_GET");
+                return;
+            }
             if (sp_h2p[1].valid() && h2p_page == 0) {
                 h2p_page = 1;
                 queue_se("14_GET");
             } else {
-                phase = Phase::Title;
+                phase = h2p_return_to_play ? Phase::Playing : Phase::Title;
+                h2p_return_to_play = false;
                 queue_se("14_GET");
             }
             return;
@@ -1154,6 +1894,11 @@ struct DcsvCircusPartyMinigame::Impl {
         if (phase == Phase::Playing || phase == Phase::Ready) {
             if (paused) {
                 if (rc_modal_primary.contains(x, y)) { paused = false; return; }
+                if (rc_modal_tertiary.contains(x, y)) {
+                    paused = false;
+                    open_help(true);
+                    return;
+                }
                 if (rc_modal_secondary.contains(x, y)) {
                     stop_bgm_pending = true;
                     finished = true;
@@ -1171,20 +1916,7 @@ struct DcsvCircusPartyMinigame::Impl {
             if (phase != Phase::Playing) return;
 
             if (cur_game == Game::HorrorDoor) {
-                if (rc_door_minus.contains(x, y) || rc_pad_left.contains(x, y) || rc_pad_down.contains(x, y)) {
-                    door_guess = std::max(0, door_guess - 1);
-                    queue_se("14_GET");
-                    return;
-                }
-                if (rc_door_plus.contains(x, y) || rc_pad_right.contains(x, y) || rc_pad_up.contains(x, y)) {
-                    door_guess = std::min(25, door_guess + 1);
-                    queue_se("14_GET");
-                    return;
-                }
-                if (rc_door_enter.contains(x, y) || rc_act_primary.contains(x, y)) {
-                    submit_door_answer();
-                    return;
-                }
+                handle_door_play_down(x, y);
                 return;
             }
 
@@ -1239,6 +1971,15 @@ struct DcsvCircusPartyMinigame::Impl {
         fill_rect(frame, kPlayX + kPlayW, 0, kScreenW - (kPlayX + kPlayW), kScreenH, 16, 22, 36, 255);
         stroke_rect(frame, kPlayX - 2, 0, kPlayW + 4, kScreenH, 2, 90, 120, 165, 255);
 
+        if (cur_game == Game::HorrorDoor) {
+            draw_door_side_margins(font, frame);
+            return;
+        }
+        if (phase == Phase::Title) {
+            draw_button(font, frame, rc_door_help_margin, dc1_help_margin_label(),
+                        false, 48, 86, 152, 17.0f);
+            return;
+        }
         if (phase != Phase::Playing && phase != Phase::Ready) return;
 
         draw_button(font, frame, rc_pause, "PAUSE", paused, 42, 62, 102, 18.0f);
@@ -1255,12 +1996,9 @@ struct DcsvCircusPartyMinigame::Impl {
         if (cur_game == Game::JetCoaster) {
             draw_text_centered(font, frame, "FILM LEFT", rx, 258, 15.0f, 0x94A3B8);
             draw_text_centered(font, frame, std::to_string(jet_film_left), rx, 286, 22.0f, 0x7CFFB2);
-        } else if (cur_game == Game::ForestRun) {
+        } else {
             draw_text_centered(font, frame, "NEMU", rx, 258, 15.0f, 0xFFAECC);
             draw_text_centered(font, frame, format_number(cpu_score), rx, 286, 20.0f, 0xFFAECC);
-        } else {
-            draw_text_centered(font, frame, "CLEARED", rx, 258, 15.0f, 0x94A3B8);
-            draw_text_centered(font, frame, std::to_string(door_clears) + " / 5", rx, 286, 21.0f, 0x7CFFB2);
         }
 
         // Left-side D-pad (clear of top-left Android pills y < 230)
@@ -1273,14 +2011,69 @@ struct DcsvCircusPartyMinigame::Impl {
             draw_button(font, frame, rc_act_secondary, jet_zoom ? "ZOOM ON" : "ZOOM",
                         jet_zoom, 52, 82, 130, 18.0f);
             draw_button(font, frame, rc_act_primary, "SNAP", btn_action, 196, 68, 92, 24.0f);
-        } else if (cur_game == Game::ForestRun) {
-            draw_button(font, frame, rc_act_primary, "SEARCH", btn_action, 56, 142, 78, 22.0f);
         } else {
-            draw_button(font, frame, rc_act_primary, "ENTER", btn_action, 128, 66, 156, 22.0f);
+            draw_button(font, frame, rc_act_primary, "SEARCH", btn_action, 56, 142, 78, 22.0f);
+        }
+    }
+
+    void draw_door_side_margins(const FontRenderer* font, std::vector<uint8_t>* frame) const {
+        const int rx = kPlayX + kPlayW + 80;
+        if (phase == Phase::Title) {
+            draw_button(font, frame, rc_title_exit, "EXIT", false, 146, 52, 64, 18.0f);
+            draw_button(font, frame, rc_door_help_margin, dc1_help_margin_label(),
+                        false, 48, 86, 152, 17.0f);
+            if (persist.cleared[2]) {
+                draw_text_centered(font, frame, "CLEARED", rx, 136, 18.0f, 0x7CFFB2);
+            }
+            if (persist.high_score[2] > 0) {
+                draw_text_centered(font, frame, "BEST", rx, 176, 15.0f, 0x94A3B8);
+                draw_text_centered(font, frame, format_number(persist.high_score[2]), rx, 204, 20.0f, 0xFFE66D);
+            }
+            draw_button(font, frame, rc_door_menu_up, "UP", false, 38, 48, 84, 19.0f);
+            draw_button(font, frame, rc_door_menu_down, "DOWN", false, 38, 48, 84, 19.0f);
+            draw_button(font, frame, rc_door_menu_ok, "OK", true, 54, 126, 84, 21.0f);
+            return;
+        }
+        if (phase != Phase::Playing && phase != Phase::Ready) return;
+
+        draw_button(font, frame, rc_pause, "PAUSE", paused, 42, 62, 102, 18.0f);
+        draw_button(font, frame, rc_door_help_margin, dc1_help_margin_label(),
+                    false, 48, 86, 152, 17.0f);
+
+        const int secs = std::max(0, (time_left_ms + 999) / 1000);
+        char tbuf[16];
+        std::snprintf(tbuf, sizeof(tbuf), "%d:%02d", secs / 60, secs % 60);
+        draw_text_centered(font, frame, "TIME", rx, 114, 15.0f, 0x94A3B8);
+        draw_text_centered(font, frame, tbuf, rx, 144, 24.0f, secs <= 60 ? 0xFF7B7B : 0xFFFFFF);
+
+        draw_text_centered(font, frame, "TRIES", rx, 192, 15.0f, 0x94A3B8);
+        draw_text_centered(font, frame, std::to_string(door_history.size()) + " / 30", rx, 222, 21.0f, 0xFFE66D);
+
+        if (!door_history.empty()) {
+            const auto& last = door_history.back();
+            draw_text_centered(font, frame, "LAST", rx, 272, 15.0f, 0x94A3B8);
+            draw_text_centered(font, frame, std::to_string(last.hit) + " HIT", rx, 302, 20.0f, 0x7CFFB2);
+            draw_text_centered(font, frame, std::to_string(last.blow) + " BLOW", rx, 330, 20.0f, 0xFBBF24);
+        }
+
+        if (door_giveup_arm_ms > 0) {
+            draw_text_centered(font, frame, "TAP TIMER", rx, 404, 14.0f, 0xFF8A8A);
+            draw_text_centered(font, frame, "TO GIVE UP", rx, 426, 14.0f, 0xFF8A8A);
+        }
+
+        if (!door_history_open && phase == Phase::Playing && door_outcome == DoorOutcome::None) {
+            draw_button(font, frame, rc_door_clear_margin, "CLEAR", false, 88, 62, 92, 18.0f);
+            const bool ready_confirm = door_all_placed() && door_held == 0;
+            draw_button(font, frame, rc_door_confirm_margin, "CONFIRM", ready_confirm,
+                        ready_confirm ? 46 : 44, ready_confirm ? 138 : 52, ready_confirm ? 86 : 68, 18.0f);
         }
     }
 
     void draw_title(const FontRenderer* font, std::vector<uint8_t>* frame) const {
+        if (cur_game == Game::HorrorDoor) {
+            draw_door_title(font, frame);
+            return;
+        }
         if (sp_title.valid()) {
             blit_sprite_scaled(frame, sp_title, kPlayX, 0, kPlayW, kPlayH);
         } else {
@@ -1301,16 +2094,222 @@ struct DcsvCircusPartyMinigame::Impl {
                            persist.cleared[idx] ? 0x7CFFB2 : 0xE2E8F0);
     }
 
-    void draw_how_to_play(const FontRenderer* font, std::vector<uint8_t>* frame) const {
-        const Sprite& sp = (h2p_page == 1 && sp_h2p[1].valid()) ? sp_h2p[1] : sp_h2p[0];
-        if (sp.valid()) blit_sprite_scaled(frame, sp, kPlayX, 0, kPlayW, kPlayH);
-        else fill_rect(frame, kPlayX, 0, kPlayW, kPlayH, 22, 30, 52, 255);
+    void draw_door_title(const FontRenderer* font, std::vector<uint8_t>* frame) const {
+        if (sp_bg[0].valid()) {
+            blit_sprite_pc(frame, sp_bg[0], 0, 0);
+        } else {
+            fill_rect(frame, kPlayX, 0, kPlayW, kPlayH, 24, 24, 42, 255);
+        }
+        if (sp_title.valid()) {
+            blit_sprite_pc(frame, sp_title, 144, 152);
+            // Highlight selected button using authentic T_TRG* sprites (0x45AA38 + (144, 152))
+            if (door_title_sel == 0) {
+                blit_sprite_pc(frame, sp_title_trg1[0], 260, 336);
+                blit_sprite_pc(frame, sp_title_trg1[1], 388, 336);
+                blit_sprite_pc(frame, sp_title_trg1[2], 516, 336);
+            } else if (door_title_sel == 1) {
+                blit_sprite_pc(frame, sp_title_trg2[0], 274, 403);
+                blit_sprite_pc(frame, sp_title_trg2[1], 402, 403);
+            } else if (door_title_sel == 2) {
+                blit_sprite_pc(frame, sp_title_trg3[0], 274, 472);
+                blit_sprite_pc(frame, sp_title_trg3[1], 402, 472);
+            }
+            return;
+        }
+        // Fallback when DATA.TCD is absent (desktop unit tests)
+        fill_rect(frame, kPlayX + 172, 182, 616, 462, 14, 18, 32, 230);
+        stroke_rect(frame, kPlayX + 172, 182, 616, 462, 3, 220, 180, 255, 245);
+        draw_text_centered(font, frame, "THE LOCKED DOOR", kScreenW / 2, 286, 34.0f, 0xFFE66D);
+        draw_text_centered(font, frame, "GAME START", kScreenW / 2, 434, 26.0f,
+                           door_title_sel == 0 ? 0xFF6B6B : 0xCBD5E1);
+        draw_text_centered(font, frame, "HOW TO PLAY", kScreenW / 2, 514, 24.0f,
+                           door_title_sel == 1 ? 0xFF6B6B : 0xCBD5E1);
+        draw_text_centered(font, frame, "EXIT", kScreenW / 2, 594, 24.0f,
+                           door_title_sel == 2 ? 0xFF6B6B : 0xCBD5E1);
+    }
 
-        fill_rect(frame, kPlayX + 56, 544, kPlayW - 112, 152, 12, 18, 34, 222);
-        stroke_rect(frame, kPlayX + 56, 544, kPlayW - 112, 152, 2, 140, 190, 255, 235);
-        draw_text_centered(font, frame, game_subtitle(cur_game), kScreenW / 2, 588, 20.0f, 0xFFFFFF);
-        const bool has_next = (h2p_page == 0 && sp_h2p[1].valid());
-        draw_button(font, frame, rc_h2p_next, has_next ? "NEXT PAGE" : "BACK", false, 52, 98, 168, 20.0f);
+    void draw_how_to_play(const FontRenderer* font, std::vector<uint8_t>* frame) const {
+        if (cur_game == Game::HorrorDoor) {
+            draw_door_how_to_play(font, frame);
+            return;
+        }
+        const bool is_id = (help_lang == Dc1HelpLang::Id);
+        const bool use_jp = (help_lang == Dc1HelpLang::Jp && sp_h2p[0].valid());
+        if (use_jp) {
+            blit_sprite_scaled(frame, sp_h2p[0], kPlayX, 0, kPlayW, kPlayH);
+        } else {
+            fill_rect(frame, kPlayX, 0, kPlayW, kPlayH, 20, 30, 62, 255);
+            stroke_rect(frame, kPlayX + 24, 24, kPlayW - 48, kPlayH - 48, 3, 180, 210, 255, 240);
+            const std::string title = is_id
+                ? (cur_game == Game::JetCoaster ? "CARA MAIN: CIRCUS COASTER" : "CARA MAIN: FOREST FRUITS")
+                : (cur_game == Game::JetCoaster ? "HOW TO PLAY: CIRCUS COASTER" : "HOW TO PLAY: FOREST FRUITS");
+            draw_text_centered(font, frame, title, kScreenW / 2, 108, 28.0f, 0xFFE66D);
+
+            const int lx = kPlayX + 86;
+            if (cur_game == Game::JetCoaster) {
+                draw_text_left(font, frame, is_id ? "1. TUJUAN" : "1. GOAL", lx, 180, 21.0f, 0xFFE66D);
+                draw_text_left(font, frame, is_id
+                    ? "Ikuti kereta roller coaster dengan jendela kamera."
+                    : "Track the roller coaster car inside the viewfinder.", lx, 218, 19.0f, 0xFFFFFF);
+                draw_text_left(font, frame, is_id
+                    ? "Ambil foto Kotori saat ia tersenyum (SMILE!)."
+                    : "Snap Kotori's photo when she smiles (SMILE!).", lx, 250, 19.0f, 0x7CFFB2);
+                draw_text_left(font, frame, is_id ? "2. KONTROL" : "2. CONTROLS", lx, 314, 21.0f, 0xFFE66D);
+                draw_text_left(font, frame, is_id
+                    ? "- D-Pad kiri atau sentuh layar untuk mengarahkan kamera."
+                    : "- Left D-Pad or tap the screen to aim the camera.", lx, 352, 18.0f, 0xFFFFFF);
+                draw_text_left(font, frame, is_id
+                    ? "- ZOOM memperbesar bingkai & bonus skor lebih tinggi."
+                    : "- ZOOM narrows the frame for a higher score bonus.", lx, 386, 18.0f, 0x93C5FD);
+                draw_text_left(font, frame, is_id
+                    ? "- SNAP untuk memotret (film terbatas: 12 lembar)."
+                    : "- SNAP to take a shot (12 film shots total).", lx, 420, 18.0f, 0xFBBF24);
+                draw_text_left(font, frame, is_id
+                    ? "Target lulus: skor minimal 1.000 poin."
+                    : "Clear goal: reach at least 1,000 points.", lx, 480, 19.0f, 0x7CFFB2);
+            } else {
+                draw_text_left(font, frame, is_id ? "1. TUJUAN" : "1. GOAL", lx, 180, 21.0f, 0xFFE66D);
+                draw_text_left(font, frame, is_id
+                    ? "Kumpulkan buah lebih banyak dari Nemu sebelum waktu habis!"
+                    : "Collect more fruits than Nemu before time runs out!", lx, 218, 19.0f, 0xFFFFFF);
+                draw_text_left(font, frame, is_id
+                    ? "Hati-hati dengan jebakan serangga (mengurangi skor & stun)."
+                    : "Watch out for bug traps (score penalty & brief stun).", lx, 250, 19.0f, 0xFCA5A5);
+                draw_text_left(font, frame, is_id ? "2. KONTROL" : "2. CONTROLS", lx, 314, 21.0f, 0xFFE66D);
+                draw_text_left(font, frame, is_id
+                    ? "- D-Pad kiri atau sentuh area untuk bergerak."
+                    : "- Left D-Pad or tap the field to move around.", lx, 352, 18.0f, 0xFFFFFF);
+                draw_text_left(font, frame, is_id
+                    ? "- SEARCH di dekat pohon, semak, atau danau untuk memetik."
+                    : "- SEARCH near trees, bushes, or the lake to gather.", lx, 386, 18.0f, 0x93C5FD);
+                draw_text_left(font, frame, is_id
+                    ? "Target lulus: skor minimal 600 dan kalahkan Nemu."
+                    : "Clear goal: reach 600+ points and beat Nemu.", lx, 456, 19.0f, 0x7CFFB2);
+            }
+        }
+
+        if (dc1_help_has_toggle(sp_h2p[0].valid())) {
+            draw_button(font, frame, rc_h2p_lang_full, dc1_help_toggle_label(help_lang),
+                        false, 36, 74, 138, 15.0f);
+        }
+        draw_button(font, frame, rc_h2p_next, dc1_help_close_label(help_lang, h2p_return_to_play),
+                    false, 146, 56, 72, 19.0f);
+    }
+
+    void draw_door_how_to_play(const FontRenderer* font, std::vector<uint8_t>* frame) const {
+        if (sp_bg[0].valid()) blit_sprite_pc(frame, sp_bg[0], 0, 0);
+        else fill_rect(frame, kPlayX, 0, kPlayW, kPlayH, 24, 24, 42, 255);
+
+        // Play window rect in screen space: PC (144, 152, 512, 384) -> (332, 182, 614, 460)
+        const int wx = pc_to_screen_x(144);
+        const int wy = pc_to_screen_y(152);
+        const int ww = pc_to_screen_len(512);
+        const int wh = pc_to_screen_len(384);
+        const bool is_id = (help_lang == Dc1HelpLang::Id);
+        const bool use_jp = (help_lang == Dc1HelpLang::Jp && sp_h2p[h2p_page].valid());
+
+        if (use_jp) {
+            blit_sprite_pc(frame, sp_h2p[h2p_page], 144, 152);
+        } else {
+            fill_rect(frame, wx, wy, ww, wh, 22, 36, 118, 248);
+            stroke_rect(frame, wx, wy, ww, wh, 3, 180, 210, 255, 255);
+            // Header pill matching original H2P03 aesthetic (with crisp spacing from side buttons)
+            fill_rect(frame, wx + 168, wy + 12, 270, 42, 212, 138, 28, 255);
+            stroke_rect(frame, wx + 168, wy + 12, 270, 42, 2, 255, 244, 180, 255);
+            const char* hdr = is_id
+                ? (h2p_page == 0 ? "CARA MAIN (1/2)" : "CARA MAIN (2/2)")
+                : (h2p_page == 0 ? "HOW TO PLAY (1/2)" : "HOW TO PLAY (2/2)");
+            draw_text_centered(font, frame, hdr, wx + 168 + 135, wy + 40, 20.5f, 0xFFFFFF, 0x5C1B0C);
+
+            if (h2p_page == 0) {
+                for (int i = 0; i < 4; ++i) {
+                    const int sx = wx + 76 + i * 124;
+                    if (door_uta_a[i].valid()) {
+                        blit_sprite_scaled(frame, door_uta_a[i], sx, wy + 68, 60, 60);
+                    } else {
+                        fill_circle(frame, sx + 30, wy + 98, 22, 230, 230, 230, 255);
+                    }
+                    const char* cname = is_id
+                        ? (i == 0 ? "PUTIH" : (i == 1 ? "MERAH" : (i == 2 ? "BIRU" : "HIJAU")))
+                        : door_color_name(i + 1);
+                    draw_text_centered(font, frame, cname, sx + 30, wy + 146, 14.0f,
+                                       door_color_rgb(i + 1));
+                }
+
+                const int lx = wx + 28;
+                draw_text_left(font, frame, is_id
+                    ? "1. TUJUAN (PUZZLE LOGIKA HIT & BLOW)"
+                    : "1. GOAL (HIT & BLOW LOGIC PUZZLE)", lx, wy + 180, 17.5f, 0xFFE66D);
+                draw_text_left(font, frame, is_id
+                    ? "Susun 4 patung Utamaru berwarna di 4 alas atas sesuai"
+                    : "Arrange all 4 colored Utamaru statues on the 4 top", lx, wy + 206, 15.5f, 0xFFFFFF);
+                draw_text_left(font, frame, is_id
+                    ? "urutan rahasia sebelum pasir di jam habis."
+                    : "pedestals in the secret order before the sand runs out.", lx, wy + 228, 15.5f, 0xFFFFFF);
+                draw_text_left(font, frame, is_id
+                    ? "Setiap warna dipakai tepat SATU kali (tidak boleh ganda)."
+                    : "Every color is used ONCE (no duplicates).", lx, wy + 252, 15.5f, 0x93C5FD);
+
+                draw_text_left(font, frame, is_id
+                    ? "2. TEKAN CONFIRM UNTUK CEK PETUNJUK"
+                    : "2. PRESS CONFIRM (kettei) TO CHECK CLUES", lx, wy + 286, 17.5f, 0xFFE66D);
+                draw_text_left(font, frame, is_id
+                    ? "HIT  = Warna benar dan POSISI benar."
+                    : "HIT  = Right color in the RIGHT pedestal slot.", lx, wy + 312, 16.0f, 0x7CFFB2);
+                draw_text_left(font, frame, is_id
+                    ? "BLOW = Warna benar, tetapi POSISI masih salah."
+                    : "BLOW = Right color, but in the WRONG slot.", lx, wy + 336, 16.0f, 0xFBBF24);
+                draw_text_left(font, frame, is_id
+                    ? "Capai 4 HIT untuk membuka pintu dan MENANG!"
+                    : "Reach 4 HIT to unlock the door and CLEAR!", lx, wy + 366, 16.5f, 0xFFFFFF);
+            } else {
+                const int lx = wx + 28;
+                draw_text_left(font, frame, is_id
+                    ? "3. KONTROL (SENTUH & KEYBOARD)"
+                    : "3. CONTROLS (TOUCH & KEYBOARD)", lx, wy + 94, 17.5f, 0xFFE66D);
+                draw_text_left(font, frame, is_id
+                    ? "- Tarik patung ke alas atas, ATAU ketuk patung lalu"
+                    : "- Drag a statue onto any top pedestal, OR tap a statue", lx, wy + 120, 15.5f, 0xFFFFFF);
+                draw_text_left(font, frame, is_id
+                    ? "  ketuk alas. Mengetuk alas berisi akan menukar posisinya."
+                    : "  then tap a pedestal. Tapping a filled slot swaps them.", lx, wy + 142, 15.5f, 0xFFFFFF);
+                draw_text_left(font, frame, is_id
+                    ? "- Ketuk luar / lantai (atau tombol Back) untuk kembali."
+                    : "- Tap outside / floor (or right-click) to put it back.", lx, wy + 166, 15.5f, 0xCBD5E1);
+                draw_text_left(font, frame, is_id
+                    ? "- Tekan Confirm setelah 4 alas terisi semua."
+                    : "- Press Confirm once all 4 pedestals are filled.", lx, wy + 190, 15.5f, 0xCBD5E1);
+
+                draw_text_left(font, frame, is_id
+                    ? "4. RIWAYAT, JAM PASIR & MENYERAH"
+                    : "4. HISTORY, HOURGLASS & GIVE UP", lx, wy + 228, 17.5f, 0xFFE66D);
+                draw_text_left(font, frame, is_id
+                    ? "- Panel kanan menampilkan 3 tebakan terakhir + HIT/BLOW."
+                    : "- Sidebar shows your last 3 guesses + HIT/BLOW.", lx, wy + 254, 15.5f, 0xFFFFFF);
+                draw_text_left(font, frame, is_id
+                    ? "- Ketuk tombol Riwayat (bawah Confirm) untuk 30 percobaan."
+                    : "- Tap History (below Confirm) to see up to 30 tries.", lx, wy + 278, 15.5f, 0xFFFFFF);
+                draw_text_left(font, frame, is_id
+                    ? "- Jam pasir = 5 menit (Hurry Up saat sisa 1 menit)."
+                    : "- Hourglass = 5 min (10 steps; Hurry Up at 1 min left).", lx, wy + 302, 15.5f, 0x93C5FD);
+                draw_text_left(font, frame, is_id
+                    ? "- Ketuk jam pasir 2x (Give Up?) untuk menyerah."
+                    : "- Tap the Hourglass twice (Give Up?) to forfeit early.", lx, wy + 326, 15.5f, 0xFCA5A5);
+                draw_text_left(font, frame, is_id
+                    ? "TIPS: Coba P-M-B-H dulu, lalu tukar 2 warna per tebakan!"
+                    : "TIP: Use 1st guess (W-R-B-G), then swap 2 colors!", lx, wy + 362, 15.5f, 0x7CFFB2);
+            }
+        }
+
+        // Toggle shown ONLY on Indonesian patch (ID/EN) or raw JP mode (JP/EN); hidden on English patch (EN only).
+        if (dc1_help_has_toggle(sp_h2p[0].valid())) {
+            draw_button(font, frame, rc_h2p_lang, dc1_help_toggle_label(help_lang),
+                        false, 36, 74, 138, 15.0f);
+        }
+        draw_button(font, frame, rc_h2p_nav, dc1_help_next_label(help_lang, h2p_page),
+                    false, 42, 118, 92, 16.0f);
+        draw_button(font, frame, rc_h2p_close, dc1_help_close_label(help_lang, h2p_return_to_play),
+                    false, 146, 56, 72, 17.0f);
     }
 
     void draw_jet_gameplay(const FontRenderer* font, std::vector<uint8_t>* frame) const {
@@ -1435,61 +2434,202 @@ struct DcsvCircusPartyMinigame::Impl {
         }
     }
 
-    void draw_door_gameplay(const FontRenderer* font, std::vector<uint8_t>* frame) const {
-        fill_rect(frame, kPlayX, 0, kPlayW, kPlayH, 22, 16, 34, 255);
-        if (sp_bg[0].valid()) blit_sprite_scaled(frame, sp_bg[0], kPlayX, 0, kPlayW, kPlayH, 185);
-
-        // Top HUD bar inside playfield
-        fill_rect(frame, kPlayX + 44, 18, kPlayW - 88, 92, 14, 10, 26, 226);
-        stroke_rect(frame, kPlayX + 44, 18, kPlayW - 88, 92, 2, 186, 130, 255, 240);
-        draw_text_centered(font, frame,
-                           "ROUND " + std::to_string(door_round) + " / 8   |   LIVES: " + std::to_string(door_lives),
-                           kScreenW / 2, 54, 21.0f, 0xFFE66D);
-        draw_text_centered(font, frame, "HOW MANY UTAMARU GHOSTS ARE IN THE ROOM?",
-                           kScreenW / 2, 92, 19.0f, 0xE2E8F0);
-
-        // Round timer bar
-        const float ratio = 1.0f - std::clamp(float(door_round_ms) / float(door_round_limit_ms), 0.0f, 1.0f);
-        fill_rect(frame, kPlayX + 80, 122, kPlayW - 160, 14, 42, 34, 62, 255);
-        fill_rect(frame, kPlayX + 80, 122, int((kPlayW - 160) * ratio), 14,
-                  ratio < 0.3f ? 240 : 120, ratio < 0.3f ? 80 : 220, 150, 255);
-
-        // Haunted hall doors backdrop
-        for (int i = 0; i < 3; ++i) {
-            const Rect dr{kPlayX + 66 + i * 292, 152, 244, 388};
-            fill_rect(frame, dr.x, dr.y, dr.w, dr.h, 36, 26, 56, 170);
-            if (door_panels[i].valid()) {
-                blit_sprite_scaled(frame, door_panels[i], dr.x + 8, dr.y + 8, dr.w - 16, dr.h - 16, 165);
-            }
-            stroke_rect(frame, dr.x, dr.y, dr.w, dr.h, 2, 130, 108, 178, 195);
+    void draw_door_digits_pc(std::vector<uint8_t>* frame, int val, int px, int py,
+                             int min_digits) const {
+        val = std::max(0, std::min(99, val));
+        if (min_digits == 2 && val >= 10) {
+            blit_sprite_pc(frame, door_num[val / 10], px, py);
+            blit_sprite_pc(frame, door_num[val % 10], px + 8, py);
+        } else if (min_digits == 2) {
+            blit_sprite_pc(frame, door_num[val], px + 8, py);
+        } else {
+            blit_sprite_pc(frame, door_num[val % 10], px, py);
         }
+    }
 
-        // Animated Utamaru ghosts (DOOR_UTA01..08, DOOR_UTAB01..08, DOOR_UTAC01..08)
-        for (const auto& g : door_ghosts) {
-            const int fi = int(((total_ms + g.anim_offset) / 130) % 8);
-            const Sprite& gsp = (g.style == 0) ? door_uta_a[fi] : (g.style == 1 ? door_uta_b[fi] : door_uta_c[fi]);
-            if (gsp.valid()) {
-                blit_sprite_scaled(frame, gsp, int(g.x) - 52, int(g.y) - 52, 104, 104, 255, g.vx < 0);
+    void draw_door_hourglass(std::vector<uint8_t>* frame) const {
+        if (door_giveup_arm_ms > 0 && door_outcome == DoorOutcome::None && !door_history_open &&
+            door_btn_give.valid()) {
+            blit_sprite_pc(frame, door_btn_give, 584, 168);
+            return;
+        }
+        if (door_outcome == DoorOutcome::TimeOver || door_outcome == DoorOutcome::Miss ||
+            door_elapsed_ms >= kDoorTimeLimitMs) {
+            blit_sprite_pc(frame, door_time_empty, 584, 168);
+            return;
+        }
+        if (phase == Phase::Ready || door_elapsed_ms <= 0) {
+            blit_sprite_pc(frame, door_time_full, 584, 168);
+            return;
+        }
+        const int seg = std::clamp((door_elapsed_ms * 10) / kDoorTimeLimitMs, 0, 9);
+        const bool alt = ((total_ms / 240) % 2) != 0;
+        const Sprite& hsp = alt ? door_time_b[seg] : door_time_a[seg];
+        if (hsp.valid()) blit_sprite_pc(frame, hsp, 584, 168);
+    }
+
+    void draw_door_sidebar_history(std::vector<uint8_t>* frame) const {
+        // Exact PC sidebar rows (newest at top: y=272/288, mid=360/376, bot=448/464)
+        static constexpr int kNumY[3] = {272, 360, 448};
+        static constexpr int kIconY[3] = {288, 376, 464};
+        const int total = int(door_history.size());
+        for (int row = 0; row < 3; ++row) {
+            const int idx = total - 1 - row;
+            if (idx < 0) break;
+            const auto& att = door_history[idx];
+            draw_door_digits_pc(frame, idx + 1, 504, kNumY[row], 2);
+            draw_door_digits_pc(frame, att.hit, 548, kNumY[row], 1);
+            draw_door_digits_pc(frame, att.blow, 596, kNumY[row], 1);
+            for (int c = 0; c < 4; ++c) {
+                const int id = att.guess[c];
+                if (id >= 1 && id <= 8) {
+                    blit_sprite_pc(frame, door_uta_b[id - 1], 512 + c * 32, kIconY[row]);
+                }
+            }
+        }
+    }
+
+    void draw_door_full_history(const FontRenderer* font, std::vector<uint8_t>* frame) const {
+        if (door_flame_history.valid()) {
+            blit_sprite_pc(frame, door_flame_history, 0, 0);
+        } else {
+            fill_rect(frame, kPlayX, 0, kPlayW, kPlayH, 20, 22, 34, 255);
+        }
+        // Highlight Back (戻る) button at (504, 168) + live Hourglass at (584, 168)
+        blit_sprite_pc(frame, door_btn_back, 504, 168);
+        draw_door_hourglass(frame);
+
+        // 30-attempt grid: col 0..2 have 8 rows (y=152+r*48), col 3 has 6 rows (y=248+r*48)
+        const int total = int(door_history.size());
+        const int start = (total > 30) ? (total - 30) : 0;
+        for (int slot = 0; slot < 30; ++slot) {
+            const int idx = start + slot;
+            const int col = (slot < 24) ? (slot / 8) : 3;
+            const int row = (slot < 24) ? (slot % 8) : (slot - 24);
+            const int bx = 152 + col * 120;
+            const int by = (col < 3) ? (152 + row * 48) : (248 + row * 48);
+
+            draw_door_digits_pc(frame, idx + 1, bx, by, 2);
+            if (idx < total) {
+                const auto& att = door_history[idx];
+                draw_door_digits_pc(frame, att.hit, bx + 40, by, 1);
+                draw_door_digits_pc(frame, att.blow, bx + 76, by, 1);
+                for (int c = 0; c < 4; ++c) {
+                    const int id = att.guess[c];
+                    if (id >= 1 && id <= 8) {
+                        blit_sprite_pc(frame, door_uta_c[id - 1], bx + 32 + c * 16, by + 16);
+                    }
+                }
             } else {
-                fill_circle(frame, int(g.x), int(g.y), 28, 255, 224, 120, 255);
+                draw_door_digits_pc(frame, 0, bx + 40, by, 1);
+                draw_door_digits_pc(frame, 0, bx + 76, by, 1);
+            }
+        }
+        (void)font;
+    }
+
+    void draw_door_statue_pc(std::vector<uint8_t>* frame, int id, int px, int py) const {
+        if (id < 1 || id > 8) return;
+        if (door_uta_a[id - 1].valid()) {
+            blit_sprite_pc(frame, door_uta_a[id - 1], px, py);
+            return;
+        }
+        const uint32_t c = door_color_rgb(id);
+        fill_circle(frame, pc_to_screen_x(px + 32), pc_to_screen_y(py + 32), 28,
+                    uint8_t((c >> 16) & 0xFF), uint8_t((c >> 8) & 0xFF), uint8_t(c & 0xFF), 255);
+    }
+
+    void draw_door_gameplay(const FontRenderer* font, std::vector<uint8_t>* frame) const {
+        if (door_history_open) {
+            draw_door_full_history(font, frame);
+            return;
+        }
+
+        if (door_flame_stage1.valid()) {
+            blit_sprite_pc(frame, door_flame_stage1, 0, 0);
+        } else {
+            fill_rect(frame, kPlayX, 0, kPlayW, kPlayH, 24, 22, 34, 255);
+            for (int i = 0; i < 4; ++i) {
+                stroke_rect(frame, pc_to_screen_x(kDoorPedestalX[i]), pc_to_screen_y(kDoorPedestalY),
+                            pc_to_screen_len(64), pc_to_screen_len(64), 2, 160, 160, 190, 220);
             }
         }
 
-        // Bottom answer counter panel (- [N] + [ENTER])
-        fill_rect(frame, kPlayX + 96, 598, kPlayW - 192, 100, 14, 12, 28, 232);
-        stroke_rect(frame, kPlayX + 96, 598, kPlayW - 192, 100, 2, 255, 220, 120, 235);
-        draw_button(font, frame, rc_door_minus, "- 1", false, 146, 56, 74, 24.0f);
-        draw_text_centered(font, frame, std::to_string(door_guess), kPlayX + 365, 662, 38.0f, 0xFFE66D);
-        draw_button(font, frame, rc_door_plus, "+ 1", false, 52, 134, 86, 24.0f);
-        draw_button(font, frame, rc_door_enter, "ENTER", false, 118, 68, 168, 24.0f);
+        // Highlight Confirm (決定) when all 4 pedestals are filled
+        if (door_all_placed() && door_held == 0 && door_outcome == DoorOutcome::None) {
+            blit_sprite_pc(frame, door_btn_enter, 504, 168);
+        }
+        // Highlight History (履歴) when >= 1 attempt exists
+        if (!door_history.empty() && door_outcome == DoorOutcome::None) {
+            blit_sprite_pc(frame, door_btn_recode, 544, 240);
+        }
+
+        draw_door_hourglass(frame);
+        draw_door_sidebar_history(frame);
+
+        // Subtle target ring on hovered pedestal while holding a statue
+        if (door_held != 0) {
+            const int hped = door_hit_pedestal(door_cursor_px, door_cursor_py);
+            for (int i = 0; i < 4; ++i) {
+                const bool focus = (i == hped);
+                stroke_rect(frame, pc_to_screen_x(kDoorPedestalX[i]) - 2,
+                            pc_to_screen_y(kDoorPedestalY) - 2,
+                            pc_to_screen_len(64) + 4, pc_to_screen_len(64) + 4,
+                            focus ? 3 : 2,
+                            focus ? 255 : 160, focus ? 236 : 200, focus ? 96 : 255,
+                            focus ? 255 : 115);
+            }
+        }
+
+        // Draw pedestals' statues (0..3) and floor statues (0..3)
+        for (int i = 0; i < 4; ++i) {
+            if (door_pedestal[i] != 0) {
+                draw_door_statue_pc(frame, door_pedestal[i], kDoorPedestalX[i], kDoorPedestalY);
+            }
+            if (door_floor[i] != 0) {
+                draw_door_statue_pc(frame, door_floor[i], kDoorFloorX[i], kDoorFloorY);
+            }
+        }
+
+        // Draw currently held statue floating under finger/cursor (centered)
+        if (door_held != 0) {
+            draw_door_statue_pc(frame, door_held, door_cursor_px - 32, door_cursor_py - 32);
+        }
+
+        // "Hurry up!" animated banner at 80% elapsed (60s left)
+        if (door_hurry_ms > 0 && door_outcome == DoorOutcome::None) {
+            const int fi = int((total_ms / 110) % 8);
+            if (door_hurry[fi].valid()) {
+                blit_sprite_pc(frame, door_hurry[fi], 256, 288);
+            } else {
+                draw_text_centered(font, frame, "HURRY UP!", kScreenW / 2, 360, 34.0f, 0xFF6B6B);
+            }
+        }
+
+        // Outcome overlay animations: TIME OVER -> MISS!, or CLEAR!
+        if (door_outcome == DoorOutcome::TimeOver) {
+            const int fi = std::min(5, door_outcome_ms / 140);
+            if (sp_over[fi].valid()) blit_sprite_pc(frame, sp_over[fi], 64, 152);
+            else draw_text_centered(font, frame, "TIME OVER", kScreenW / 2, 360, 44.0f, 0xFF6B6B);
+        } else if (door_outcome == DoorOutcome::Miss) {
+            const int fi = std::min(5, door_outcome_ms / 120);
+            if (sp_miss[fi].valid()) blit_sprite_pc(frame, sp_miss[fi], 144, 200);
+            else draw_text_centered(font, frame, "MISS!", kScreenW / 2, 360, 48.0f, 0xFF6B6B);
+        } else if (door_outcome == DoorOutcome::Clear) {
+            const int fi = std::min(4, door_outcome_ms / 140);
+            if (sp_clear[fi].valid()) blit_sprite_pc(frame, sp_clear[fi], 144, 152);
+            else draw_text_centered(font, frame, "CLEAR!", kScreenW / 2, 360, 48.0f, 0x7CFFB2);
+        }
     }
 
     void draw_overlay_modal(const FontRenderer* font, std::vector<uint8_t>* frame,
                             const std::string& title, uint32_t title_color,
                             const std::string& line1, const std::string& line2,
-                            const std::string& primary_btn, const std::string& secondary_btn) const {
+                            const std::string& primary_btn, const std::string& secondary_btn,
+                            const std::string& tertiary_btn = "") const {
         fill_rect(frame, 0, 0, kScreenW, kScreenH, 8, 12, 22, 175);
-        const Rect card{360, 150, 560, 424};
+        const int card_h = tertiary_btn.empty() ? 424 : 478;
+        const Rect card{360, 150, 560, card_h};
         fill_rect(frame, card.x, card.y, card.w, card.h, 20, 28, 48, 248);
         stroke_rect(frame, card.x, card.y, card.w, card.h, 3, 255, 220, 130, 255);
 
@@ -1499,6 +2639,9 @@ struct DcsvCircusPartyMinigame::Impl {
 
         draw_button(font, frame, rc_modal_primary, primary_btn, false, 44, 136, 86, 22.0f);
         draw_button(font, frame, rc_modal_secondary, secondary_btn, false, 146, 54, 68, 22.0f);
+        if (!tertiary_btn.empty()) {
+            draw_button(font, frame, rc_modal_tertiary, tertiary_btn, false, 48, 86, 152, 19.0f);
+        }
     }
 };
 
@@ -1525,6 +2668,7 @@ bool DcsvCircusPartyMinigame::start(Game game, const std::string& tcd_path,
     impl_->tcd_loaded = !tcd_path.empty() && impl_->tcd.open(tcd_path, &tcd_err);
     if (!impl_->tcd_loaded && error) *error = tcd_err;
     impl_->load_game_assets();
+    impl_->help_lang = dc1_help_initial_lang(impl_->sp_h2p[0].valid());
 
     impl_->phase = Impl::Phase::Title;
     impl_->phase_ms = 0;
@@ -1550,6 +2694,11 @@ void DcsvCircusPartyMinigame::update(uint32_t elapsed_ms) {
     }
     if (impl_->phase != Impl::Phase::Playing) return;
 
+    if (impl_->cur_game == Game::HorrorDoor) {
+        impl_->update_door(dt);
+        return;
+    }
+
     impl_->time_left_ms -= int(dt);
     if (impl_->time_left_ms <= 0) {
         impl_->time_left_ms = 0;
@@ -1560,23 +2709,42 @@ void DcsvCircusPartyMinigame::update(uint32_t elapsed_ms) {
     switch (impl_->cur_game) {
     case Game::JetCoaster: impl_->update_jet(dt); break;
     case Game::ForestRun:  impl_->update_forest(dt); break;
-    case Game::HorrorDoor: impl_->update_door(dt); break;
+    case Game::HorrorDoor: break;
     }
 }
 
 void DcsvCircusPartyMinigame::pointer(int action, int x, int y) {
     if (!active()) return;
+    // Android JNI contract: 0=DOWN, 1=UP, 2=MOVE, 3=CANCEL
     if (action == 0) {
         impl_->pointer_down = true;
         impl_->handle_pointer_down(x, y);
         return;
     }
-    if (action == 1) {
-        if (!impl_->pointer_down || impl_->paused || impl_->phase != Impl::Phase::Playing) return;
+    if (action == 2) {
+        if (impl_->cur_game == Game::HorrorDoor && impl_->phase == Impl::Phase::Title) {
+            const int px = screen_to_pc_x(x);
+            const int py = screen_to_pc_y(y);
+            for (int i = 0; i < 3; ++i) {
+                if (kDoorTitleBtnPc[i].contains(px, py)) impl_->door_title_sel = i;
+            }
+            return;
+        }
+        if (impl_->paused || impl_->phase != Impl::Phase::Playing) return;
+        if (impl_->cur_game == Game::HorrorDoor) {
+            impl_->handle_door_play_move(x, y);
+            return;
+        }
+        if (!impl_->pointer_down) return;
         impl_->update_dpad(x, y);
         return;
     }
-    if (action == 2) {
+    if (action == 1 || action == 3) {
+        if (impl_->cur_game == Game::HorrorDoor && !impl_->paused &&
+            impl_->phase == Impl::Phase::Playing) {
+            if (action == 3) impl_->door_return_held();
+            else impl_->handle_door_play_up(x, y);
+        }
         impl_->pointer_down = false;
         impl_->btn_left = impl_->btn_right = impl_->btn_up = impl_->btn_down = false;
         impl_->btn_action = false;
@@ -1593,7 +2761,13 @@ void DcsvCircusPartyMinigame::key(Dc2dmMinigame::Key key) {
             impl_->finished = true;
             impl_->phase = Impl::Phase::Idle;
         } else if (impl_->phase == Impl::Phase::HowToPlay) {
-            impl_->phase = Impl::Phase::Title;
+            impl_->phase = impl_->h2p_return_to_play ? Impl::Phase::Playing : Impl::Phase::Title;
+            impl_->h2p_return_to_play = false;
+        } else if (impl_->cur_game == Game::HorrorDoor && impl_->door_held != 0) {
+            impl_->door_return_held();
+            impl_->queue_se("16_DOWN_01");
+        } else if (impl_->cur_game == Game::HorrorDoor && impl_->door_history_open) {
+            impl_->door_history_open = false;
         } else {
             impl_->paused = !impl_->paused;
         }
@@ -1604,15 +2778,39 @@ void DcsvCircusPartyMinigame::key(Dc2dmMinigame::Key key) {
         if (key == K::Accept) impl_->paused = false;
         return;
     }
-    if (impl_->phase == Impl::Phase::Title && key == K::Accept) { impl_->begin_gameplay(); return; }
-    if (impl_->phase == Impl::Phase::HowToPlay && key == K::Accept) { impl_->phase = Impl::Phase::Title; return; }
+    if (impl_->phase == Impl::Phase::Title) {
+        if (impl_->cur_game == Game::HorrorDoor) {
+            if (key == K::Up) { impl_->door_title_sel = (impl_->door_title_sel + 2) % 3; return; }
+            if (key == K::Down) { impl_->door_title_sel = (impl_->door_title_sel + 1) % 3; return; }
+            if (key == K::Accept) {
+                if (impl_->door_title_sel == 0) impl_->begin_gameplay();
+                else if (impl_->door_title_sel == 1) {
+                    impl_->open_help(false);
+                } else {
+                    impl_->stop_bgm_pending = true;
+                    impl_->finished = true;
+                    impl_->phase = Impl::Phase::Idle;
+                }
+            }
+            return;
+        }
+        if (key == K::Accept) impl_->begin_gameplay();
+        return;
+    }
+    if (impl_->phase == Impl::Phase::HowToPlay) {
+        if (key == K::Left || key == K::Right) {
+            impl_->h2p_page = (impl_->h2p_page == 0) ? 1 : 0;
+        } else if (key == K::Accept) {
+            impl_->phase = impl_->h2p_return_to_play ? Impl::Phase::Playing : Impl::Phase::Title;
+            impl_->h2p_return_to_play = false;
+        }
+        return;
+    }
     if (impl_->phase == Impl::Phase::Result && key == K::Accept) { impl_->begin_gameplay(); return; }
     if (impl_->phase != Impl::Phase::Playing) return;
 
     if (impl_->cur_game == Game::HorrorDoor) {
-        if (key == K::Left || key == K::Down) impl_->door_guess = std::max(0, impl_->door_guess - 1);
-        else if (key == K::Right || key == K::Up) impl_->door_guess = std::min(25, impl_->door_guess + 1);
-        else if (key == K::Accept) impl_->submit_door_answer();
+        impl_->handle_door_key(key);
         return;
     }
 
@@ -1648,10 +2846,22 @@ void DcsvCircusPartyMinigame::draw(const FontRenderer* font, std::vector<uint8_t
     }
 
     if (impl_->phase == Impl::Phase::Ready) {
-        fill_rect(frame, kPlayX + 220, 290, kPlayW - 440, 124, 14, 20, 38, 228);
-        stroke_rect(frame, kPlayX + 220, 290, kPlayW - 440, 124, 3, 255, 220, 120, 255);
-        draw_text_centered(font, frame, (impl_->phase_ms < 750) ? "READY..." : "GO!",
-                           kScreenW / 2, 368, 42.0f, 0xFFE66D);
+        if (impl_->cur_game == Game::HorrorDoor && impl_->sp_ready_l[0].valid()) {
+            if (impl_->phase_ms < 750) {
+                const int fi = std::min(16, int((impl_->phase_ms * 17) / 750));
+                blit_sprite_pc(frame, impl_->sp_ready_l[fi], 144, 216);
+                blit_sprite_pc(frame, impl_->sp_ready_r[fi], 400, 216);
+            } else {
+                const int fi = std::min(13, int(((impl_->phase_ms - 750) * 14) / 350));
+                blit_sprite_pc(frame, impl_->sp_go_l[fi], 144, 216);
+                blit_sprite_pc(frame, impl_->sp_go_r[fi], 400, 216);
+            }
+        } else {
+            fill_rect(frame, kPlayX + 220, 290, kPlayW - 440, 124, 14, 20, 38, 228);
+            stroke_rect(frame, kPlayX + 220, 290, kPlayW - 440, 124, 3, 255, 220, 120, 255);
+            draw_text_centered(font, frame, (impl_->phase_ms < 750) ? "READY..." : "GO!",
+                               kScreenW / 2, 368, 42.0f, 0xFFE66D);
+        }
     }
 
     if (impl_->popup_ms > 0 && !impl_->popup_text.empty()) {
@@ -1662,19 +2872,41 @@ void DcsvCircusPartyMinigame::draw(const FontRenderer* font, std::vector<uint8_t
         impl_->draw_overlay_modal(
             font, frame, "PAUSED", 0xFFE66D,
             game_title(impl_->cur_game),
-            "SCORE: " + format_number(impl_->score),
-            "RESUME", "EXIT MINIGAME");
+            impl_->cur_game == Game::HorrorDoor
+                ? ("TRIES: " + std::to_string(impl_->door_history.size()))
+                : ("SCORE: " + format_number(impl_->score)),
+            "RESUME", "EXIT MINIGAME",
+            dc1_help_pause_label());
     } else if (impl_->phase == Impl::Phase::Result) {
         const int idx = game_index(impl_->cur_game);
-        const std::string sub = (impl_->cur_game == Game::ForestRun)
-            ? ("YOU: " + format_number(impl_->score) + "   |   NEMU: " + format_number(impl_->cpu_score))
-            : ("HITS: " + std::to_string(impl_->hits) + "   |   MAX COMBO: " + std::to_string(impl_->best_combo));
-        impl_->draw_overlay_modal(
-            font, frame,
-            impl_->cleared_run ? "STAGE CLEAR!" : "TIME UP!",
-            impl_->cleared_run ? 0x7CFFB2 : 0xFF9E7D,
-            "SCORE: " + format_number(impl_->score) + "   |   BEST: " + format_number(impl_->persist.high_score[idx]),
-            sub, "PLAY AGAIN", "EXIT TO STORY");
+        if (impl_->cur_game == Game::HorrorDoor) {
+            std::string ans = std::string(door_color_name(impl_->door_secret[0])) + " - " +
+                              door_color_name(impl_->door_secret[1]) + " - " +
+                              door_color_name(impl_->door_secret[2]) + " - " +
+                              door_color_name(impl_->door_secret[3]);
+            impl_->draw_overlay_modal(
+                font, frame,
+                impl_->cleared_run ? "DOOR UNLOCKED!" : "MISS! (TIME OVER)",
+                impl_->cleared_run ? 0x7CFFB2 : 0xFF9E7D,
+                impl_->cleared_run
+                    ? ("CLEARED IN " + std::to_string(impl_->door_history.size()) +
+                       " TRIES  |  SCORE: " + format_number(impl_->score))
+                    : ("ANSWER: " + ans),
+                impl_->cleared_run
+                    ? ("BEST: " + format_number(impl_->persist.high_score[idx]))
+                    : ("TRIES USED: " + std::to_string(impl_->door_history.size())),
+                "PLAY AGAIN", "EXIT TO STORY");
+        } else {
+            const std::string sub = (impl_->cur_game == Game::ForestRun)
+                ? ("YOU: " + format_number(impl_->score) + "   |   NEMU: " + format_number(impl_->cpu_score))
+                : ("HITS: " + std::to_string(impl_->hits) + "   |   MAX COMBO: " + std::to_string(impl_->best_combo));
+            impl_->draw_overlay_modal(
+                font, frame,
+                impl_->cleared_run ? "STAGE CLEAR!" : "TIME UP!",
+                impl_->cleared_run ? 0x7CFFB2 : 0xFF9E7D,
+                "SCORE: " + format_number(impl_->score) + "   |   BEST: " + format_number(impl_->persist.high_score[idx]),
+                sub, "PLAY AGAIN", "EXIT TO STORY");
+        }
     }
 }
 

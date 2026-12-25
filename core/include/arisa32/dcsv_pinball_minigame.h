@@ -60,7 +60,10 @@ public:
     int score() const;
     int balls_left() const;
     int deck() const; // 0 = lower (stage_01), 1 = upper (stage_02)
+    float ball_x() const;
+    float ball_y() const;
     int matsuri_gauge() const;
+    int multiplier() const;
     int hanabi_bonus() const;
     bool paused() const;
     bool left_flipper_down() const;
