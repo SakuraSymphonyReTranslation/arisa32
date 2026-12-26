@@ -705,8 +705,8 @@ struct DcsvPinballMinigame::Impl {
     int kuma_eat_ms = 0;          // 3240ms realistic roaring bear chomp -> "……" -> spit-out event (0x41DBC0)
     int kuma_eat_last_frame = -1;
     int big_bear_hits = 0;
-    bool dog_left_active = true;  // Left outlane puppy kickback mascot (DCSV.EXE 0x41B01D)
-    bool dog_right_active = true; // Right outlane puppy kickback mascot (DCSV.EXE 0x41B1A5)
+    bool dog_left_active = false;  // Left outlane puppy kickback mascot (DCSV.EXE 0x4133C3: starts OFF!)
+    bool dog_right_active = false; // Right outlane puppy kickback mascot (spawns on mult/target trigger!)
     int dog_left_jump_ms = 0;
     int dog_right_jump_ms = 0;
     int voice_cooldown_ms = 0;
@@ -900,8 +900,6 @@ struct DcsvPinballMinigame::Impl {
         poi_seq_last_step = -1;
         kuma_eat_ms = 0;
         kuma_eat_last_frame = -1;
-        dog_left_active = true;
-        dog_right_active = true;
         dog_left_jump_ms = 0;
         dog_right_jump_ms = 0;
         hook_hits = 0;
@@ -945,8 +943,8 @@ struct DcsvPinballMinigame::Impl {
         kuma_eat_ms = 0;
         kuma_eat_last_frame = -1;
         big_bear_hits = 0;
-        dog_left_active = true;
-        dog_right_active = true;
+        dog_left_active = false;
+        dog_right_active = false;
         dog_left_jump_ms = 0;
         dog_right_jump_ms = 0;
         utamaru_cooldown_ms = 0;
@@ -975,19 +973,32 @@ struct DcsvPinballMinigame::Impl {
         wheel_lit_count = std::min(14, wheel_lit_count + count);
     }
 
+    void spawn_random_dog() {
+        // Exact DCSV.EXE 0x416D97..0x416DD0: randomly spawns left or right puppy (fills other side if busy)
+        if ((next_rand() & 1) == 0) {
+            if (!dog_left_active) dog_left_active = true;
+            else dog_right_active = true;
+        } else {
+            if (!dog_right_active) dog_right_active = true;
+            else dog_left_active = true;
+        }
+    }
+
     void boost_multiplier(int delta, float gx, float gy) {
         if (multiplier >= kMaxMultiplier) return;
         multiplier = std::min(kMaxMultiplier, multiplier + delta);
+        spawn_random_dog();
         if (popups.size() < 12) {
             popups.push_back({gx, gy - 20.0f, 0, 820, "x" + std::to_string(multiplier) + "!", 0xFFD760});
         }
     }
 
     void check_multiplier_threshold() {
-        // Matches DCSV.EXE score table [0x464520] at 0x416D5C
+        // Matches DCSV.EXE score table [0x464520] at 0x416D5C -> also spawns outlane puppy!
         for (int i = kMaxMultiplier - 1; i >= 1; --i) {
             if (score >= kMultScoreThresholds[size_t(i)] && multiplier <= i) {
                 multiplier = std::min(kMaxMultiplier, i + 1);
+                spawn_random_dog();
                 return;
             }
         }
@@ -1513,6 +1524,22 @@ struct DcsvPinballMinigame::Impl {
         // Keep ball inside right plunger lane while shooting upward on Lower Deck
         if (deck == 0 && bx > 744.0f && bvy < 0.0f) {
             bx = std::clamp(bx, 762.0f, 778.0f);
+        }
+
+        // Upper deck right kiosk/oval-light curved lane: ensure smooth downward roll and
+        // clean down-left exit out of the bottom stall pocket (never wedges at bottom kiosk!)
+        if (deck == 1 && bx > 578.0f && bx < 736.0f && by > 180.0f && by < 535.0f) {
+            if (by > 442.0f && bx > 625.0f) {
+                bvx -= 0.85f * sub_step;
+                bvy += 0.55f * sub_step;
+                if (std::hypot(bvx, bvy) < 6.5f) {
+                    bvx = std::min(bvx, -5.2f);
+                    bvy = std::max(bvy, 4.2f);
+                }
+            } else if (std::hypot(bvx, bvy) < 4.0f) {
+                bvy += 0.45f * sub_step;
+                bvx += (by > 350.0f ? -0.35f : 0.15f) * sub_step;
+            }
         }
 
         // Clamp max speed so ball never tunnels (higher ceiling in plunger lane/chute for full PC power)
@@ -2897,7 +2924,7 @@ struct DcsvPinballMinigame::Impl {
                                   float(sr.w), float(sr.h), 255, false);
             }
 
-            // Glowing neon "荒巻鮭" kanji inside the purple salmon (lights up with progress!)
+            // Glowing neon "荒巻鮭" kanji + blinking round salmon eye (exact DCSV.EXE 0x41C85D..0x41C9F9!)
             static constexpr SpriteRect kKanjiOff[3] = {
                 {432, 671, 44, 56}, {416, 739, 44, 65}, {420, 825, 44, 56}
             };
@@ -2905,12 +2932,19 @@ struct DcsvPinballMinigame::Impl {
                 {502, 671, 44, 56}, {486, 739, 44, 65}, {490, 825, 44, 56}
             };
             static constexpr float kKanjiDraw[3][2] = {{130.0f, 200.0f}, {126.0f, 268.0f}, {126.0f, 344.0f}};
+            const bool salmon_blink_on = ((anim_ms / 500) % 2 == 0) || (hook_cooldown_ms > 0) ||
+                                         (skewer_sizzle_ms[0] > 0 || skewer_sizzle_ms[1] > 0 ||
+                                          skewer_sizzle_ms[2] > 0 || skewer_sizzle_ms[3] > 0);
             const int lit_kanji = (matsuri_gauge >= 75) ? 3 : (matsuri_gauge >= 40 ? 2 : (matsuri_gauge >= 15 ? 1 : 0));
             for (int i = 0; i < 3; ++i) {
-                const bool on = (i < lit_kanji) || ((anim_ms / 600) % 3 == i);
+                const bool on = salmon_blink_on || (i < lit_kanji);
                 const SpriteRect sr = on ? kKanjiOn[i] : kKanjiOff[i];
                 blit_native_sized(frame, sys_02, sr, kKanjiDraw[i][0], kKanjiDraw[i][1],
                                   float(sr.w), float(sr.h), 255, false);
+            }
+            if (salmon_blink_on) {
+                // Exact salmon glowing yellow/blue round eye in system_02.CRX: {609, 1132, 20, 20} at (173, 109)!
+                blit_native_sized(frame, sys_02, {609, 1132, 20, 20}, 173.0f, 109.0f, 20.0f, 20.0f, 255, false);
             }
         }
 
@@ -3018,9 +3052,10 @@ struct DcsvPinballMinigame::Impl {
         // Floating score popups (with comic starburst bubble from system_03.CRX matching f_014!)
         for (const auto& p : popups) {
             if (sys_03.valid()) {
-                blit_native_sized(frame, sys_03, {356, 954, 58, 36}, p.x - 42.0f, p.y - 8.0f, 84.0f, 36.0f, 220, false);
+                const float bw = (p.text.size() > 8) ? 116.0f : 86.0f;
+                blit_native_sized(frame, sys_03, {356, 954, 58, 36}, p.x - bw * 0.5f, p.y - 8.0f, bw, 36.0f, 232, false);
             }
-            draw_text_centered(font, frame, p.text, to_screen_x(p.x), to_screen_y(p.y), 19.0f,
+            draw_text_centered(font, frame, p.text, to_screen_x(p.x), to_screen_y(p.y), 18.0f,
                                sys_03.valid() ? 0x3A1666 : p.color);
         }
 

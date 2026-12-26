@@ -237,27 +237,51 @@ int test_shoot2_char_partner_flow() {
         return fail("shoot2 start failed");
     }
     if (game.stage_count() != 14) return fail("shoot2 expected 14 stages");
+    if (game.phase() != dc4scene::Dc1ShootMinigame::Phase::Opening) {
+        return fail("shoot2 expected Opening phase on start");
+    }
 
-    // Title -> CharSelect -> pick Sakura (2) -> PartnerSelect -> pick Tomomiku (2) -> StageIntro
+    // Opening -> Title -> DifficultySelect -> CharSelect -> PartnerSelect -> StageIntro
+    game.key(dc4scene::Dc2dmMinigame::Key::Accept);
+    if (game.phase() != dc4scene::Dc1ShootMinigame::Phase::Title) {
+        return fail("shoot2 expected Title after skipping Opening");
+    }
+    game.key(dc4scene::Dc2dmMinigame::Key::Accept);
+    if (game.phase() != dc4scene::Dc1ShootMinigame::Phase::DifficultySelect) {
+        return fail("shoot2 expected DifficultySelect after Title Accept");
+    }
+    // Verify 5 difficulties scale multipliers identically to After Banana 1
+    game.key(dc4scene::Dc2dmMinigame::Key::Up); // Easy
+    if (game.difficulty() != dc4scene::Dc1ShootMinigame::Difficulty::Easy ||
+        game.player_damage_multiplier() < 1.49f) {
+        return fail("shoot2 expected Easy 1.50x player DMG multiplier");
+    }
+    game.key(dc4scene::Dc2dmMinigame::Key::Down); // Back to Normal
     game.key(dc4scene::Dc2dmMinigame::Key::Accept);
     if (game.phase() != dc4scene::Dc1ShootMinigame::Phase::CharSelect) {
-        return fail("shoot2 expected CharSelect");
+        return fail("shoot2 expected CharSelect after DifficultySelect");
     }
-    game.key(dc4scene::Dc2dmMinigame::Key::Down);
-    game.key(dc4scene::Dc2dmMinigame::Key::Down);
-    if (game.selected_character() != 2) return fail("shoot2 expected Sakura selected");
+    // Use right-side DOWN button once -> Izumiko Mascot (1), then Left/Right -> Izumiko Human Outfit (4),
+    // then DOWN -> Sakura (2)
+    game.pointer(0, 1200, 300); game.pointer(1, 1200, 300);
+    if (game.selected_character() != 1) return fail("shoot2 expected Izumiko Mascot (1)");
+    game.key(dc4scene::Dc2dmMinigame::Key::Right);
+    if (game.selected_character() != 4) return fail("shoot2 expected Izumiko Alt Outfit (4) after Right key");
+    game.pointer(0, 1200, 300); game.pointer(1, 1200, 300);
+    if (game.selected_character() != 2) return fail("shoot2 expected Sakura (2) selected via DOWN button");
     game.key(dc4scene::Dc2dmMinigame::Key::Accept);
     if (game.phase() != dc4scene::Dc1ShootMinigame::Phase::PartnerSelect) {
         return fail("shoot2 expected PartnerSelect");
     }
-    game.key(dc4scene::Dc2dmMinigame::Key::Right);
-    game.key(dc4scene::Dc2dmMinigame::Key::Right);
-    if (game.selected_partner() != 2) return fail("shoot2 expected Tomomiku selected");
+    // Use right-side RIGHT button twice to pick Tomomiku (2)
+    game.pointer(0, 1200, 300); game.pointer(1, 1200, 300);
+    game.pointer(0, 1200, 300); game.pointer(1, 1200, 300);
+    if (game.selected_partner() != 2) return fail("shoot2 expected Tomomiku selected via RIGHT button");
     game.key(dc4scene::Dc2dmMinigame::Key::Accept);
     if (game.phase() != dc4scene::Dc1ShootMinigame::Phase::StageIntro) {
         return fail("shoot2 expected StageIntro");
     }
-    for (int i = 0; i < 30; ++i) game.update(45);
+    for (int i = 0; i < 60; ++i) game.update(45);
     if (game.phase() != dc4scene::Dc1ShootMinigame::Phase::Playing) {
         return fail("shoot2 expected Playing");
     }
@@ -301,10 +325,37 @@ int test_real_assets_smoke() {
         if (!g2.start(dc4scene::Dc1ShootMinigame::Edition::AfterBanana2, dcsv_root, "", 11)) {
             return fail("real DCSV dcshoot2 start failed");
         }
-        g2.key(dc4scene::Dc2dmMinigame::Key::Accept); // CharSelect
-        g2.key(dc4scene::Dc2dmMinigame::Key::Accept); // PartnerSelect
-        g2.key(dc4scene::Dc2dmMinigame::Key::Accept); // Stage 1
-        for (int i = 0; i < 35; ++i) g2.update(40);
+        g2.key(dc4scene::Dc2dmMinigame::Key::Accept); // Skip Opening -> Title
+        g2.key(dc4scene::Dc2dmMinigame::Key::Accept); // DifficultySelect
+        g2.key(dc4scene::Dc2dmMinigame::Key::Accept); // CharSelect (queues Miharu voice)
+        std::vector<uint8_t> vblob;
+        if (!g2.take_voice_blob_request(&vblob) || vblob.empty()) {
+            return fail("real DCSV dcshoot2 expected character voice blob from voice.dat");
+        }
+        g2.key(dc4scene::Dc2dmMinigame::Key::Accept); // PartnerSelect (queues Suginami voice)
+        vblob.clear();
+        if (!g2.take_voice_blob_request(&vblob) || vblob.empty()) {
+            return fail("real DCSV dcshoot2 expected support partner voice blob from voice.dat");
+        }
+        g2.key(dc4scene::Dc2dmMinigame::Key::Right); // Koyomi voice
+        vblob.clear();
+        if (!g2.take_voice_blob_request(&vblob) || vblob.empty()) {
+            return fail("real DCSV dcshoot2 expected Koyomi voice blob on highlight");
+        }
+        g2.key(dc4scene::Dc2dmMinigame::Key::Right); // Tomomiku voice
+        vblob.clear();
+        if (!g2.take_voice_blob_request(&vblob) || vblob.empty()) {
+            return fail("real DCSV dcshoot2 expected Tomomiku voice blob on highlight");
+        }
+        g2.key(dc4scene::Dc2dmMinigame::Key::Accept); // Stage 1 Intro
+        for (int i = 0; i < 60; ++i) g2.update(45);
+        // Trigger Tomomiku Bomb -> verify bomb voice blob
+        while (g2.take_voice_blob_request(&vblob)) {}
+        g2.key(dc4scene::Dc2dmMinigame::Key::Next);
+        vblob.clear();
+        if (!g2.take_voice_blob_request(&vblob) || vblob.empty()) {
+            return fail("real DCSV dcshoot2 expected support bomb voice blob");
+        }
         std::vector<uint8_t> frame;
         g2.draw(nullptr, &frame);
         if (frame.size() != size_t(dc4scene::kScreenW) * dc4scene::kScreenH * 4) {
@@ -334,7 +385,7 @@ int test_custom_ranking_and_name_entry() {
         game.submit_ranking_entry(110000, 5, D::VeryHard, "GODMODE");// priority 181.5k
 
         const auto& r = game.rankings();
-        if (r.size() != 5) return fail("ranking test expected 5 entries");
+        if (r.size() != 10) return fail("ranking test expected 10 entries (5 default + 5 submitted, scrollable up to 25)");
         if (r[0].name != "GODMODE" || r[0].difficulty != int(D::VeryHard)) {
             return fail("ranking test expected VeryHard 110k at #1");
         }
@@ -348,15 +399,22 @@ int test_custom_ranking_and_name_entry() {
             return fail("ranking test expected Easy 140k at #4");
         }
         if (r[4].name != "CASUAL" || r[4].difficulty != int(D::VeryEasy)) {
-            return fail("ranking test expected VeryEasy 180k at #5");
+            return fail("ranking test expected VeryEasy 210k at #5");
         }
 
-        // Verify Leaderboard (Ranking) is strictly read-only: tapping a row returns to Title!
+        // Verify Leaderboard (Ranking) supports UP/DOWN scrolling and stays read-only on row tap!
         game.key(dc4scene::Dc2dmMinigame::Key::Accept); // Skip Opening -> Title
         game.pointer(0, 1200, 500); // RANK
         game.pointer(1, 1200, 500);
         if (game.phase() != dc4scene::Dc1ShootMinigame::Phase::Ranking) {
             return fail("ranking test expected Ranking phase");
+        }
+        game.pointer(0, 1200, 300); // DOWN scroll button
+        game.pointer(1, 1200, 300);
+        game.pointer(0, 1200, 210); // UP scroll button
+        game.pointer(1, 1200, 210);
+        if (game.phase() != dc4scene::Dc1ShootMinigame::Phase::Ranking) {
+            return fail("ranking test expected to stay in Ranking after UP/DOWN scroll");
         }
         game.pointer(0, 500, 160); // Tap Row #1 -> must NOT open NameEntry; returns to Title
         game.pointer(1, 500, 160);
@@ -499,11 +557,117 @@ void dump_visual_frames(const std::string& dump_dir) {
     write_ppm(fs::path(dump_dir) / "12_kb_id_lower.ppm", frame);
 }
 
+void dump_ab2_visual_frames(const std::string& dump_dir) {
+    namespace fs = std::filesystem;
+    const std::string dcsv_root = "E:/Games/DCSV/AdvData/dcshoot2/advdata";
+    if (!fs::exists(dcsv_root + "/st/init00.bon")) return;
+    fs::create_directories(dump_dir);
+
+    dc4scene::FontRenderer font;
+    if (!font.load("C:/Windows/Fonts/meiryo.ttc", 0, 24.0f)) {
+        font.load("C:/Windows/Fonts/msgothic.ttc", 0, 24.0f);
+    }
+
+    dc4::set_language(dc4::Language::Indonesian);
+    dc4scene::Dc1ShootMinigame g;
+    g.start(dc4scene::Dc1ShootMinigame::Edition::AfterBanana2, dcsv_root, "", 11);
+    std::vector<uint8_t> frame;
+
+    // 1. Opening crawl with multi-CG
+    for (int i = 0; i < 180; ++i) g.update(33);
+    g.draw(&font, &frame);
+    write_ppm(fs::path(dump_dir) / "01_ab2_opening.ppm", frame);
+
+    // 2. Title menu
+    g.key(dc4scene::Dc2dmMinigame::Key::Accept);
+    for (int i = 0; i < 12; ++i) g.update(33);
+    g.draw(&font, &frame);
+    write_ppm(fs::path(dump_dir) / "02_ab2_title.ppm", frame);
+
+    // 3. Difficulty Select (pick VeryEasy so dump run stays alive to capture StageSelect!)
+    g.key(dc4scene::Dc2dmMinigame::Key::Accept);
+    g.key(dc4scene::Dc2dmMinigame::Key::Up); // Easy
+    g.key(dc4scene::Dc2dmMinigame::Key::Up); // VeryEasy (infinite lives)
+    for (int i = 0; i < 12; ++i) g.update(33);
+    g.draw(&font, &frame);
+    write_ppm(fs::path(dump_dir) / "03_ab2_difficulty.ppm", frame);
+
+    // 4. Character Select: Izumiko Mascot (◀) & Izumiko Human Outfit (▶)
+    g.key(dc4scene::Dc2dmMinigame::Key::Accept); // CharSelect (Miharu)
+    g.key(dc4scene::Dc2dmMinigame::Key::Down);   // Izumiko Mascot (1)
+    for (int i = 0; i < 12; ++i) g.update(33);
+    g.draw(&font, &frame);
+    write_ppm(fs::path(dump_dir) / "04a_ab2_izumiko_mascot.ppm", frame);
+
+    g.key(dc4scene::Dc2dmMinigame::Key::Right);  // Izumiko Human Outfit (4)
+    for (int i = 0; i < 12; ++i) g.update(33);
+    g.draw(&font, &frame);
+    write_ppm(fs::path(dump_dir) / "04b_ab2_izumiko_human.ppm", frame);
+
+    // 5. Partner Select (Tomomiku)
+    g.key(dc4scene::Dc2dmMinigame::Key::Accept);
+    g.key(dc4scene::Dc2dmMinigame::Key::Right);
+    g.key(dc4scene::Dc2dmMinigame::Key::Right);
+    for (int i = 0; i < 12; ++i) g.update(33);
+    g.draw(&font, &frame);
+    write_ppm(fs::path(dump_dir) / "05_ab2_partner_select.ppm", frame);
+
+    // 6. Stage 1 Intro (WEAKPOINT + calligraphy)
+    g.key(dc4scene::Dc2dmMinigame::Key::Accept);
+    for (int i = 0; i < 20; ++i) g.update(33);
+    g.draw(&font, &frame);
+    write_ppm(fs::path(dump_dir) / "06_ab2_stage_intro.ppm", frame);
+
+    // 7. Gameplay HUD with Izumiko Human Outfit + Flush Top-Right PC Bomb Gauge!
+    for (int i = 0; i < 55; ++i) g.update(45);
+    g.pointer(0, 1200, 460); // Hold FIRE
+    for (int i = 0; i < 40; ++i) g.update(33);
+    g.draw(&font, &frame);
+    write_ppm(fs::path(dump_dir) / "07_ab2_gameplay.ppm", frame);
+    g.pointer(1, 1200, 460);
+
+    // Trigger Stage 1 Clear -> verify StageSelect screen (Node 1 red, Node 3 Moe white!)
+    for (int i = 0; i < 3; ++i) {
+        g.key(dc4scene::Dc2dmMinigame::Key::Next); // Use Tomomiku bombs
+        for (int j = 0; j < 45; ++j) g.update(33);
+    }
+    // Let stage time run out to trigger TimeOver -> StageSelect cleanly if boss still alive
+    for (int i = 0; i < 2600 && g.phase() == dc4scene::Dc1ShootMinigame::Phase::Playing; ++i) g.update(45);
+    for (int i = 0; i < 80 && g.phase() == dc4scene::Dc1ShootMinigame::Phase::TimeOver; ++i) g.update(45);
+    if (g.phase() == dc4scene::Dc1ShootMinigame::Phase::StageClear) {
+        for (int i = 0; i < 20; ++i) g.update(33);
+        g.key(dc4scene::Dc2dmMinigame::Key::Accept);
+    }
+    if (g.phase() == dc4scene::Dc1ShootMinigame::Phase::StageSelect) {
+        g.key(dc4scene::Dc2dmMinigame::Key::Down); // Highlight Node 3 (Moe!)
+        for (int i = 0; i < 12; ++i) g.update(33);
+        g.draw(&font, &frame);
+        write_ppm(fs::path(dump_dir) / "09_ab2_stage_select.ppm", frame);
+        g.key(dc4scene::Dc2dmMinigame::Key::Accept); // Enter Stage 5 (Moe!)
+    }
+
+    // 8. Scrollable Leaderboard with 6 character icons & UP/DOWN buttons
+    using D = dc4scene::Dc1ShootMinigame::Difficulty;
+    g.submit_ranking_entry(150000, 14, D::VeryHard, "IzumikoEX");
+    g.submit_ranking_entry(120000, 12, D::Hard, "SakuraPro");
+    g.key(dc4scene::Dc2dmMinigame::Key::Cancel); // Pause
+    g.pointer(0, 640, 470); g.pointer(1, 640, 470); // Return Title
+    g.key(dc4scene::Dc2dmMinigame::Key::Down); // Ranking option
+    g.key(dc4scene::Dc2dmMinigame::Key::Accept); // Open Ranking
+    for (int i = 0; i < 12; ++i) g.update(33);
+    g.draw(&font, &frame);
+    write_ppm(fs::path(dump_dir) / "08_ab2_ranking_scroll.ppm", frame);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     if (argc >= 3 && std::strcmp(argv[1], "--dump") == 0) {
         dump_visual_frames(argv[2]);
+        return 0;
+    }
+    if (argc >= 3 && std::strcmp(argv[1], "--dump-ab2") == 0) {
+        dump_ab2_visual_frames(argv[2]);
         return 0;
     }
     if (int rc = test_bon_codec()) return rc;

@@ -1513,6 +1513,12 @@ void SceneRunner::sync_minigame() {
                 audio_->play_file(ch >= 0 ? ch : 3, se);
             }
         }
+        std::vector<uint8_t> voice_blob;
+        while (dc1_shoot_->take_voice_blob_request(&voice_blob)) {
+            if (audio_ && !voice_blob.empty()) {
+                audio_->play_voice_blob(voice_blob.data(), voice_blob.size());
+            }
+        }
         if (!dc1_shoot_->active()) {
             if (audio_) audio_->stop_bgm();
             dc1_shoot_.reset();

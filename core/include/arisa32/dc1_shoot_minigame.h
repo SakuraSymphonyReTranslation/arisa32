@@ -70,6 +70,7 @@ public:
         DifficultySelect,
         CharSelect,
         PartnerSelect,
+        StageSelect,
         StageIntro,
         Playing,
         Paused,
@@ -135,6 +136,7 @@ public:
     // Audio notifications consumed by SceneRunner::sync_minigame().
     bool take_bgm_request(std::string* path, bool* stop_only);
     std::string take_se_request();
+    bool take_voice_blob_request(std::vector<uint8_t>* out);
 
 private:
     struct Impl;

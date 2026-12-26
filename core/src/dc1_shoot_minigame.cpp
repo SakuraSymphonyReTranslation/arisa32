@@ -3,6 +3,7 @@
 #include "arisa32/dc1_minigame_help.h"
 #include "arisa32/resource.h"
 #include "arisa32/scene.h"
+#include "arisa32/voice.h"
 
 #include <algorithm>
 #include <array>
@@ -25,7 +26,8 @@ constexpr int kPlayW = 960;
 constexpr int kPlayH = 720;
 constexpr float kScale = 1.5f;
 constexpr int kStageDurationMs = 99999;
-constexpr int kMaxRanking = 5;
+constexpr int kMaxRanking = 25;
+constexpr int kRankingVisibleRows = 5;
 
 struct ScreenRect {
     int x = 0;
@@ -72,7 +74,29 @@ constexpr Dc1ShootRect kTamaLaser = {0, 308, 637, 82};
 constexpr Dc1ShootRect kFix1Sakura[4] = {
     {120, 96, 32, 32}, {152, 96, 32, 32}, {184, 96, 32, 32}, {216, 96, 32, 32}
 };
+constexpr Dc1ShootRect kFix1Sakura2[4] = {
+    {120, 32, 32, 32}, {152, 32, 32, 32}, {184, 32, 32, 32}, {216, 32, 32, 32}
+};
+constexpr Dc1ShootRect kFix1Impact2[2] = {
+    {440, 32, 94, 96}, {536, 32, 80, 96}
+};
+constexpr Dc1ShootRect kFix1BombSpark2[2] = {
+    {528, 520, 96, 80}, {528, 600, 96, 80}
+};
+constexpr Dc1ShootRect kFix1BombIcon2[2] = {
+    {640, 520, 88, 72}, {640, 600, 88, 72}
+};
+constexpr Dc1ShootRect kFix1PartnerRing2 = {736, 520, 96, 88};
+constexpr Dc1ShootRect kFix1BombFill2 = {744, 616, 88, 130};
+constexpr Dc1ShootRect kFix1BombFrame2 = {840, 520, 112, 188};
+constexpr Dc1ShootRect kFix1BossHpFrame2 = {0, 676, 520, 18};
+constexpr Dc1ShootRect kFix1BossHpFill2 = {0, 696, 512, 10};
+constexpr Dc1ShootRect kFix1PowerFill2 = {0, 706, 256, 20};
+constexpr Dc1ShootRect kFix1PowerFrame2 = {0, 728, 268, 36};
 constexpr Dc1ShootRect kFix2WarnMain = {0, 336, 452, 162};
+constexpr Dc1ShootRect kFix2Ab2Header = {0, 32, 352, 76};
+constexpr Dc1ShootRect kFix2Ab2Suffix = {176, 132, 176, 46};
+constexpr Dc1ShootRect kFix2Ab2WeakHdr = {352, 0, 96, 20};
 constexpr Dc1ShootRect kMiharuEatFrames[2] = {
     {0, 64, 64, 64}, {64, 64, 64, 64}
 };
@@ -90,6 +114,9 @@ constexpr Dc1ShootRect kSmallExp2[5] = {
     {128, 96, 64, 64}, {192, 96, 64, 64}, {256, 96, 64, 64},
     {320, 96, 64, 64}, {384, 96, 64, 64}
 };
+constexpr Dc1ShootRect kCommonPetals[4] = {
+    {0, 0, 16, 16}, {16, 0, 16, 16}, {32, 0, 16, 16}, {48, 0, 16, 16}
+};
 constexpr Dc1ShootRect kCommonBlossoms[4] = {
     {0, 16, 24, 24}, {24, 16, 24, 24}, {48, 16, 24, 24}, {72, 16, 24, 24}
 };
@@ -97,7 +124,13 @@ constexpr Dc1ShootRect kCommonOrb = {94, 0, 18, 18};
 constexpr Dc1ShootRect kCommonNotes[3] = {
     {0, 44, 28, 32}, {32, 44, 28, 32}, {64, 44, 28, 32}
 };
-constexpr Dc1ShootRect kCommonMegaBeam = {0, 486, 636, 228};
+constexpr Dc1ShootRect kCommonBlueBeam[2] = {
+    {0, 308, 637, 82}, {0, 394, 637, 82}
+};
+constexpr Dc1ShootRect kCommonMegaBeam[2] = {
+    {0, 486, 636, 228}, {0, 732, 636, 228}
+};
+constexpr Dc1ShootRect kCommonLightning = {638, 0, 66, 480};
 constexpr Dc1ShootRect kBigExp[5] = {
     {0, 160, 192, 192}, {192, 160, 192, 192}, {384, 160, 192, 192},
     {576, 160, 192, 192}, {768, 160, 192, 192}
@@ -374,14 +407,59 @@ constexpr std::array<StageMeta, 5> kShoot1Stages = {{
     {"Stage 5 - Sakura Yoshino", 2500, 4, 1.35f, 1.25f, 4, 4},
 }};
 
+struct Ab2StageExtras {
+    const char* name_jp;
+    const char* name_en;
+    const char* name_id;
+    const char* voice_prefix; // e.g. "be_n"
+    Dc1ShootRect fix2_name;
+    Dc1ShootRect fix2_weakpoint;
+    int select_col_pair; // 0 (x=0/200) or 1 (x=400/600) in mg/stage/select/select.CRX
+    int select_row;      // 0..6 (y = row * 150)
+    int next_up;         // 0-based next stage_index on UP route (-1 if final stage)
+    int next_down;       // 0-based next stage_index on DOWN route (-1 if final stage)
+};
+
+// Exact 32x32 cell coordinates inside root_select1..4.CRX (160x160 pyramid: col 0..4, row 0..col)
+Dc1ShootRect route_pyramid_cell(int col, int row) {
+    const int c = std::clamp(col, 0, 4);
+    const int r = std::clamp(row, 0, c);
+    return Dc1ShootRect{c * 32, (4 - c) * 16 + r * 32, 32, 32};
+}
+
 constexpr std::array<StageMeta, 14> kShoot2Stages = {{
-    {"Stage 01", 400, 0, 1.0f, 1.0f, -1, 8}, {"Stage 02", 460, 1, 1.0f, 1.0f, -1, 8},
-    {"Stage 03", 520, 2, 1.0f, 1.0f, -1, 8}, {"Stage 04", 580, 3, 1.0f, 1.0f, -1, 8},
-    {"Stage 05", 640, 4, 1.0f, 1.0f, -1, 8}, {"Stage 06", 700, 1, 1.0f, 1.0f, -1, 8},
-    {"Stage 07", 760, 2, 1.0f, 1.0f, -1, 8}, {"Stage 08", 820, 3, 1.0f, 1.0f, -1, 8},
-    {"Stage 09", 880, 4, 1.0f, 1.0f, -1, 8}, {"Stage 10", 940, 2, 1.0f, 1.0f, -1, 8},
-    {"Stage 11", 1000, 3, 1.0f, 1.0f, -1, 8}, {"Stage 12", 1080, 4, 1.0f, 1.0f, -1, 8},
-    {"Stage 13", 1180, 3, 1.0f, 1.0f, -1, 8}, {"Stage 14 - Final", 1320, 4, 1.0f, 1.0f, -1, 8},
+    {"Stage 01 - Nemu Asakura",      2500, 0, 1.00f, 1.00f, 5, 3},
+    {"Stage 02 - Sakura Yoshino",    2500, 1, 1.04f, 1.03f, 8, 5},
+    {"Stage 03 - Kotori Shirakawa",  2500, 2, 1.08f, 1.06f, 6, 5},
+    {"Stage 04 - Miharu Amakase",    2500, 3, 1.12f, 1.09f, 6, 5},
+    {"Stage 05 - Moe Mizukoshi",     2500, 4, 1.16f, 1.12f, 6, 5},
+    {"Stage 06 - Mako Mizukoshi",    2500, 5, 1.20f, 1.15f, 11, 6},
+    {"Stage 07 - Alice Tsukishiro",  2500, 6, 1.25f, 1.18f, 9, 3},
+    {"Stage 08 - Nanako Saijyou",    2500, 7, 1.30f, 1.20f, -1, 6},
+    {"Stage 09 - Tamaki Konomiya",   2500, 8, 1.35f, 1.23f, 9, 7},
+    {"Stage 10 - Izumiko Shiwa",     2500, 9, 1.40f, 1.26f, 4, 3},
+    {"Stage 11 - Kanae Kudo",        2500, 10, 1.46f, 1.29f, 11, 6},
+    {"Stage 12 - Yoriko Sagisawa",   2500, 11, 1.52f, 1.32f, -1, 6},
+    {"Stage 13 - Kasumi Kiryuu",     2500, 12, 1.58f, 1.35f, -1, 6},
+    {"Stage 14 - Secret Boss Nemu",  2800, 13, 1.65f, 1.40f, -1, 6},
+}};
+
+// Exact PC branching pyramid from dcshoot2.exe 0x421a88 & select.CRX (800x1050):
+constexpr std::array<Ab2StageExtras, 14> kAb2StageExtras = {{
+    {"ステージ 01 - 朝倉音夢",    "Stage 01 - Nemu Asakura",     "Stage 01 - Nemu Asakura",     "be_n", {176, 184, 176, 72}, {456, 27, 70, 189},  0, 2,  7,  4},
+    {"最終ステージ - 芳乃さくら", "Final Stage - Sakura Yoshino","Stage Akhir - Sakura Yoshino","be_s", {176, 328, 176, 72}, {816, 27, 86, 189},  0, 1, -1, -1},
+    {"ステージ 03 - 白河ことり",  "Stage 03 - Kotori Shirakawa", "Stage 03 - Kotori Shirakawa", "be_k", {176, 256, 176, 72}, {616, 27, 94, 189},  1, 1, 11, 12},
+    {"最終ステージ - 天枷美春",   "Final Stage - Miharu Amakase","Stage Akhir - Miharu Amakase","be_w", {0, 184, 176, 72},   {352, 219, 88, 182}, 0, 6, -1, -1},
+    {"ステージ 02 - 水越萌",      "Stage 02 - Moe Mizukoshi",    "Stage 02 - Moe Mizukoshi",    "be_e", {176, 400, 176, 72}, {528, 27, 84, 189},  0, 4,  8,  2},
+    {"ステージ 03 - 水越眞子",    "Stage 03 - Mako Mizukoshi",   "Stage 03 - Mako Mizukoshi",   "be_m", {176, 472, 176, 72}, {352, 27, 100, 189}, 0, 5,  6, 10},
+    {"ステージ 04 - 月城アリス",  "Stage 04 - Alice Tsukishiro", "Stage 04 - Alice Tsukishiro", "be_a", {0, 472, 176, 72},   {440, 219, 114, 182},1, 3,  9,  1},
+    {"ステージ 02 - 彩珠ななこ",  "Stage 02 - Nanako Saijyou",   "Stage 02 - Nanako Saijyou",   "be_g", {0, 256, 176, 72},   {560, 219, 86, 182}, 0, 3,  5,  8},
+    {"ステージ 03 - 胡ノ宮環",    "Stage 03 - Tamaki Konomiya",  "Stage 03 - Tamaki Konomiya",  "be_t", {0, 112, 176, 72},   {648, 219, 160, 182},1, 0, 10, 11},
+    {"最終ステージ - 紫和泉子",   "Final Stage - Izumiko Shiwa", "Stage Akhir - Izumiko Shiwa", "be_b", {0, 328, 176, 72},   {544, 410, 178, 182},0, 0, -1, -1},
+    {"ステージ 04 - 工藤叶",      "Stage 04 - Kanae Kudo",       "Stage 04 - Kanae Kudo",       "be_d", {0, 400, 176, 72},   {352, 410, 96, 182}, 1, 4,  1,  3},
+    {"ステージ 04 - 鷺澤頼子",    "Stage 04 - Yoriko Sagisawa",  "Stage 04 - Yoriko Sagisawa",  "be_y", {176, 544, 176, 72}, {712, 27, 102, 189}, 1, 2,  3,  9},
+    {"ステージ 04 - 霧羽香澄",    "Stage 04 - Kasumi Kiryuu",    "Stage 04 - Kasumi Kiryuu",    "be_r", {0, 544, 176, 72},   {448, 410, 96, 182}, 1, 5,  9,  3},
+    {"EXステージ - ラスボス音夢", "EX Stage - Secret Boss Nemu", "EX Stage - Secret Boss Nemu", "be_n", {176, 184, 176, 72}, {456, 27, 70, 189},  0, 2, -1, -1},
 }};
 
 // Exact original Japanese opening story crawl from advdata/st/log00.bon
@@ -526,6 +604,220 @@ constexpr const char16_t* kEndingLinesId[] = {
 
 constexpr const char* kCharNames[3] = {"Miharu", "Izumiko", "Sakura"};
 constexpr const char* kPartnerNames[3] = {"Suginami", "Koyomi", "Tomomiku"};
+
+// Exact original Japanese opening story crawl from dcshoot2/advdata/st/log00.bon
+constexpr const char16_t* kAb2OpeningLinesJp[] = {
+    u"あの激闘から、幾年月が過ぎた……。",
+    u"初音島の日常は、永遠に平和が続くかと思われた。",
+    u"しかし──",
+    u"",
+    u"初音島に、再びあの驚異が迫っていた。",
+    u"あの驚異ってどんな驚異？　と問われても、正直",
+    u"答えづらいのだが、ともかくみんなが悪しき心に",
+    u"染まりあんなことやこんなことになってしまう、",
+    u"あの驚異だ。",
+    u"",
+    u"「美春、私達、どうなるのかな……？」",
+    u"「大丈夫、友を泣かせるヤツらは、許さないから」",
+    u"再び、愛と勇気と平和とバナナを守るため、勇者",
+    u"が立ち上がった！",
+    u"",
+    u"「美春ちゃん、今回は、あなただけに任せはしな",
+    u"　い。ボクも打って出る！」",
+    u"「あやや、私も宇宙の科学で島を守ります！」",
+    u"こうして、ここに最強の３人衆が集結した。",
+    u"愛と勇気と平和とバナナとシャケおにぎりと和菓",
+    u"子を守るため、彼らは闘う！",
+    u"",
+    u"「おっと俺を忘れてもらっては、困るな。こんな",
+    u"　面白いことに参加させないとは何事だ」",
+    u"「そうさ、たまにはあたしにもいいカッコさせて",
+    u"　くれよ」",
+    u"「私達も頑張る！　みんなの役に立ちたいの！",
+    u"　ね、みっくん」",
+    u"「もちろんだよ、ともちゃん！」",
+    u"",
+    u"前にも増して、大波乱の予感……。",
+    u"はたして、天枷美春達は、初音島に再び愛と勇気",
+    u"と平和とバナナとシャケおにぎりと和菓子とミス",
+    u"テリと生体実験と女同士の友情を取り戻すことが",
+    u"できるのだろうか……。",
+};
+
+constexpr const char16_t* kAb2OpeningLinesEn[] = {
+    u"Countless days have passed since that fierce battle...",
+    u"Everyone thought Hatsune Island's peace would last forever.",
+    u"However...",
+    u"",
+    u"Once again, THAT threat approaches Hatsune Island!",
+    u"If you ask \"What threat?\", it's honestly hard to explain,",
+    u"except that everyone falls under an evil spell and",
+    u"starts doing all sorts of ridiculous things!",
+    u"",
+    u"\"Miharu, what's going to happen to us...?\"",
+    u"\"It's okay! I won't forgive anyone who makes my friends cry!\"",
+    u"Once more, to protect love, courage, peace, and bananas,",
+    u"the hero rises to action!",
+    u"",
+    u"\"Miharu-chan, I won't leave it all to you this time.",
+    u"I'm heading out too!\"",
+    u"\"Ayaya, I'll defend the island with cosmic science too!\"",
+    u"Thus, the strongest trio has assembled!",
+    u"They fight to protect love, courage, peace, bananas,",
+    u"salmon onigiri, and Japanese sweets!",
+    u"",
+    u"\"Whoa, don't forget about me! Leaving me out of",
+    u"something this fun is unacceptable!\"",
+    u"\"Yeah! Let me look cool for once too!\"",
+    u"\"We'll do our best too! Right, Mikkun?\"",
+    u"\"Of course, Tomo-chan!\"",
+    u"",
+    u"An even bigger storm is brewing...",
+    u"Can Miharu Amakase and friends restore love, courage,",
+    u"peace, bananas, salmon onigiri, sweets, mysteries,",
+    u"experiments, and friendship back to Hatsune Island...?",
+};
+
+constexpr const char16_t* kAb2OpeningLinesId[] = {
+    u"Waktu telah berlalu sejak pertarungan sengit itu...",
+    u"Semua mengira kedamaian Pulau Hatsune akan abadi.",
+    u"Namun──",
+    u"",
+    u"Ancaman ITU kembali mendekati Pulau Hatsune!",
+    u"Kalau ditanya ancaman seperti apa, sejujurnya agak",
+    u"sulit dijelaskan—intinya semua orang dirasuki aura",
+    u"jahat dan berbuat hal-hal aneh di seluruh pulau!",
+    u"",
+    u"\"Miharu, kita akan jadi bagaimana nanti...?\"",
+    u"\"Tenang, aku takkan memaafkan siapa pun yang",
+    u"membuat temanku menangis!\"",
+    u"Sekali lagi, demi cinta, keberanian, damai, dan pisang,",
+    u"sang pahlawan kembali bangkit!",
+    u"",
+    u"\"Miharu-chan, kali ini takkan kuserahkan padamu saja.",
+    u"Aku juga ikut bertarung!\"",
+    u"\"Ayaya, aku juga akan melindungi pulau dengan sains luar angkasa!\"",
+    u"Maka berkumpullah trio terkuat di sini!",
+    u"Demi melindungi cinta, keberanian, damai, pisang,",
+    u"onigiri salmon, dan jajanan Jepang, mereka maju bertempur!",
+    u"",
+    u"\"Hei, jangan lupakan aku! Mana mungkin aku dilewatkan",
+    u"dari kejadian seseru ini!\"",
+    u"\"Betul, sekali-sekali biarkan aku tampil keren juga!\"",
+    u"\"Kami juga akan berjuang membantu semuanya! Ya kan, Mikkun?\"",
+    u"\"Tentu saja, Tomo-chan!\"",
+    u"",
+    u"Firasat kekacauan yang jauh lebih besar mulai terasa...",
+    u"Mampukah Miharu Amakase dan kawan-kawan mengembalikan",
+    u"cinta, keberanian, damai, pisang, onigiri salmon, jajanan,",
+    u"misteri, eksperimen, dan persahabatan ke Pulau Hatsune...?",
+};
+
+// Exact original Japanese endings from dcshoot2/advdata/st/log01..03.bon
+constexpr const char16_t* kAb2EndMiharuJp[] = {
+    u"なんとなく、初音島は平和を取り戻したように見えた。",
+    u"６人の勇者の力により、再び愛と勇気とバナナと",
+    u"（以下略）が初音島に満ち溢れた。",
+    u"",
+    u"「これで、これからも安心してバナナの消費に",
+    u"　努めることができますね」",
+    u"とは、天枷美春女史の談である。",
+    u"天枷女史は冷凍バナナの有用性を皆に語りながら、",
+    u"夏祭りへと赴いた。",
+    u"",
+    u"ふと、暦先生が丸い月の浮かぶ星空を見上げ呟いた。",
+    u"『──あれが最後の一匹だとは思えない』と……。",
+};
+constexpr const char16_t* kAb2EndMiharuEn[] = {
+    u"Somehow, Hatsune Island seemed to regain its peace.",
+    u"Thanks to the six heroes, love, courage, bananas,",
+    u"and everything else once again filled the island.",
+    u"",
+    u"\"Now I can keep enjoying bananas in peace!\"",
+    u"declared Miss Miharu Amakase, heading to the summer",
+    u"festival while lecturing everyone on frozen bananas.",
+    u"",
+    u"Looking up at the moonlit sky, Koyomi murmured:",
+    u"\"...I doubt that was the last of them.\"",
+};
+constexpr const char16_t* kAb2EndMiharuId[] = {
+    u"Entah bagaimana, Pulau Hatsune kembali damai.",
+    u"Berkat kekuatan 6 pahlawan, cinta, keberanian, pisang,",
+    u"dan segalanya kembali memenuhi Pulau Hatsune.",
+    u"",
+    u"\"Dengan ini, aku bisa terus menikmati pisang dengan tenang!\"",
+    u"ujar Miharu Amakase sambil pergi ke festival musim panas",
+    u"dan berceramah soal manfaat pisang beku.",
+    u"",
+    u"Menatap langit berbintang, Koyomi bergumam pelan:",
+    u"\"...Kurasa itu bukan yang terakhir.\"",
+};
+
+constexpr const char16_t* kAb2EndIzumikoJp[] = {
+    u"これで島は……、いや地球は平和になった。",
+    u"遙か遠い銀河の彼方から、地球へ訪れていた",
+    u"紫和泉子はそう言った。",
+    u"",
+    u"ある時は黒髪の少女。ある時はピンクの着ぐるみ。",
+    u"忘れないで欲しい。この地球を救ったのは、",
+    u"すべての銀河に平和をもたらそうとした小さな戦士だ。",
+    u"",
+    u"そして、ある日を境にシャケおにぎりの売り上げが",
+    u"伸び始めたことを……。",
+};
+constexpr const char16_t* kAb2EndIzumikoEn[] = {
+    u"Now the island... no, the whole Earth is at peace!",
+    u"So declared Izumiko Shiwa, visitor from a distant galaxy.",
+    u"",
+    u"Sometimes a black-haired girl, sometimes a pink bear suit.",
+    u"Never forget: Earth was saved by a tiny warrior",
+    u"fighting for galactic peace.",
+    u"",
+    u"And from that day on, salmon onigiri sales skyrocketed...",
+};
+constexpr const char16_t* kAb2EndIzumikoId[] = {
+    u"Dengan ini pulau... bukan, seluruh Bumi telah damai!",
+    u"Begitulah kata Izumiko Shiwa dari galaksi nun jauh.",
+    u"",
+    u"Kadang gadis berambut hitam, kadang kostum beruang pink.",
+    u"Jangan lupakan: Bumi diselamatkan oleh prajurit mungil",
+    u"yang memperjuangkan kedamaian galaksi.",
+    u"",
+    u"Dan sejak hari itu, penjualan onigiri salmon melonjak tajam...",
+};
+
+constexpr const char16_t* kAb2EndSakuraJp[] = {
+    u"「たとえ、この身が滅びようとも、人間の心に悪が",
+    u"　存在する限り、我が輩は何度でも復活しようぞ」",
+    u"",
+    u"たとえそうだとしても、さくらは信じていた。",
+    u"人の心には愛と優しさと強さもあることを……。",
+    u"闘いは過ぎた。",
+    u"",
+    u"さくらは波打ち際で夏を楽しむ少女達を見ながら、",
+    u"この世界に平和が訪れたことを喜んでいた。",
+    u"彼女の夏休みは、始まったばかりである……。",
+};
+constexpr const char16_t* kAb2EndSakuraEn[] = {
+    u"\"Even if I perish, so long as evil lingers in human hearts,",
+    u"I shall rise again!\"",
+    u"",
+    u"Even so, Sakura believed in the love, kindness, and",
+    u"strength within every heart. The battle was over.",
+    u"",
+    u"Watching everyone enjoy summer by the shore, Sakura smiled.",
+    u"Her summer vacation had only just begun...",
+};
+constexpr const char16_t* kAb2EndSakuraId[] = {
+    u"\"Walau tubuhku musnah, selama kejahatan ada di hati",
+    u"manusia, aku akan bangkit kembali!\"",
+    u"",
+    u"Walau begitu, Sakura tetap percaya pada cinta, kebaikan,",
+    u"dan kekuatan di hati manusia. Pertarungan telah usai.",
+    u"",
+    u"Menyaksikan semua menikmati pantai, Sakura tersenyum.",
+    u"Liburan musim panasnya baru saja dimulai...",
+};
 
 int to_screen_x(float gx) { return kPlayX + int(std::lround(gx * kScale)); }
 int to_screen_y(float gy) { return kPlayY + int(std::lround(gy * kScale)); }
@@ -922,8 +1214,14 @@ struct Dc1ShootMinigame::Impl {
     // Selections & global run state
     int menu_cursor = 0;
     int selected_char = 0;
+    bool selected_alt_costume[3] = {false, false, false};
     int selected_partner = 0;
     int stage_index = 0;
+    int route_col = 0;       // 0..4 column in After Banana 2 Darius branching pyramid
+    int route_row = 0;       // 0..route_col row in pyramid
+    int route_cursor = 0;    // 0=UP branch, 1=DOWN branch on Phase::StageSelect
+    int route_path_rows[5] = {0, 0, 0, 0, 0};
+    uint32_t cleared_stages_mask = 0;
     int score = 0;
     int lives = 3;
     int weapon_level = 0;
@@ -942,12 +1240,23 @@ struct Dc1ShootMinigame::Impl {
     int last_life_bonus = 0;
     bool ranking_recorded = false;
 
-    // Damage accumulation & stagger tracking
+    // Damage accumulation & PC Boss Stagger Bomb gauge (0x637dd0: 0..160)
     int combo_dmg = 0;
     int combo_hits = 0;
     int combo_timer_ms = 0;
     int total_stage_dmg = 0;
     int stagger_dmg = 0;
+    float boss_bomb_gauge = 0.0f; // 0.0 .. 160.0 (fills on weakpoint hits; at 160 detonates & clears bullets!)
+    bool boss_bomb_detonated = false;
+    int boss_bomb_drain_ms = 0;
+    int partner_flash_ms = 0;
+    int atk_bonus_level = 0;
+    int hyper_fire_ms = 0;
+    int impact_burst_ms = 0;
+    float impact_burst_x = 0.0f, impact_burst_y = 0.0f;
+    bool laser_mega = false;
+    bool laser_lightning = false;
+    float laser_lightning_x = 240.0f;
 
     // Opening / Ending scroll & fade transitions
     float scroll_y = 480.0f;
@@ -1021,19 +1330,24 @@ struct Dc1ShootMinigame::Impl {
     int name_kb_row = 1;
     int name_kb_col = 0;
     int last_recorded_rank_idx = -1;
+    int ranking_scroll = 0;
 
-    // Audio queue
+    // Audio queue & After Banana 2 voice archive (dcshoot2/advdata/voice.dat)
     bool bgm_pending = false;
     bool bgm_stop_only = false;
     std::string bgm_path;
     std::deque<std::string> se_queue;
+    dc4::VoiceArchive voice_archive;
+    std::deque<std::vector<uint8_t>> voice_queue;
 
     // Loaded shared & stage images
-    Image opening_bg, title_bg, title_text, select_bg, select_sheet;
+    Image opening_bg, title_bg, title_text, select_bg, select_sheet, select_arrows;
+    Image stage_sel_bgs[3], stage_sel_cards, root_sel_base, root_sel_hi, root_sel_red;
+    Image opening_cgs[8];
     Image partner_bg, partner_sheet, partner_hud;
     Image result_bg, gameover_bg, timeover_img, ending_bg;
     Image ranking_bg, ranking_faces;
-    Image fix1, fix2, tama, player_sheet, shot_sheet, ally_sheet, sp_cutin;
+    Image fix1, fix2, tama, mhit_mask, player_sheet, shot_sheet, ally_sheet, sp_cutin;
     StageAssets stage_art;
     int items_collected = 0;
 
@@ -1060,19 +1374,15 @@ struct Dc1ShootMinigame::Impl {
     }
 
     float player_dmg_multiplier() const {
-        return edition == Edition::AfterBanana1 ? diff_spec().player_dmg_mul : 1.0f;
+        return diff_spec().player_dmg_mul;
     }
 
     float enemy_hp_multiplier() const {
-        const auto& meta = current_stage_meta();
-        if (edition != Edition::AfterBanana1) return 1.0f;
-        return diff_spec().enemy_hp_mul * meta.hp_mul;
+        return diff_spec().enemy_hp_mul * current_stage_meta().hp_mul;
     }
 
     float enemy_spd_multiplier() const {
-        const auto& meta = current_stage_meta();
-        if (edition != Edition::AfterBanana1) return 1.0f;
-        return diff_spec().enemy_spd_mul * meta.spd_mul;
+        return diff_spec().enemy_spd_mul * current_stage_meta().spd_mul;
     }
 
     void trigger_fade(int duration_ms = 280) {
@@ -1151,6 +1461,42 @@ struct Dc1ShootMinigame::Impl {
         if (dc4::asset_exists(full) && se_queue.size() < 8) se_queue.push_back(full);
     }
 
+    void queue_voice_key(const std::string& name) {
+        if (edition != Edition::AfterBanana2 || !voice_archive.loaded() || name.empty()) return;
+        const auto* entry = voice_archive.find(name);
+        if (!entry) return;
+        std::vector<uint8_t> blob;
+        if (!voice_archive.read_entry(*entry, &blob) || blob.empty()) return;
+        if (voice_queue.size() >= 4) voice_queue.pop_front();
+        voice_queue.push_back(std::move(blob));
+    }
+
+    void queue_char_voice(int ch, int clip_idx) {
+        static constexpr const char* kPrefix[3] = {"bp_w", "bp_b", "bp_s"};
+        char key[32];
+        std::snprintf(key, sizeof(key), "%s_%02d", kPrefix[std::clamp(ch, 0, 2)], std::clamp(clip_idx, 1, 22));
+        queue_voice_key(key);
+    }
+
+    void queue_partner_voice(int partner, bool is_bomb) {
+        const int p = std::clamp(partner, 0, 2);
+        const int idx = is_bomb ? 2 : 1;
+        if (p == 0) { queue_voice_key(idx == 1 ? "bb_o_01" : "bb_o_02"); return; }
+        if (p == 1) { queue_voice_key(idx == 1 ? "bb_c_01" : "bb_c_02"); return; }
+        // Tomomiku alternates Tomo-chan (bb_v) and Mikkun (bb_x) just like dcshoot2.exe 0x40379d / 0x423f86
+        const bool mikkun = ((next_rand() & 1u) != 0u);
+        if (idx == 1) queue_voice_key(mikkun ? "bb_x_01" : "bb_v_01");
+        else queue_voice_key(mikkun ? "bb_x_02" : "bb_v_02");
+    }
+
+    void queue_boss_voice(int st_idx, int clip_idx) {
+        const auto& ex = kAb2StageExtras[size_t(std::clamp(st_idx, 0, int(kAb2StageExtras.size()) - 1))];
+        if (!ex.voice_prefix || ex.voice_prefix[0] == '\0') return;
+        char key[32];
+        std::snprintf(key, sizeof(key), "%s_%02d", ex.voice_prefix, std::clamp(clip_idx, 1, 9));
+        queue_voice_key(key);
+    }
+
     void load_bon_file(const std::string& rel, Dc1ShootBonConfig* dst) {
         const std::string full = dc4::resolve_asset(root_dir + "/" + rel);
         std::vector<uint8_t> bytes;
@@ -1158,10 +1504,32 @@ struct Dc1ShootMinigame::Impl {
         dc1_shoot_parse_bon(dc1_shoot_decode_bon(bytes), dst);
     }
 
+    int current_char_variant() const {
+        const int c = std::clamp(selected_char, 0, 2);
+        return (edition == Edition::AfterBanana2 && selected_alt_costume[c]) ? (c + 3) : c;
+    }
+
+    const char* char_display_name(int variant) const {
+        static constexpr const char* kNames[6] = {
+            "Miharu", "Izumiko", "Sakura",
+            "Miharu EX", "Izumiko EX", "Sakura EX",
+        };
+        return kNames[std::clamp(variant, 0, 5)];
+    }
+
     void seed_default_rankings() {
         if (!rankings.empty()) return;
+        if (edition == Edition::AfterBanana2) {
+            static constexpr const char* kAb2Names[5] = {"MIHARU", "IZUMIKO", "SAKURA", "IZUMIKO", "MIHARU"};
+            static constexpr int kAb2Chars[5] = {0, 1, 2, 4, 3};
+            for (int i = 0; i < 5; ++i) {
+                rankings.push_back(RankingEntry{100000 - i * 10000, 14 - i * 2, kAb2Chars[i], i % 3,
+                                                int(Difficulty::Normal), kAb2Names[i]});
+            }
+            return;
+        }
         static constexpr const char* kDefaultNames[5] = {"MIHARU", "SAKURA", "KOTORI", "NEMU", "MOE"};
-        for (int i = 0; i < kMaxRanking; ++i) {
+        for (int i = 0; i < 5; ++i) {
             rankings.push_back(RankingEntry{100000 - i * 10000, 5 - i, 0, 0, int(Difficulty::Normal), kDefaultNames[i]});
         }
     }
@@ -1186,11 +1554,11 @@ struct Dc1ShootMinigame::Impl {
                     entry.difficulty = std::clamp(diff, 0, int(kDifficultySpecs.size()) - 1);
                     std::string rest;
                     std::getline(ss, rest);
-                    const char* fallback = kCharNames[std::clamp(entry.character, 0, 2)];
+                    const char* fallback = kCharNames[std::clamp(entry.character % 3, 0, 2)];
                     entry.name = sanitize_player_name(rest, fallback);
                 } else {
                     entry.difficulty = int(Difficulty::Normal);
-                    entry.name = kCharNames[std::clamp(entry.character, 0, 2)];
+                    entry.name = kCharNames[std::clamp(entry.character % 3, 0, 2)];
                 }
                 rankings.push_back(std::move(entry));
             }
@@ -1209,7 +1577,7 @@ struct Dc1ShootMinigame::Impl {
         if (!out) return;
         out << "#PLAYER " << sanitize_player_name(custom_player_name, "MIHARU") << '\n';
         for (const auto& e : rankings) {
-            const char* fallback = kCharNames[std::clamp(e.character, 0, 2)];
+            const char* fallback = kCharNames[std::clamp(e.character % 3, 0, 2)];
             const std::string clean_name = sanitize_player_name(e.name, fallback);
             out << e.score << ' ' << e.stage << ' ' << e.character << ' ' << e.partner
                 << ' ' << std::clamp(e.difficulty, 0, int(kDifficultySpecs.size()) - 1)
@@ -1228,7 +1596,7 @@ struct Dc1ShootMinigame::Impl {
         if (raw_entry.score <= 0) return -1;
         RankingEntry e = raw_entry;
         e.difficulty = std::clamp(e.difficulty, 0, int(kDifficultySpecs.size()) - 1);
-        const char* fallback = kCharNames[std::clamp(e.character, 0, 2)];
+        const char* fallback = kCharNames[std::clamp(e.character % 3, 0, 2)];
         e.name = sanitize_player_name(e.name, fallback);
 
         auto pos = std::upper_bound(rankings.begin(), rankings.end(), e, ranking_entry_better);
@@ -1243,11 +1611,11 @@ struct Dc1ShootMinigame::Impl {
     void record_ranking() {
         if (ranking_recorded || score <= 0) return;
         ranking_recorded = true;
-        const int diff_val = (edition == Edition::AfterBanana1) ? int(difficulty) : int(Difficulty::Normal);
+        const int diff_val = int(difficulty);
         const std::string fallback = (dc4::get_language() == dc4::Language::Japanese)
             ? std::string("美春") : std::string(kCharNames[std::clamp(selected_char, 0, 2)]);
         const std::string default_name = sanitize_player_name(custom_player_name, fallback);
-        const RankingEntry candidate{score, stage_index + 1, selected_char, selected_partner, diff_val, default_name};
+        const RankingEntry candidate{score, stage_index + 1, current_char_variant(), selected_partner, diff_val, default_name};
         pending_rank_pos = predict_ranking_index(candidate);
         pending_rank_active = (pending_rank_pos >= 0);
         if (pending_rank_active) pending_rank_entry = candidate;
@@ -1274,6 +1642,22 @@ struct Dc1ShootMinigame::Impl {
         trigger_fade(180);
     }
 
+    void open_ranking_view(int focus_idx = 0) {
+        const int max_scroll = std::max(0, int(rankings.size()) - kRankingVisibleRows);
+        ranking_scroll = std::clamp(focus_idx, 0, max_scroll);
+        phase = Phase::Ranking;
+    }
+
+    void scroll_ranking(int delta) {
+        const int max_scroll = std::max(0, int(rankings.size()) - kRankingVisibleRows);
+        if (max_scroll <= 0) return;
+        const int next = std::clamp(ranking_scroll + delta, 0, max_scroll);
+        if (next != ranking_scroll) {
+            ranking_scroll = next;
+            queue_se(0);
+        }
+    }
+
     void commit_name_entry() {
         const std::string fallback = (dc4::get_language() == dc4::Language::Japanese)
             ? std::string("美春") : std::string("MIHARU");
@@ -1287,7 +1671,9 @@ struct Dc1ShootMinigame::Impl {
         }
         save_rankings();
         queue_se(edition == Edition::AfterBanana1 ? 2 : 1);
-        phase = Phase::Ranking;
+        const int focus_top = (last_recorded_rank_idx >= kRankingVisibleRows)
+            ? (last_recorded_rank_idx - kRankingVisibleRows + 1) : 0;
+        open_ranking_view(focus_top);
         trigger_fade(180);
     }
 
@@ -1312,10 +1698,26 @@ struct Dc1ShootMinigame::Impl {
             return;
         }
 
+        load_crx_file(root_dir, "grp/mg/demo/opening_bg.CRX", &opening_bg);
+        static constexpr const char* kOpCgs[8] = {
+            "grp/mg/demo/opening_op1.CRX", "grp/mg/demo/opening_op2.CRX",
+            "grp/mg/demo/opening_op3_1.CRX", "grp/mg/demo/opening_op3_2.CRX", "grp/mg/demo/opening_op3_3.CRX",
+            "grp/mg/demo/opening_op4_1.CRX", "grp/mg/demo/opening_op4_2.CRX", "grp/mg/demo/opening_op4_3.CRX",
+        };
+        for (int i = 0; i < 8; ++i) load_crx_file(root_dir, kOpCgs[i], &opening_cgs[i]);
+        load_crx_file(root_dir, "grp/mg/mhit.CRX", &mhit_mask);
         load_crx_file(root_dir, "grp/mg/title/title_bg.CRX", &title_bg);
         load_crx_file(root_dir, "grp/mg/title/title_text.CRX", &title_text);
         load_crx_file(root_dir, "grp/mg/select/select_bg.CRX", &select_bg);
         load_crx_file(root_dir, "grp/mg/select/select_00.CRX", &select_sheet);
+        load_crx_file(root_dir, "grp/mg/select/select_ex.CRX", &select_arrows);
+        load_crx_file(root_dir, "grp/mg/stage/select/stage_select_bg1.CRX", &stage_sel_bgs[0]);
+        load_crx_file(root_dir, "grp/mg/stage/select/stage_select_bg2.CRX", &stage_sel_bgs[1]);
+        load_crx_file(root_dir, "grp/mg/stage/select/stage_select_bg3.CRX", &stage_sel_bgs[2]);
+        load_crx_file(root_dir, "grp/mg/stage/select/select.CRX", &stage_sel_cards);
+        load_crx_file(root_dir, "grp/mg/stage/select/root_select1.CRX", &root_sel_base);
+        load_crx_file(root_dir, "grp/mg/stage/select/root_select2.CRX", &root_sel_hi);
+        load_crx_file(root_dir, "grp/mg/stage/select/root_select4.CRX", &root_sel_red);
         load_crx_file(root_dir, "grp/mg/partner_select/partner_select_bg.CRX", &partner_bg);
         load_crx_file(root_dir, "grp/mg/partner_select/partner_select.CRX", &partner_sheet);
         load_crx_file(root_dir, "grp/mg/partner.CRX", &partner_hud);
@@ -1324,7 +1726,11 @@ struct Dc1ShootMinigame::Impl {
         load_crx_file(root_dir, "grp/mg/over/gameover.CRX", &gameover_bg);
         load_crx_file(root_dir, "grp/mg/timeup.CRX", &timeover_img);
         load_crx_file(root_dir, "grp/mg/ed/ed_01.CRX", &ending_bg);
-        load_crx_file(root_dir, "grp/mg/ranking/ranking_bg1.CRX", &ranking_bg);
+        load_crx_file(root_dir, "grp/mg/ranking/ranking_bg2.CRX", &ranking_bg);
+        if (!ranking_bg.valid()) load_crx_file(root_dir, "grp/mg/ranking/ranking_bg1.CRX", &ranking_bg);
+        load_crx_file(root_dir, "grp/mg/ranking/ranking_face.CRX", &ranking_faces);
+        const std::string voice_path = dc4::resolve_asset(root_dir + "/voice.dat");
+        if (dc4::asset_exists(voice_path)) voice_archive.open(voice_path);
     }
 
     void load_player_assets() {
@@ -1337,8 +1743,10 @@ struct Dc1ShootMinigame::Impl {
             max_power = 200; // Authentic dcshoot.exe energy cap (0..200, starts at 100)
         } else {
             char bon_name[32];
-            std::snprintf(bon_name, sizeof(bon_name), "st/init%02d.bon", std::clamp(selected_char, 0, 2));
+            std::snprintf(bon_name, sizeof(bon_name), "st/init%02d.bon", current_char_variant());
             load_bon_file(bon_name, &player_cfg);
+            // In init00..05.bon, p_gpos 0,6 is the actual shield suit sprite while 0,7 is only the curved flash arc.
+            if (player_cfg.suit_frames.size() > 1) player_cfg.suit_frames.resize(1);
             const char* sp_files[3] = {
                 "grp/mg/sp/sp00_suginami.CRX",
                 "grp/mg/sp/sp01_yomi.CRX",
@@ -1348,7 +1756,7 @@ struct Dc1ShootMinigame::Impl {
             char ed_name[32];
             std::snprintf(ed_name, sizeof(ed_name), "grp/mg/ed/ed_%02d.CRX", std::clamp(selected_char, 0, 2) + 1);
             load_crx_file(root_dir, ed_name, &ending_bg);
-            max_power = std::max(50, player_cfg.max_power);
+            max_power = 200; // Authentic dcshoot2.exe 0x407814 unified Power/Bomb bar cap (0..200)
         }
         if (!player_cfg.sprite_asset.empty()) {
             load_crx_file(root_dir, "grp/" + player_cfg.sprite_asset, &player_sheet);
@@ -1388,21 +1796,25 @@ struct Dc1ShootMinigame::Impl {
             return;
         }
 
+        const auto& meta = current_stage_meta();
         const int bg_num = std::min(num, 13);
         std::snprintf(buf, sizeof(buf), "grp/mg/stage/%02d/bg_%02d.CRX", bg_num, bg_num);
         load_crx_file(root_dir, buf, &stage_art.bg);
-        for (int f = 1; f <= 8; ++f) {
-            Image pose;
+        for (int f = 1; f <= meta.body_pose_count; ++f) {
+            Image pose, mask, flash;
             std::snprintf(buf, sizeof(buf), "grp/mg/stage/%02d/%02d_%02d.CRX", num, num, f);
             if (!load_crx_file(root_dir, buf, &pose)) break;
-            Image mask, flash;
             std::snprintf(buf, sizeof(buf), "grp/mg/stage/%02d/%02d_%02dm.CRX", num, num, f);
-            load_crx_file(root_dir, buf, &mask);
+            if (!load_crx_file(root_dir, buf, &mask)) continue;
             std::snprintf(buf, sizeof(buf), "grp/mg/stage/%02d/%02d_%02dw.CRX", num, num, f);
             load_crx_file(root_dir, buf, &flash);
             stage_art.poses.push_back(std::move(pose));
             stage_art.masks.push_back(std::move(mask));
             stage_art.flashes.push_back(std::move(flash));
+        }
+        if (meta.prop_file_idx > 0) {
+            std::snprintf(buf, sizeof(buf), "grp/mg/stage/%02d/%02d_%02d.CRX", num, num, meta.prop_file_idx);
+            load_crx_file(root_dir, buf, &stage_art.prop);
         }
     }
 
@@ -1436,12 +1848,18 @@ struct Dc1ShootMinigame::Impl {
     void start_new_run() {
         load_player_assets();
         stage_index = 0;
+        route_col = 0;
+        route_row = 0;
+        route_cursor = 0;
+        route_path_rows[0] = 0;
         score = 0;
         items_collected = 0;
-        lives = (edition == Edition::AfterBanana1) ? diff_spec().lives : player_cfg.lives;
+        lives = diff_spec().lives;
         weapon_level = 0;
-        power = (edition == Edition::AfterBanana1) ? 100 : max_power;
-        energy_f = float(power);
+        atk_bonus_level = 0;
+        hyper_fire_ms = 0;
+        power = 100;
+        energy_f = 100.0f;
         bomb_charge = 0;
         suit_mode = false;
         fire_held = false;
@@ -1468,22 +1886,31 @@ struct Dc1ShootMinigame::Impl {
         fire_held = false;
         manual_fire_burst_ms = 0;
         miharu_eat_ms = 0;
-        if (edition == Edition::AfterBanana1) {
-            energy_f = std::max(energy_f, 100.0f);
-            power = int(std::lround(energy_f));
-        } else {
-            energy_f = float(max_power);
-            power = max_power;
-        }
+        hyper_fire_ms = 0;
+        impact_burst_ms = 0;
+        boss_bomb_gauge = 0.0f;
+        boss_bomb_detonated = false;
+        boss_bomb_drain_ms = 0;
+        partner_flash_ms = 0;
+        laser_mega = false;
+        laser_lightning = false;
+        energy_f = std::max(energy_f, 100.0f);
+        power = int(std::lround(energy_f));
         sp_stock = (edition == Edition::AfterBanana2 && selected_partner == 2) ? 3 : 0;
 
-        boss_max_hp = std::max(100, int(std::lround(float(meta.hp) * enemy_hp_multiplier())));
+        // Authentic PC dcshoot2.exe 0x413569 boss base HP: (7 - partner) * 500 -> 3500 / 3000 / 2500
+        int base_hp = meta.hp;
+        if (edition == Edition::AfterBanana2) {
+            base_hp = (7 - std::clamp(selected_partner, 0, 2)) * 500;
+            if (stage_index == 13) base_hp += 500;
+        }
+        boss_max_hp = std::max(100, int(std::lround(float(base_hp) * enemy_hp_multiplier())));
         boss_hp = boss_max_hp;
         boss_x = float(kNativeW + 10);
         const int bw = stage_art.poses.empty() ? 220 : stage_art.poses[0].w;
-        boss_target_x = float(std::clamp(kNativeW - bw + 24, 285, 420));
-        boss_y = 12.0f;
-        boss_vy = (1.15f + 0.14f * float(stage_index % 5)) * enemy_spd_multiplier();
+        boss_target_x = float(std::clamp(kNativeW - bw + 20, 275, 420));
+        boss_y = (edition == Edition::AfterBanana2) ? 0.0f : 12.0f;
+        boss_vy = ((edition == Edition::AfterBanana2 ? 0.72f : 1.15f) + 0.08f * float(route_col)) * enemy_spd_multiplier();
         boss_pose = 0;
         boss_pose_ms = 0;
         boss_cry_ms = 0;
@@ -1512,8 +1939,12 @@ struct Dc1ShootMinigame::Impl {
         seed_sakura_petals(32);
 
         phase = Phase::StageIntro;
-        phase_timer_ms = edition == Edition::AfterBanana1 ? 2200 : 1100;
+        phase_timer_ms = 2100;
         trigger_fade(280);
+        if (edition == Edition::AfterBanana2) {
+            queue_boss_voice(stage_index, 1);
+            queue_se(10);
+        }
         if (stage_index + 1 == stage_count()) queue_bgm("music/19.pcm");
         else if (stage_index % 3 == 2) queue_bgm("music/14.pcm");
         else if (edition == Edition::AfterBanana2 && stage_index % 3 == 1) queue_bgm("music/01.pcm");
@@ -1527,32 +1958,51 @@ struct Dc1ShootMinigame::Impl {
         const float spd = (wlv < int(player_cfg.weapons.size()))
             ? float(player_cfg.weapons[size_t(wlv)].speed) * 0.65f : 10.5f;
 
-        // Authentic DCWS dcshoot.exe weapon damage (Lv1=6, Lv2=12, Lv3=18) x difficulty multiplier.
         int dmg = 0;
         if (edition == Edition::AfterBanana1) {
             static constexpr int kBaseWpnDmg[3] = {6, 12, 18};
             dmg = std::max(1, int(std::lround(float(kBaseWpnDmg[wlv]) * player_dmg_multiplier())));
             fire_cooldown_ms = std::max(150, reload);
         } else {
-            dmg = 14 + wlv * 8;
-            if (selected_partner == 1) dmg = (dmg * 13) / 10;
-            fire_cooldown_ms = std::max(140, reload - 40);
+            // Authentic dcshoot2.exe 0x4047f6: (weapon_base + atk_bonus_level) * 3, scaled by partner & difficulty
+            static constexpr int kAb2Base[3] = {5, 8, 11};
+            int raw_dmg = (kAb2Base[wlv] + atk_bonus_level) * 3;
+            if (selected_partner == 1) raw_dmg = (raw_dmg * 13) / 10; // Koyomi +30% ATK passive
+            dmg = std::max(1, int(std::lround(float(raw_dmg) * player_dmg_multiplier())));
+            int cd = std::max(130, reload - 30);
+            if (hyper_fire_ms > 0) cd = std::max(90, (cd * 65) / 100);
+            fire_cooldown_ms = cd;
         }
 
         const float sx = px + 44.0f;
         const float sy = py + 20.0f;
 
         if (edition == Edition::AfterBanana1 && wlv == 2) {
-            // Authentic Lv3 Banana Bunch: 3-way spread (0x40BC9D loop 0..2)
             player_shots.push_back({sx, sy, spd, 0.0f, dmg, wlv, 0, false});
             player_shots.push_back({sx, sy - 10.0f, spd * 0.96f, -2.35f, dmg, wlv, 0, false});
             player_shots.push_back({sx, sy + 10.0f, spd * 0.96f, 2.35f, dmg, wlv, 0, false});
-        } else if (edition == Edition::AfterBanana2 && selected_char == 2) {
+        } else if (edition == Edition::AfterBanana2 && selected_char == 0 && wlv == 2) {
+            // Miharu Lv3 Banana Bunch: 3-way spread
+            player_shots.push_back({sx, sy, spd, 0.0f, dmg, wlv, 0, false});
+            player_shots.push_back({sx, sy - 10.0f, spd * 0.95f, -2.3f, dmg, wlv, 0, false});
+            player_shots.push_back({sx, sy + 10.0f, spd * 0.95f, 2.3f, dmg, wlv, 0, false});
+        } else if (edition == Edition::AfterBanana2 && selected_char == 1) {
+            // Izumiko: Lv1 twin salmon roe, Lv2 giant salmon (high dmg), Lv3 splitting onigiri
             if (wlv == 0) {
-                player_shots.push_back({sx, sy, spd, 0.0f, dmg, wlv, 0, false});
+                player_shots.push_back({sx, sy - 6.0f, spd * 1.1f, -0.5f, dmg, wlv, 0, false});
+                player_shots.push_back({sx, sy + 10.0f, spd * 1.1f, 0.5f, dmg, wlv, 0, false});
             } else if (wlv == 1) {
-                player_shots.push_back({sx, sy - 10.0f, spd, -1.8f, dmg, wlv, 0, false});
-                player_shots.push_back({sx, sy + 10.0f, spd, 1.8f, dmg, wlv, 0, false});
+                player_shots.push_back({sx, sy - 14.0f, spd * 0.92f, 0.0f, (dmg * 15) / 10, wlv, 0, false});
+            } else {
+                player_shots.push_back({sx, sy - 6.0f, spd * 0.95f, 0.0f, (dmg * 12) / 10, wlv, 0, false});
+            }
+        } else if (edition == Edition::AfterBanana2 && selected_char == 2) {
+            // Sakura: Lv1 fast mochi, Lv2 2-way senbei, Lv3 3-way dorayaki
+            if (wlv == 0) {
+                player_shots.push_back({sx, sy, spd * 1.08f, 0.0f, dmg, wlv, 0, false});
+            } else if (wlv == 1) {
+                player_shots.push_back({sx, sy - 10.0f, spd, -1.75f, dmg, wlv, 0, false});
+                player_shots.push_back({sx, sy + 10.0f, spd, 1.75f, dmg, wlv, 0, false});
             } else {
                 player_shots.push_back({sx, sy, spd, 0.0f, dmg, wlv, 0, false});
                 player_shots.push_back({sx, sy - 12.0f, spd * 0.95f, -2.5f, dmg, wlv, 0, false});
@@ -1561,13 +2011,14 @@ struct Dc1ShootMinigame::Impl {
         } else {
             player_shots.push_back({sx, sy, spd, 0.0f, dmg, wlv, 0, false});
         }
-        queue_se(edition == Edition::AfterBanana1 ? (wlv == 1 ? 3 : 2) : 1);
+        queue_se(edition == Edition::AfterBanana1 ? (wlv == 1 ? 3 : 2) : (wlv == 2 ? 2 : 1));
     }
 
     bool can_trigger_special() const {
         if (phase != Phase::Playing || sp_active_ms > 0) return false;
         if (edition == Edition::AfterBanana1) return energy_f >= 100.0f;
-        return bomb_charge >= 100 || sp_stock > 0;
+        if (selected_partner == 2) return sp_stock > 0; // Tomomiku uses 3 free stage bombs
+        return energy_f >= 100.0f; // Authentic dcshoot2.exe 0x403968: Suginami/Koyomi bomb costs 100 Power (max 200)
     }
 
     void toggle_suit_mode() {
@@ -1604,21 +2055,44 @@ struct Dc1ShootMinigame::Impl {
             return;
         }
 
-        if (sp_stock > 0) --sp_stock;
-        else bomb_charge = 0;
+        if (selected_partner == 2) {
+            --sp_stock;
+            partner_flash_ms = 1500; // Authentic dcshoot2.exe 0x4079b0 (0x5dc ms cheering frame)
+        } else {
+            energy_f = std::max(0.0f, energy_f - 100.0f);
+            power = int(std::lround(energy_f));
+        }
         sp_active_ms = 1400;
+        laser_charge_ms = 0;
+        const bool is_suginami = (selected_partner == 0);
+        const bool is_koyomi = (selected_partner == 1);
         const bool is_tomomiku = (selected_partner == 2);
-        player_invuln_ms = std::max(player_invuln_ms, is_tomomiku ? 3000 : 1800);
+        player_invuln_ms = std::max(player_invuln_ms, is_tomomiku ? 3200 : 1800);
         for (const auto& b : enemy_bullets) {
             explosions.push_back({b.x, b.y, 0, 260, false});
         }
-        score += int(enemy_bullets.size()) * 150;
+        const int clear_pts = is_suginami ? 250 : 150;
+        score += int(enemy_bullets.size()) * clear_pts;
         enemy_bullets.clear();
 
-        int dmg = 150;
-        if (selected_partner == 1) dmg = 230;
-        else if (is_tomomiku) dmg = 90;
+        // Authentic dcshoot2.exe 0x4037c9 & 0x403923 partner skill effects:
+        // 0=Suginami: fills Top-Right Boss Bomb gauge straight to 160 (instant Boss Stagger Detonation!) + score burst
+        // 1=Koyomi: +1 permanent ATK level (up to 10) + heavy direct boss strike
+        // 2=Tomomiku: 3 free bombs/stage + 3.2s invuln + 4.5s hyper-fire overdrive
+        if (is_suginami) {
+            boss_bomb_gauge = 160.0f;
+            boss_bomb_detonated = true;
+            boss_bomb_drain_ms = 0;
+            if (stage_art.poses.size() > 1) { boss_pose = 1; boss_cry_ms = 1200; boss_pose_ms = 1200; }
+        } else if (is_koyomi) {
+            atk_bonus_level = std::min(10, atk_bonus_level + 1);
+        } else if (is_tomomiku) {
+            hyper_fire_ms = 4500;
+        }
+        const float base_sp_dmg = is_koyomi ? 620.0f : (is_tomomiku ? 320.0f : 480.0f);
+        const int dmg = std::max(100, int(std::lround(base_sp_dmg * player_dmg_multiplier())));
         damage_boss(dmg, boss_x + 120.0f, boss_y + 180.0f, true, 2, true);
+        queue_partner_voice(selected_partner, true);
         queue_se(7);
     }
 
@@ -1830,14 +2304,119 @@ struct Dc1ShootMinigame::Impl {
         queue_se(10);
     }
 
+    void spawn_ab2_boss_attack(float ox, float oy, float dx, float dy, float base_spd, int hp_phase) {
+        const float aim = std::atan2(dy, dx);
+        const int pose_cnt = int(stage_art.poses.size());
+        const auto attack_pose = [&](int want) {
+            return pose_cnt > 2 ? std::clamp(want, 2, pose_cnt - 1) : 0;
+        };
+
+        // Authentic dcshoot2.exe 0x414d30: Top-Right Boss Bomb Enrage ([0x637dd4]) switches Boss
+        // from Normal Attacks (0..2) into Angry Super Attacks (3..4: beams, lightning, heavy spirals)!
+        if (boss_bomb_detonated) {
+            const int angry_slot = boss_wave % 2;
+            if (angry_slot == 0) {
+                const bool is_final = (stage_index == 1 || stage_index == 3 || stage_index == 9 || stage_index >= 12);
+                const bool use_lightning = (stage_index == 12 || stage_index == 8 || stage_index == 6);
+                laser_charge_ms = std::max(440, 620 - route_col * 30);
+                laser_mega = is_final;
+                laser_lightning = use_lightning && !is_final;
+                laser_charge_y = std::clamp(py + 28.0f, 100.0f, 380.0f);
+                laser_lightning_x = std::clamp(px + 32.0f, 44.0f, 360.0f);
+                laser_charge_pose = attack_pose(2);
+                set_boss_pose_safe(laser_charge_pose, 1100);
+                queue_se(8);
+                return;
+            }
+            // Angry dense ring + blossom spiral + prop throw
+            const int cnt = 5 + hp_phase * 2;
+            for (int i = 0; i < cnt; ++i) {
+                const float ang = 2.1f + float(i) * (2.1f / float(std::max(1, cnt - 1)));
+                enemy_bullets.push_back({ox, oy, std::cos(ang) * base_spd * 1.12f, std::sin(ang) * base_spd * 1.12f,
+                                         9.5f, (i & 1) ? 6 : 7, 0, 7000, 0.0f, 0.0f, 0.0f});
+            }
+            if (stage_art.prop.valid()) {
+                enemy_bullets.push_back({ox - 16.0f, std::clamp(py + 24.0f, 85.0f, 380.0f),
+                                         -base_spd * 1.35f, -3.2f, 32.0f, 8, 0, 6800, 0.14f, 0.0f, 0.0f});
+            }
+            set_boss_pose_safe(attack_pose(3), 850);
+            queue_se(7);
+            return;
+        }
+
+        // Normal Mode (0..2): Readable, character-authentic patterns matching PC video & dcshoot2.exe!
+        const int slot = boss_wave % 3;
+        if (stage_index == 4 || stage_index == 2 || stage_index == 5) {
+            // Moe (Mokugyo drumming!), Kotori (Singing), Mako (Flute): rhythmic golden music notes + stage prop
+            if (slot == 2 && stage_art.prop.valid()) {
+                const float vy = (stage_index == 5) ? 0.0f : -3.8f;
+                const float grav = (stage_index == 5) ? 0.0f : 0.14f;
+                enemy_bullets.push_back({ox - 12.0f, std::clamp(py + 20.0f, 90.0f, 360.0f),
+                                         -base_spd * (stage_index == 5 ? 1.85f : 1.15f), vy, 30.0f, 8, 0, 6500, grav, 0.0f, 0.0f});
+                set_boss_pose_safe(attack_pose(4), 850);
+                queue_se(7);
+                return;
+            }
+            const int cnt = (slot == 0) ? 3 : (4 + hp_phase);
+            for (int i = 0; i < cnt; ++i) {
+                const float spread = (float(i) - float(cnt - 1) * 0.5f) * 0.24f;
+                const int st = (slot == 0 || stage_index == 4) ? 1 : 6; // Golden music notes / blossoms
+                enemy_bullets.push_back({ox, oy, std::cos(aim + spread) * base_spd * 0.92f,
+                                         std::sin(aim + spread) * base_spd * 0.92f,
+                                         10.0f, st, 0, 7500, 0.0f, st == 1 ? 1.55f : 0.0f, float(i) * 0.85f});
+            }
+            set_boss_pose_safe(attack_pose((boss_wave & 1) ? 2 : 3), 850);
+            queue_se(10);
+            return;
+        }
+        if (slot == 1 && stage_art.prop.valid()) {
+            // Signature throwable stage prop (Nemu's Dictionary, Sakura's Branch, Izumiko's Bear prop, etc.)
+            enemy_bullets.push_back({ox - 10.0f, oy - 20.0f, -base_spd * 1.18f, -4.4f,
+                                     34.0f, 8, 0, 7200, 0.15f, 0.0f, 0.0f});
+            set_boss_pose_safe(attack_pose(2), 820);
+            queue_se(7);
+            return;
+        }
+        if (slot == 2) {
+            // Expanding purple energy rings OR arcing gravity orbs
+            const bool rings = (stage_index == 0 || stage_index == 3 || stage_index == 8 || stage_index == 9);
+            if (rings) {
+                const int cnt = 2 + hp_phase;
+                for (int i = 0; i < cnt; ++i) {
+                    const float ang = aim + (float(i) - float(cnt - 1) * 0.5f) * 0.28f;
+                    enemy_bullets.push_back({ox, oy, std::cos(ang) * base_spd * 1.05f, std::sin(ang) * base_spd * 1.05f,
+                                             17.0f, 7, 0, 6800, 0.0f, 0.0f, 0.0f});
+                }
+            } else {
+                const int cnt = 3 + hp_phase * 2;
+                for (int i = 0; i < cnt; ++i) {
+                    enemy_bullets.push_back({ox, oy - 16.0f, -(2.2f + float(i) * 0.8f) * enemy_spd_multiplier(),
+                                             -4.4f - float(i) * 0.35f, 7.5f, 4, 0, 7500, 0.15f, 0.0f, 0.0f});
+                }
+            }
+            set_boss_pose_safe(attack_pose(3), 760);
+            queue_se(10);
+            return;
+        }
+        // Clean aimed Sakura Petal / Blossom fan
+        const int half = (hp_phase > 0 || route_col >= 3) ? 2 : 1;
+        for (int i = -half; i <= half; ++i) {
+            const float ang = aim + float(i) * 0.22f;
+            const int style = (i & 1) ? 0 : 6;
+            enemy_bullets.push_back({ox, oy, std::cos(ang) * base_spd, std::sin(ang) * base_spd,
+                                     style == 0 ? 6.0f : 9.0f, style, 0, 7200, 0.0f, 0.0f, 0.0f});
+        }
+        set_boss_pose_safe(attack_pose(2), 720);
+        queue_se(3);
+    }
+
     void spawn_boss_attack() {
         const auto& meta = current_stage_meta();
         const float ox = boss_x + 64.0f;
         const float oy = std::clamp(boss_y + 160.0f + float((next_rand() % 140) - 70), 70.0f, 410.0f);
-        const float dx = (px + 28.0f) - ox;
-        const float dy = (py + 28.0f) - oy;
-        const float dist = std::max(1.0f, std::hypot(dx, dy));
-        const float base_spd = (3.2f + 0.16f * float(stage_index)) * enemy_spd_multiplier();
+        const float dx = (px + 32.0f) - ox;
+        const float dy = (py + 32.0f) - oy;
+        const float base_spd = (3.1f + 0.18f * float(edition == Edition::AfterBanana2 ? route_col : stage_index)) * enemy_spd_multiplier();
         const int hp_phase = boss_hp_phase();
 
         ++boss_wave;
@@ -1854,70 +2433,105 @@ struct Dc1ShootMinigame::Impl {
             return;
         }
 
-        // After Banana 2 fallback stage patterns
-        const int pat = meta.pattern;
-        if (pat == 0) {
-            if (boss_wave % 3 == 0) {
-                const float ly = std::clamp(boss_y + 265.0f, 160.0f, 340.0f);
-                enemy_bullets.push_back({boss_x + 40.0f, ly, -base_spd * 2.1f, 0.0f, 18.0f, 5, 0, 3500});
-            } else {
-                for (int i = -1; i <= 1; ++i) {
-                    const float ang = std::atan2(dy, dx) + float(i) * 0.24f;
-                    enemy_bullets.push_back({ox, oy, std::cos(ang) * base_spd, std::sin(ang) * base_spd, 9.0f, 0, 0, 7000});
-                }
-            }
-        } else if (pat == 1) {
-            for (int i = -2; i <= 2; ++i) {
-                const float ang = 3.14159f + float(i) * 0.24f;
-                enemy_bullets.push_back({ox, oy, std::cos(ang) * base_spd, std::sin(ang) * base_spd, 11.0f, 1, 0, 7000});
-            }
-        } else if (pat == 2) {
-            const float aim = std::atan2(dy, dx);
-            for (int i = -1; i <= 1; ++i) {
-                const float spd = base_spd + float(std::abs(i)) * 0.4f;
-                enemy_bullets.push_back({ox, oy, std::cos(aim + float(i) * 0.16f) * spd,
-                                         std::sin(aim + float(i) * 0.16f) * spd, 12.0f, 3, 0, 7000});
-            }
-        } else if (pat == 3) {
-            for (int i = 0; i < 4; ++i) {
-                const float by = 80.0f + float(i) * 105.0f + float((boss_wave % 2) * 35);
-                enemy_bullets.push_back({ox, by, -base_spd * 0.95f, 0.0f, 13.0f, 2, 0, 7000});
-            }
-            enemy_bullets.push_back({ox, oy, (dx / dist) * (base_spd * 1.25f),
-                                     (dy / dist) * (base_spd * 1.25f), 12.0f, 4, 0, 7000});
-        } else if (boss_wave % 4 == 0) {
-            enemy_bullets.push_back({ox, std::clamp(py + 28.0f, 90.0f, 390.0f), -base_spd * 1.9f, 0.0f, 18.0f, 5, 0, 4000});
-        } else {
-            const float aim = std::atan2(dy, dx);
-            for (int i = -2; i <= 2; ++i) {
-                const float ang = aim + float(i) * 0.20f;
-                enemy_bullets.push_back({ox, oy, std::cos(ang) * (base_spd * 1.05f),
-                                         std::sin(ang) * (base_spd * 1.05f), 10.0f, (i & 1) ? 0 : 1, 0, 7000});
-            }
-        }
-        if (!stage_art.poses.empty()) {
-            boss_pose = (boss_pose + 1) % int(stage_art.poses.size());
-            boss_pose_ms = 420;
-        }
-        const int interval = std::max(520, 1250 - stage_index * 55);
-        boss_fire_ms = interval + int(next_rand() % 300);
-        queue_se(3);
+        spawn_ab2_boss_attack(ox, oy, dx, dy, base_spd, hp_phase);
+        const int pace = boss_bomb_detonated ? 980 : 1380;
+        const int base_iv = std::max(580, int(float(pace) / enemy_spd_multiplier()) - hp_phase * 120);
+        boss_fire_ms = base_iv + int(next_rand() % 280);
     }
 
-    // Authentic dcshoot.exe 0x409130 mask zone decoder:
-    // 0 = miss, 1 = normal body (0,0,0), 2 = weak point crit (128,128,128), 3 = special zone (100,100,100)
-    int hit_boss_zone(float sx, float sy) const {
+    // Exact PC mhit.CRX pixel hitbox (64x64 mask: black pixels x=22..45, y=20..46)
+    bool player_mhit_pixel(int lx, int ly) const {
+        if (lx < 0 || ly < 0 || lx >= 64 || ly >= 64) return false;
+        if (mhit_mask.valid() && lx < mhit_mask.w && ly < mhit_mask.h) {
+            const uint8_t* p = mhit_mask.rgba.data() + (size_t(ly) * mhit_mask.w + size_t(lx)) * 4;
+            return p[0] < 240 || p[1] < 240 || p[2] < 240;
+        }
+        return lx >= 22 && lx <= 45 && ly >= 20 && ly <= 46;
+    }
+
+    bool player_hits_circle(float cx, float cy, float radius) const {
+        if (suit_mode) {
+            return std::hypot(cx - (px + 32.0f), cy - (py + 32.0f)) <= (radius + 26.0f);
+        }
+        // Tight AABB early-out against mhit core (x=22..45, y=20..46)
+        const float min_x = px + 22.0f, max_x = px + 45.0f;
+        const float min_y = py + 20.0f, max_y = py + 46.0f;
+        const float near_x = std::clamp(cx, min_x, max_x);
+        const float near_y = std::clamp(cy, min_y, max_y);
+        if (std::hypot(cx - near_x, cy - near_y) > radius) return false;
+        if (edition != Edition::AfterBanana2 || !mhit_mask.valid()) return true;
+        // Sample the nearest mask pixel inside mhit.CRX for pixel-true PC edge feel
+        const int lx = std::clamp(int(std::lround(near_x - px)), 0, 63);
+        const int ly = std::clamp(int(std::lround(near_y - py)), 0, 63);
+        return player_mhit_pixel(lx, ly) || player_mhit_pixel(33, 33);
+    }
+
+    bool player_hits_rect(float rx0, float ry0, float rx1, float ry1) const {
+        const float px0 = suit_mode ? (px + 6.0f) : (px + 22.0f);
+        const float px1 = suit_mode ? (px + 58.0f) : (px + 45.0f);
+        const float py0 = suit_mode ? (py + 6.0f) : (py + 20.0f);
+        const float py1 = suit_mode ? (py + 58.0f) : (py + 46.0f);
+        return px0 <= rx1 && px1 >= rx0 && py0 <= ry1 && py1 >= ry0;
+    }
+
+    bool player_touches_boss() const {
+        if (edition != Edition::AfterBanana2 || suit_mode || stage_art.poses.empty()) return false;
+        const size_t idx = size_t(std::clamp(boss_pose, 0, int(stage_art.poses.size()) - 1));
+        if (idx >= stage_art.masks.size() || !stage_art.masks[idx].valid()) return false;
+        const Image& mask = stage_art.masks[idx];
+        const int x0 = std::max(0, int(px + 22.0f - boss_x));
+        const int y0 = std::max(0, int(py + 20.0f - boss_y));
+        const int x1 = std::min(mask.w - 1, int(px + 45.0f - boss_x));
+        const int y1 = std::min(mask.h - 1, int(py + 46.0f - boss_y));
+        if (x0 > x1 || y0 > y1) return false;
+        // Exact dcshoot2.exe 0x41df50: non-0xFF in boss mask overlapping black pixel in mhit.CRX
+        for (int my = y0; my <= y1; my += 3) {
+            for (int mx = x0; mx <= x1; mx += 3) {
+                const int lx = int(boss_x + float(mx) - px);
+                const int ly = int(boss_y + float(my) - py);
+                if (!player_mhit_pixel(lx, ly)) continue;
+                const uint8_t* bp = mask.rgba.data() + (size_t(my) * mask.w + size_t(mx)) * 4;
+                if (bp[0] < 245 || bp[1] < 245 || bp[2] < 245) return true;
+            }
+        }
+        return false;
+    }
+
+    // Authentic PC boss mask decoder:
+    // AfterBanana1 (dcshoot.exe 0x409130): 0=miss, 1=body(0,0,0), 2=crit(128,128,128), 3=special(100,100,100)
+    // AfterBanana2 (dcshoot2.exe 0x41de90): scans full shot bbox; 2=red weakpoint(128,128,128),
+    // 1=green face weakpoint(0,0,0); gray body (200,200,200) lets shots pass to weakpoints!
+    int hit_boss_zone(float sx, float sy, float sw = 24.0f, float sh = 24.0f) const {
         if (stage_art.poses.empty()) {
-            const bool inside = sx >= boss_x && sx <= boss_x + 220.0f && sy >= boss_y && sy <= boss_y + 380.0f;
+            const float cx = sx + sw * 0.5f, cy = sy + sh * 0.5f;
+            const bool inside = cx >= boss_x && cx <= boss_x + 220.0f && cy >= boss_y && cy <= boss_y + 380.0f;
             if (!inside) return 0;
-            return (sy >= boss_y + 60.0f && sy <= boss_y + 160.0f) ? 2 : 1;
+            return (cy >= boss_y + 60.0f && cy <= boss_y + 160.0f) ? 2 : 1;
         }
         const size_t idx = size_t(std::clamp(boss_pose, 0, int(stage_art.poses.size()) - 1));
         const Image& sprite = stage_art.poses[idx];
-        const int lx = int(sx - boss_x);
-        const int ly = int(sy - boss_y);
-        if (lx < 0 || ly < 0 || lx >= sprite.w || ly >= sprite.h) return 0;
 
+        if (edition == Edition::AfterBanana2 && idx < stage_art.masks.size() && stage_art.masks[idx].valid()) {
+            const Image& mask = stage_art.masks[idx];
+            const int x0 = std::max(0, int(sx + 2.0f - boss_x));
+            const int y0 = std::max(0, int(sy + 2.0f - boss_y));
+            const int x1 = std::min(mask.w - 1, int(sx + sw - 2.0f - boss_x));
+            const int y1 = std::min(mask.h - 1, int(sy + sh - 2.0f - boss_y));
+            if (x0 > x1 || y0 > y1) return 0;
+            int found = 0;
+            for (int my = y0; my <= y1; my += 3) {
+                for (int mx = x0; mx <= x1; mx += 3) {
+                    const uint8_t* p = mask.rgba.data() + (size_t(my) * mask.w + size_t(mx)) * 4;
+                    if (p[0] == 128 && p[1] == 128 && p[2] == 128) return 2;
+                    if (p[0] < 20 && p[1] < 20 && p[2] < 20) found = 1;
+                }
+            }
+            return found;
+        }
+
+        const int lx = int(sx + sw * 0.5f - boss_x);
+        const int ly = int(sy + sh * 0.5f - boss_y);
+        if (lx < 0 || ly < 0 || lx >= sprite.w || ly >= sprite.h) return 0;
         if (idx < stage_art.masks.size() && stage_art.masks[idx].valid()) {
             const Image& mask = stage_art.masks[idx];
             if (lx < mask.w && ly < mask.h) {
@@ -1934,28 +2548,32 @@ struct Dc1ShootMinigame::Impl {
     }
 
     void damage_boss(int base_dmg, float hit_x, float hit_y, bool big_fx, int hit_zone = 1, bool is_sp = false) {
-        const float zone_mul = (hit_zone == 2 && !is_sp) ? 1.25f : (hit_zone == 3 ? 1.10f : 1.0f);
+        const float crit_mul = (edition == Edition::AfterBanana2) ? 1.50f : 1.25f;
+        const float zone_mul = (hit_zone == 2 && !is_sp) ? crit_mul : (hit_zone == 3 ? 1.10f : 1.0f);
         const int dmg = std::max(1, int(std::lround(float(base_dmg) * zone_mul)));
         boss_hp = std::max(0, boss_hp - dmg);
         boss_flash_ms = is_sp ? 240 : 100;
 
-        // Damage accumulation & stagger cry/hurt reaction
         combo_dmg += dmg;
         ++combo_hits;
         combo_timer_ms = 2400;
         total_stage_dmg += dmg;
-        stagger_dmg += dmg;
+        stagger_dmg += (hit_zone == 2 ? dmg * 2 : dmg);
         if (dmg_popups.size() < 24) {
             dmg_popups.push_back({hit_x, hit_y, dmg, hit_zone == 2 && !is_sp, is_sp, 0});
         }
-        if (edition == Edition::AfterBanana1 && stagger_dmg >= 180 && stage_art.poses.size() > 1) {
-            stagger_dmg = 0;
-            boss_pose = 1; // Authentic cry/hurt pose (st1_01 Nemu cry, st2_01 Moe hurt, st3_01 Kotori shock...)
-            boss_cry_ms = 900;
-            boss_pose_ms = 900;
+        if (edition == Edition::AfterBanana2 && (hit_zone == 2 || is_sp)) {
+            impact_burst_ms = 260;
+            impact_burst_x = hit_x;
+            impact_burst_y = hit_y;
         }
-
         if (edition == Edition::AfterBanana1) {
+            if (stagger_dmg >= 180 && stage_art.poses.size() > 1) {
+                stagger_dmg = 0;
+                boss_pose = 1;
+                boss_cry_ms = 900;
+                boss_pose_ms = 900;
+            }
             const int hit_pts = is_sp ? 500 : (hit_zone == 2 ? 50 : (hit_zone == 3 ? 20 : 10));
             score += hit_pts;
             if (!big_fx) {
@@ -1963,12 +2581,38 @@ struct Dc1ShootMinigame::Impl {
                 power = int(std::lround(energy_f));
             }
         } else {
+            // Authentic dcshoot2.exe 0x404633..0x40479b Boss Bomb Stagger Gauge (0..160):
+            // Builds on weakpoint hits (Lv1 +2.5, Lv2 +5.0, Lv3 +12.4 on Red Super-Weakpoint; +1.5 on Face).
+            // Reaching 160 detonates the top-right Bomb, clears all enemy bullets & staggers boss!
+            if (!is_sp && !boss_bomb_detonated) {
+                static constexpr float kRedAdd[3] = {2.5f, 5.0f, 12.4f};
+                const int wl = std::clamp(weapon_level, 0, 2);
+                const float add = (hit_zone == 2) ? kRedAdd[wl] : 1.5f;
+                boss_bomb_gauge = std::min(160.0f, boss_bomb_gauge + add);
+                if (boss_bomb_gauge >= 160.0f) {
+                    boss_bomb_detonated = true;
+                    boss_bomb_drain_ms = 0;
+                    enemy_bullets.clear();
+                    laser_charge_ms = 0;
+                    if (stage_art.poses.size() > 1) {
+                        boss_pose = 1;
+                        boss_cry_ms = 1400;
+                        boss_pose_ms = 1400;
+                    }
+                    queue_boss_voice(stage_index, 2);
+                    queue_se(7);
+                }
+            }
             const int score_mul = (selected_partner == 0) ? 125 : 100;
-            score += (dmg * 10 * score_mul) / 100;
-            if (!big_fx) bomb_charge = std::min(100, bomb_charge + 4);
+            const int base_pts = is_sp ? 500 : (hit_zone == 2 ? 120 : 40);
+            score += ((dmg * 10 + base_pts) * score_mul) / 100;
+            if (!big_fx) {
+                energy_f = std::min(float(max_power), energy_f + (hit_zone == 2 ? 2.5f : 1.2f));
+                power = int(std::lround(energy_f));
+            }
         }
         explosions.push_back({hit_x, hit_y, 0, big_fx ? 460 : 260, big_fx});
-        if (!is_sp && edition == Edition::AfterBanana1) queue_se(5);
+        if (!is_sp) queue_se(edition == Edition::AfterBanana1 ? 5 : (hit_zone == 2 ? 6 : 4));
 
         if (boss_hp > 0) return;
         for (int i = 0; i < 4; ++i) {
@@ -1982,17 +2626,17 @@ struct Dc1ShootMinigame::Impl {
         laser_charge_ms = 0;
         const int time_sec = std::min(99, stage_time_ms / 1000);
         if (edition == Edition::AfterBanana1) {
-            // Authentic dcshoot.exe 0x40EC00 Result Bonus math
             last_stage_bonus = (stage_index + 1) * 5000;
             last_time_bonus = time_sec * 5000;
             last_life_bonus = lives * 10000;
         } else {
             last_stage_bonus = (stage_index + 1) * 5000;
-            last_time_bonus = time_sec * 100;
-            last_life_bonus = lives * 2000;
+            last_time_bonus = time_sec * 1000;
+            last_life_bonus = lives * 5000;
+            queue_boss_voice(stage_index, 3);
         }
         score += last_stage_bonus + last_time_bonus + last_life_bonus;
-        queue_se(edition == Edition::AfterBanana1 ? 12 : 10);
+        queue_se(edition == Edition::AfterBanana1 ? 12 : 11);
         phase = Phase::StageClear;
         phase_timer_ms = 450;
         trigger_fade(240);
@@ -2000,13 +2644,14 @@ struct Dc1ShootMinigame::Impl {
 
     void damage_player() {
         if (player_invuln_ms > 0) return;
-        const bool infinite = (edition == Edition::AfterBanana1) && diff_spec().infinite_lives;
+        const bool infinite = diff_spec().infinite_lives;
         if (!infinite) --lives;
         weapon_level = std::max(0, weapon_level - 1);
         player_invuln_ms = 2200;
         explosions.push_back({px + 28.0f, py + 28.0f, 0, 380, true});
         enemy_bullets.clear();
         queue_se(edition == Edition::AfterBanana1 ? 7 : 5);
+        if (edition == Edition::AfterBanana2) queue_char_voice(selected_char, 4);
         if (infinite || lives > 0) return;
         time_over = false;
         record_ranking();
@@ -2031,6 +2676,18 @@ struct Dc1ShootMinigame::Impl {
             if (boss_pose_ms == 0 && boss_cry_ms == 0) boss_pose = 0;
         }
         if (miharu_eat_ms > 0) miharu_eat_ms = std::max(0, miharu_eat_ms - int(dt_ms));
+        if (hyper_fire_ms > 0) hyper_fire_ms = std::max(0, hyper_fire_ms - int(dt_ms));
+        if (impact_burst_ms > 0) impact_burst_ms = std::max(0, impact_burst_ms - int(dt_ms));
+        if (partner_flash_ms > 0) partner_flash_ms = std::max(0, partner_flash_ms - int(dt_ms));
+        // Authentic dcshoot2.exe 0x415a2e..0x415a62: detonated Boss Bomb drains -10.0 every 2000ms until 0
+        if (edition == Edition::AfterBanana2 && boss_bomb_detonated) {
+            boss_bomb_drain_ms += int(dt_ms);
+            if (boss_bomb_drain_ms >= 2000) {
+                boss_bomb_drain_ms -= 2000;
+                boss_bomb_gauge = std::max(0.0f, boss_bomb_gauge - 10.0f);
+                if (boss_bomb_gauge <= 0.0f) boss_bomb_detonated = false;
+            }
+        }
         if (combo_timer_ms > 0) {
             combo_timer_ms = std::max(0, combo_timer_ms - int(dt_ms));
             if (combo_timer_ms == 0) { combo_dmg = 0; combo_hits = 0; }
@@ -2042,27 +2699,19 @@ struct Dc1ShootMinigame::Impl {
         stage_time_ms = std::max(0, stage_time_ms - int(dt_ms));
         if (stage_time_ms == 0) {
             time_over = true;
-            if (edition == Edition::AfterBanana1) {
-                // Authentic dcshoot.exe 0x40D020: TimeOver zip-out -> advances to next stage!
-                enemy_bullets.clear();
-                laser_charge_ms = 0;
-                timeover_vx = -10.0f;
-                phase = Phase::TimeOver;
-                phase_timer_ms = 2200;
-                trigger_fade(180);
-                return;
-            }
-            record_ranking();
-            phase = Phase::GameOver;
-            phase_timer_ms = 400;
-            queue_bgm_stop();
+            enemy_bullets.clear();
+            laser_charge_ms = 0;
+            timeover_vx = -10.0f;
+            phase = Phase::TimeOver;
+            phase_timer_ms = 2200;
+            trigger_fade(180);
             return;
         }
 
-        // Energy gauge: PC AfterBanana1 drains -10/sec (-1 per 100ms) in Banana Suit & regenerates gently.
+        // Energy gauge: PC 0..200 drains -10/sec (-1 per 100ms, 0x4077cc) in Guard Suit & regenerates gently.
         const float dt_sec = float(dt_ms) / 1000.0f;
-        const float suit_drain = (edition == Edition::AfterBanana1) ? 10.0f : 22.0f;
-        const float energy_regen = (edition == Edition::AfterBanana1) ? 4.5f : 7.5f;
+        const float suit_drain = 10.0f;
+        const float energy_regen = 4.5f;
         if (suit_mode) {
             energy_f = std::max(0.0f, energy_f - suit_drain * dt_sec);
             if (energy_f <= 0.0f) suit_mode = false;
@@ -2079,15 +2728,22 @@ struct Dc1ShootMinigame::Impl {
             spawn_player_shots();
         }
 
-        // Telegraphed laser release (bell laser / star-eye laser / sakura beam)
+        // Telegraphed laser / mega-beam / vertical lightning release
         if (laser_charge_ms > 0) {
             laser_charge_ms = std::max(0, laser_charge_ms - int(dt_ms));
             if (laser_charge_ms == 0) {
-                const float lspd = 6.8f * enemy_spd_multiplier();
-                enemy_bullets.push_back({boss_x + 20.0f, laser_charge_y, -lspd, 0.0f,
-                                         20.0f, 5, 0, 3200, 0.0f, 0.0f, 0.0f});
+                if (edition == Edition::AfterBanana2 && laser_lightning) {
+                    enemy_bullets.push_back({laser_lightning_x, 240.0f, 0.0f, 0.0f,
+                                             22.0f, 9, 0, 900, 0.0f, 0.0f, 0.0f});
+                    queue_se(9);
+                } else {
+                    const float lspd = 6.8f * enemy_spd_multiplier();
+                    const int st = (edition == Edition::AfterBanana2 && laser_mega) ? 10 : 5;
+                    enemy_bullets.push_back({boss_x + 20.0f, laser_charge_y, -lspd, 0.0f,
+                                             st == 10 ? 68.0f : 22.0f, st, 0, 3200, 0.0f, 0.0f, 0.0f});
+                    queue_se(edition == Edition::AfterBanana1 ? 13 : 9);
+                }
                 set_boss_pose_safe(laser_charge_pose, 450);
-                queue_se(13);
             }
         }
 
@@ -2095,8 +2751,10 @@ struct Dc1ShootMinigame::Impl {
         if (boss_cry_ms <= 0 && laser_charge_ms <= 0) {
             const float phase_boost = (edition == Edition::AfterBanana1 && boss_hp_phase() > 0) ? 1.2f : 1.0f;
             boss_y += boss_vy * phase_boost * step;
-            if (boss_y < -40.0f) { boss_y = -40.0f; boss_vy = std::abs(boss_vy); }
-            if (boss_y > 110.0f) { boss_y = 110.0f; boss_vy = -std::abs(boss_vy); }
+            const float min_y = (edition == Edition::AfterBanana2) ? -22.0f : -40.0f;
+            const float max_y = (edition == Edition::AfterBanana2) ? 26.0f : 110.0f;
+            if (boss_y < min_y) { boss_y = min_y; boss_vy = std::abs(boss_vy); }
+            if (boss_y > max_y) { boss_y = max_y; boss_vy = -std::abs(boss_vy); }
         }
         boss_fire_ms -= int(dt_ms);
         if (boss_fire_ms <= 0 && sp_active_ms <= 0 && laser_charge_ms <= 0) spawn_boss_attack();
@@ -2139,7 +2797,7 @@ struct Dc1ShootMinigame::Impl {
             }
         }
 
-        // Advance player shots & check weak-point boss collision
+        // Advance player shots & check exact PC weak-point boss collision
         std::vector<PlayerShot> spawned_splits;
         for (size_t i = 0; i < player_shots.size();) {
             auto& s = player_shots[i];
@@ -2147,20 +2805,28 @@ struct Dc1ShootMinigame::Impl {
             s.y += s.vy * step;
             s.anim_ms += int(dt_ms);
             if (edition == Edition::AfterBanana2 && selected_char == 1 &&
-                s.weapon == 2 && !s.split_done && s.x > 300.0f) {
+                s.weapon == 2 && !s.split_done && s.x > 290.0f) {
                 s.split_done = true;
-                spawned_splits.push_back({s.x, s.y, s.vx * 0.85f, -3.0f, s.damage / 2, 1, 0, true});
-                spawned_splits.push_back({s.x, s.y, s.vx * 0.85f, 3.0f, s.damage / 2, 1, 0, true});
+                spawned_splits.push_back({s.x, s.y, s.vx * 0.9f, -3.2f, (s.damage * 6) / 10, 0, 0, true});
+                spawned_splits.push_back({s.x, s.y, s.vx * 0.9f, -1.2f, (s.damage * 6) / 10, 0, 0, true});
+                spawned_splits.push_back({s.x, s.y, s.vx * 0.9f, 1.2f, (s.damage * 6) / 10, 0, 0, true});
+                spawned_splits.push_back({s.x, s.y, s.vx * 0.9f, 3.2f, (s.damage * 6) / 10, 0, 0, true});
             }
-            const bool out = s.x > kNativeW + 48 || s.y < -48 || s.y > kNativeH + 48;
+            const bool out = s.x > kNativeW + 64 || s.y < -64 || s.y > kNativeH + 64;
             if (out) {
                 player_shots.erase(player_shots.begin() + ptrdiff_t(i));
                 continue;
             }
-            const int zone = hit_boss_zone(s.x + 18.0f, s.y + 18.0f);
+            float sw = 32.0f, sh = 32.0f;
+            const int wlv = std::clamp(s.weapon, 0, int(player_cfg.weapons.size()) - 1);
+            if (wlv >= 0 && !player_cfg.weapons[size_t(wlv)].frames.empty()) {
+                sw = float(player_cfg.weapons[size_t(wlv)].frames[0].w);
+                sh = float(player_cfg.weapons[size_t(wlv)].frames[0].h);
+            }
+            const int zone = hit_boss_zone(s.x, s.y, sw, sh);
             if (zone > 0) {
                 const int dmg = s.damage;
-                const float hx = s.x + 18.0f, hy = s.y + 18.0f;
+                const float hx = s.x + sw * 0.5f, hy = s.y + sh * 0.5f;
                 player_shots.erase(player_shots.begin() + ptrdiff_t(i));
                 damage_boss(dmg, hx, hy, false, zone, false);
                 if (phase != Phase::Playing) return;
@@ -2170,9 +2836,13 @@ struct Dc1ShootMinigame::Impl {
         }
         for (auto& sp : spawned_splits) player_shots.push_back(sp);
 
-        // Advance enemy bullets (gravity arcs + sine-wave notes) & check player hitbox
-        const float pcx = px + 32.0f;
-        const float pcy = py + 32.0f;
+        // Exact PC mhit.CRX boss body contact check (dcshoot2.exe 0x41df50)
+        if (player_touches_boss()) {
+            damage_player();
+            if (phase != Phase::Playing) return;
+        }
+
+        // Advance enemy bullets & check exact PC mhit.CRX player hitbox
         for (size_t i = 0; i < enemy_bullets.size();) {
             auto& b = enemy_bullets[i];
             b.vy += b.gravity * step;
@@ -2189,10 +2859,16 @@ struct Dc1ShootMinigame::Impl {
                 enemy_bullets.erase(enemy_bullets.begin() + ptrdiff_t(i));
                 continue;
             }
-            const float hit_r = b.radius + (suit_mode ? 24.0f : 11.0f);
-            const bool hit = (b.style == 5)
-                ? (std::abs(b.y - pcy) <= (suit_mode ? 34.0f : 22.0f) && pcx <= b.x + 300.0f && pcx >= b.x - 310.0f)
-                : (std::hypot(b.x - pcx, b.y - pcy) <= hit_r);
+            bool hit = false;
+            if (b.style == 5) {
+                hit = player_hits_rect(b.x - 310.0f, b.y - 24.0f, b.x + 300.0f, b.y + 24.0f);
+            } else if (b.style == 10) {
+                hit = player_hits_rect(b.x - 310.0f, b.y - 72.0f, b.x + 300.0f, b.y + 72.0f);
+            } else if (b.style == 9) {
+                hit = player_hits_rect(b.x - 20.0f, 0.0f, b.x + 20.0f, float(kNativeH));
+            } else {
+                hit = player_hits_circle(b.x, b.y, b.radius);
+            }
             if (hit) {
                 if (suit_mode) {
                     explosions.push_back({b.x, b.y, 0, 200, false});
@@ -2201,7 +2877,7 @@ struct Dc1ShootMinigame::Impl {
                         energy_f = std::min(float(max_power), energy_f + 3.0f);
                         power = int(std::lround(energy_f));
                     } else {
-                        bomb_charge = std::min(100, bomb_charge + 2);
+                        bomb_charge = std::min(100, bomb_charge + 3);
                     }
                     enemy_bullets.erase(enemy_bullets.begin() + ptrdiff_t(i));
                     continue;
@@ -2214,7 +2890,7 @@ struct Dc1ShootMinigame::Impl {
             ++i;
         }
 
-        // Advance items & check pickup
+        // Advance items & check exact 64x64 player vs 40x40 item pickup rect (ihit.CRX)
         for (size_t i = 0; i < items.size();) {
             auto& it = items[i];
             it.x += it.vx * step;
@@ -2224,7 +2900,9 @@ struct Dc1ShootMinigame::Impl {
                 items.erase(items.begin() + ptrdiff_t(i));
                 continue;
             }
-            if (std::hypot((it.x + 20.0f) - pcx, (it.y + 20.0f) - pcy) <= 38.0f) {
+            const bool picked = (it.x <= px + 60.0f && it.x + 40.0f >= px + 4.0f &&
+                                 it.y <= py + 60.0f && it.y + 40.0f >= py + 4.0f);
+            if (picked) {
                 apply_pickup(it.kind);
                 items.erase(items.begin() + ptrdiff_t(i));
                 continue;
@@ -2256,6 +2934,7 @@ struct Dc1ShootMinigame::Impl {
         ++items_collected;
         miharu_eat_ms = 750;
         queue_se(edition == Edition::AfterBanana1 ? 5 : 4);
+        if (edition == Edition::AfterBanana2) queue_char_voice(selected_char, 2);
         if (kind == 0) {
             if (weapon_level < 2) ++weapon_level;
             else score += 3000;
@@ -2277,17 +2956,18 @@ struct Dc1ShootMinigame::Impl {
 
         if (phase == Phase::Opening) {
             const float step = float(dt) / 16.6667f;
-            scroll_y -= 0.95f * step; // Authentic dcshoot.exe -1px/frame upward scroll!
+            scroll_y -= 0.95f * step;
             update_sakura_petals(dt, true);
-            const float total_h = float(std::size(kOpeningLinesJp)) * 38.0f + 80.0f;
+            const size_t line_cnt = (edition == Edition::AfterBanana1)
+                ? std::size(kOpeningLinesJp) : std::size(kAb2OpeningLinesJp);
+            const float total_h = float(line_cnt) * 38.0f + 80.0f;
             if (scroll_y < -total_h) enter_title();
             return;
         }
         if (phase == Phase::StageIntro) {
             phase_timer_ms = std::max(0, phase_timer_ms - int(dt));
-            const float total_intro = edition == Edition::AfterBanana1 ? 2200.0f : 1100.0f;
+            const float total_intro = 2100.0f;
             const float t = 1.0f - float(phase_timer_ms) / total_intro;
-            // Smooth ease-out boss slide-in from right during the final half of StageIntro
             const float slide_t = std::clamp((t - 0.35f) / 0.65f, 0.0f, 1.0f);
             const float ease = 1.0f - (1.0f - slide_t) * (1.0f - slide_t);
             boss_x = float(kNativeW + 10) + (boss_target_x - float(kNativeW + 10)) * ease;
@@ -2302,19 +2982,11 @@ struct Dc1ShootMinigame::Impl {
             timeover_vx += 0.55f * step;
             phase_timer_ms = std::max(0, phase_timer_ms - int(dt));
             if (phase_timer_ms == 0 || px > float(kNativeW + 80)) {
-                if (stage_index + 1 < stage_count()) {
-                    start_stage(stage_index + 1);
-                } else {
-                    record_ranking();
-                    scroll_y = 480.0f;
-                    phase = Phase::Victory;
-                    phase_timer_ms = 400;
-                    trigger_fade(280);
-                }
+                advance_after_stage_finish();
             }
             return;
         }
-        if (phase == Phase::Victory && edition == Edition::AfterBanana1) {
+        if (phase == Phase::Victory) {
             const float step = float(dt) / 16.6667f;
             scroll_y = std::max(-480.0f, scroll_y - 0.85f * step);
             update_sakura_petals(dt, true);
@@ -2360,14 +3032,25 @@ struct Dc1ShootMinigame::Impl {
             return;
         }
         if (menu_cursor == 0) {
-            phase = Phase::CharSelect;
-            menu_cursor = selected_char;
+            enter_difficulty_select();
         } else if (menu_cursor == 1) {
-            phase = Phase::Ranking;
+            open_ranking_view(0);
         } else {
             queue_bgm_stop();
             phase = Phase::Finished;
         }
+    }
+
+    void advance_from_difficulty() {
+        queue_se(edition == Edition::AfterBanana1 ? 2 : 1);
+        if (edition == Edition::AfterBanana1) {
+            start_new_run();
+            return;
+        }
+        phase = Phase::CharSelect;
+        menu_cursor = selected_char;
+        trigger_fade(180);
+        queue_char_voice(selected_char, 1);
     }
 
     void handle_difficulty_tap(int x, int y) {
@@ -2383,8 +3066,7 @@ struct Dc1ShootMinigame::Impl {
             return;
         }
         if (kBtnMenuOk.contains(x, y)) {
-            queue_se(2);
-            start_new_run();
+            advance_from_difficulty();
             return;
         }
         if (kBtnMenuX.contains(x, y) || kBtnLeftBack.contains(x, y)) {
@@ -2396,8 +3078,7 @@ struct Dc1ShootMinigame::Impl {
             const ScreenRect r{to_screen_x(56), to_screen_y(float(86 + i * 68)), to_screen_size(528), to_screen_size(58)};
             if (!r.contains(x, y)) continue;
             if (int(difficulty) == i) {
-                queue_se(2);
-                start_new_run();
+                advance_from_difficulty();
             } else {
                 difficulty = Difficulty(i);
                 queue_se(0);
@@ -2408,11 +3089,11 @@ struct Dc1ShootMinigame::Impl {
 
     void retry_after_gameover() {
         finalize_pending_ranking_default();
-        if (edition == Edition::AfterBanana1 && diff_spec().reset_to_stage1) {
+        if (diff_spec().reset_to_stage1) {
             start_new_run();
             return;
         }
-        lives = (edition == Edition::AfterBanana1) ? diff_spec().lives : player_cfg.lives;
+        lives = diff_spec().lives;
         start_stage(stage_index);
     }
 
@@ -2435,15 +3116,20 @@ struct Dc1ShootMinigame::Impl {
             }
             if (kBtnMenuX.contains(x, y)) {
                 queue_se(edition == Edition::AfterBanana1 ? 2 : 1);
-                if (edition == Edition::AfterBanana1) phase = Phase::Ranking;
+                if (edition == Edition::AfterBanana1) open_ranking_view(0);
                 else { queue_bgm_stop(); phase = Phase::Finished; }
                 return true;
             }
             return false;
         }
-        if (phase == Phase::Ranking && kBtnMenuX.contains(x, y)) {
-            enter_title();
-            return true;
+        if (phase == Phase::Ranking) {
+            if (kBtnMenuUp.contains(x, y)) { scroll_ranking(-1); return true; }
+            if (kBtnMenuDown.contains(x, y)) { scroll_ranking(1); return true; }
+            if (kBtnMenuX.contains(x, y) || kBtnLeftBack.contains(x, y)) {
+                enter_title();
+                return true;
+            }
+            return false;
         }
         if (phase == Phase::GameOver && phase_timer_ms <= 0) {
             if (pending_rank_active && kBtnMenuDown.contains(x, y)) {
@@ -2588,7 +3274,7 @@ struct Dc1ShootMinigame::Impl {
             const ScreenRect rank_hint{to_screen_x(300), to_screen_y(442), to_screen_size(340), to_screen_size(38)};
             if (rank_hint.contains(x, y)) {
                 queue_se(2);
-                phase = Phase::Ranking;
+                open_ranking_view(0);
                 return;
             }
         }
@@ -2599,46 +3285,87 @@ struct Dc1ShootMinigame::Impl {
         }
     }
 
+    void select_character(int idx) {
+        selected_char = (idx % 3 + 3) % 3;
+        queue_se(0);
+        queue_char_voice(selected_char, 1);
+    }
+
+    void enter_partner_select() {
+        phase = Phase::PartnerSelect;
+        trigger_fade(180);
+        queue_se(1);
+        queue_partner_voice(selected_partner, false);
+    }
+
+    void select_partner(int idx) {
+        selected_partner = (idx % 3 + 3) % 3;
+        queue_se(0);
+        queue_partner_voice(selected_partner, false);
+    }
+
+    void confirm_partner_select() {
+        queue_se(1);
+        queue_partner_voice(selected_partner, false);
+        start_new_run();
+    }
+
+    void toggle_char_costume() {
+        const int c = std::clamp(selected_char, 0, 2);
+        selected_alt_costume[c] = !selected_alt_costume[c];
+        queue_se(0);
+        queue_char_voice(c, selected_alt_costume[c] ? 3 : 1);
+    }
+
     void handle_select_tap(int x, int y) {
-        if (kBtnLeftBack.contains(x, y) || kBtnMenuX.contains(x, y)) {
-            if (phase == Phase::PartnerSelect) phase = Phase::CharSelect;
-            else enter_title();
+        if (kBtnMenuX.contains(x, y)) {
+            queue_se(0);
+            if (phase == Phase::PartnerSelect) {
+                phase = Phase::CharSelect;
+                queue_char_voice(selected_char, 1);
+            } else {
+                enter_difficulty_select();
+            }
             return;
         }
         if (phase == Phase::CharSelect) {
-            for (int i = 0; i < 3; ++i) {
-                const ScreenRect r{to_screen_x(48), to_screen_y(96 + i * 116), to_screen_size(544), to_screen_size(104)};
-                if (!r.contains(x, y)) continue;
-                if (selected_char == i) {
-                    phase = Phase::PartnerSelect;
-                    queue_se(1);
-                } else {
-                    selected_char = i;
-                    queue_se(0);
-                }
+            if (kBtnLeftBack.contains(x, y)) { toggle_char_costume(); return; }
+            if (kBtnMenuUp.contains(x, y)) { select_character(selected_char + 2); return; }
+            if (kBtnMenuDown.contains(x, y)) { select_character(selected_char + 1); return; }
+            if (kBtnMenuOk.contains(x, y)) { enter_partner_select(); return; }
+            // Authentic PC yellow arrow tap (left arrow when Costume 0, right arrow when Costume 1)
+            const int sel_y = 84 + selected_char * 114;
+            const ScreenRect arrow_l{to_screen_x(2), to_screen_y(float(sel_y + 16)), to_screen_size(46), to_screen_size(72)};
+            const ScreenRect arrow_r{to_screen_x(592), to_screen_y(float(sel_y + 16)), to_screen_size(46), to_screen_size(72)};
+            if ((!selected_alt_costume[selected_char] && arrow_l.contains(x, y)) ||
+                (selected_alt_costume[selected_char] && arrow_r.contains(x, y))) {
+                toggle_char_costume();
                 return;
             }
-            if (kBtnMenuOk.contains(x, y)) {
-                phase = Phase::PartnerSelect;
-                queue_se(1);
+            for (int i = 0; i < 3; ++i) {
+                const ScreenRect r{to_screen_x(48), to_screen_y(float(84 + i * 114)), to_screen_size(544), to_screen_size(104)};
+                if (!r.contains(x, y)) continue;
+                if (selected_char == i) enter_partner_select();
+                else select_character(i);
+                return;
             }
             return;
         }
+        if (kBtnLeftBack.contains(x, y)) {
+            queue_se(0);
+            phase = Phase::CharSelect;
+            queue_char_voice(selected_char, 1);
+            return;
+        }
+        if (kBtnMenuUp.contains(x, y)) { select_partner(selected_partner + 2); return; }
+        if (kBtnMenuDown.contains(x, y)) { select_partner(selected_partner + 1); return; }
+        if (kBtnMenuOk.contains(x, y)) { confirm_partner_select(); return; }
         for (int i = 0; i < 3; ++i) {
-            const ScreenRect r{to_screen_x(float(132 + i * 130)), to_screen_y(168), to_screen_size(116), to_screen_size(170)};
+            const ScreenRect r{to_screen_x(float(132 + i * 130)), to_screen_y(146), to_screen_size(116), to_screen_size(170)};
             if (!r.contains(x, y)) continue;
-            if (selected_partner == i) {
-                start_new_run();
-                queue_se(1);
-            } else {
-                selected_partner = i;
-                queue_se(0);
-            }
+            if (selected_partner == i) confirm_partner_select();
+            else select_partner(i);
             return;
-        }
-        if (kBtnMenuOk.contains(x, y)) {
-            start_new_run();
-            queue_se(1);
         }
     }
 
@@ -2673,20 +3400,70 @@ struct Dc1ShootMinigame::Impl {
         if (btns[3].contains(x, y)) { queue_bgm_stop(); phase = Phase::Finished; }
     }
 
+    void enter_stage_select() {
+        route_cursor = 0;
+        phase = Phase::StageSelect;
+        phase_timer_ms = 0;
+        trigger_fade(200);
+        queue_bgm("music/05.pcm");
+    }
+
+    void confirm_stage_select() {
+        const auto& ex = kAb2StageExtras[size_t(std::clamp(stage_index, 0, 13))];
+        const int next_st = (route_cursor == 0) ? ex.next_up : ex.next_down;
+        if (next_st < 0) {
+            advance_after_stage_finish();
+            return;
+        }
+        route_col = std::min(4, route_col + 1);
+        route_row = std::clamp(route_row + (route_cursor == 0 ? 0 : 1), 0, route_col);
+        route_path_rows[route_col] = route_row;
+        queue_se(1);
+        start_stage(next_st);
+    }
+
+    void advance_after_stage_finish() {
+        cleared_stages_mask |= (1u << std::clamp(stage_index, 0, 13));
+        if (edition == Edition::AfterBanana2) {
+            const auto& ex = kAb2StageExtras[size_t(std::clamp(stage_index, 0, 13))];
+            if (ex.next_up >= 0 && ex.next_down >= 0 && route_col < 4) {
+                enter_stage_select();
+                return;
+            }
+        } else if (stage_index + 1 < stage_count()) {
+            start_stage(stage_index + 1);
+            return;
+        }
+        record_ranking();
+        scroll_y = 480.0f;
+        seed_sakura_petals(20);
+        phase = Phase::Victory;
+        phase_timer_ms = 400;
+        trigger_fade(280);
+    }
+
+    void handle_stage_select_tap(int x, int y) {
+        if (kBtnMenuUp.contains(x, y)) { route_cursor = 0; queue_se(0); return; }
+        if (kBtnMenuDown.contains(x, y)) { route_cursor = 1; queue_se(0); return; }
+        if (kBtnMenuOk.contains(x, y)) { confirm_stage_select(); return; }
+        const ScreenRect up_r{to_screen_x(416), to_screen_y(76), to_screen_size(216), to_screen_size(164)};
+        const ScreenRect dn_r{to_screen_x(416), to_screen_y(282), to_screen_size(216), to_screen_size(164)};
+        if (up_r.contains(x, y)) {
+            if (route_cursor == 0) confirm_stage_select();
+            else { route_cursor = 0; queue_se(0); }
+            return;
+        }
+        if (dn_r.contains(x, y)) {
+            if (route_cursor == 1) confirm_stage_select();
+            else { route_cursor = 1; queue_se(0); }
+        }
+    }
+
     void handle_end_tap(int x, int y) {
         if (phase_timer_ms > 0) return;
         if (handle_right_menu_pad(x, y)) return;
         if (phase == Phase::StageClear) {
-            if (stage_index + 1 < stage_count()) {
-                start_stage(stage_index + 1);
-            } else {
-                record_ranking();
-                scroll_y = 480.0f;
-                seed_sakura_petals(20);
-                phase = Phase::Victory;
-                phase_timer_ms = 400;
-                trigger_fade(280);
-            }
+            advance_after_stage_finish();
             return;
         }
         if (phase == Phase::GameOver) {
@@ -2746,7 +3523,7 @@ struct Dc1ShootMinigame::Impl {
             }
             if (action == 2) {
                 if (x >= kPlayX && x < kPlayX + kPlayW && pointer_down && dragging_player) {
-                    const float partner_mul = (edition == Edition::AfterBanana2 && selected_partner == 0) ? 1.18f : 1.0f;
+                    const float partner_mul = (edition == Edition::AfterBanana2 && selected_partner == 0) ? 1.50f : 1.0f;
                     const float suit_mul = suit_mode ? 0.72f : 1.0f;
                     px += (float(x - last_ptr_x) / kScale) * partner_mul * suit_mul;
                     py += (float(y - last_ptr_y) / kScale) * partner_mul * suit_mul;
@@ -2793,6 +3570,7 @@ struct Dc1ShootMinigame::Impl {
         if (phase == Phase::Title) { handle_title_tap(x, y); return; }
         if (phase == Phase::DifficultySelect) { handle_difficulty_tap(x, y); return; }
         if (phase == Phase::CharSelect || phase == Phase::PartnerSelect) { handle_select_tap(x, y); return; }
+        if (phase == Phase::StageSelect) { handle_stage_select_tap(x, y); return; }
         if (phase == Phase::Paused) { handle_paused_tap(x, y); return; }
         if (phase == Phase::NameEntry) { handle_name_entry_tap(x, y); return; }
         handle_end_tap(x, y);
@@ -2822,7 +3600,7 @@ struct Dc1ShootMinigame::Impl {
             constexpr int kDiffCount = int(kDifficultySpecs.size());
             if (k == K::Up || k == K::Left) difficulty = Difficulty((int(difficulty) + kDiffCount - 1) % kDiffCount);
             else if (k == K::Down || k == K::Right) difficulty = Difficulty((int(difficulty) + 1) % kDiffCount);
-            else if (k == K::Accept) { queue_se(2); start_new_run(); }
+            else if (k == K::Accept) advance_from_difficulty();
             else if (k == K::Cancel) enter_title();
             return;
         }
@@ -2832,22 +3610,29 @@ struct Dc1ShootMinigame::Impl {
             if (k == K::Up) menu_cursor = (menu_cursor + count - 1) % count;
             else if (k == K::Down) menu_cursor = (menu_cursor + 1) % count;
             else if (k == K::Accept) confirm_title_selection();
-            else if (k == K::Next && edition == Edition::AfterBanana1) phase = Phase::Ranking;
+            else if (k == K::Next && edition == Edition::AfterBanana1) open_ranking_view(0);
             else if (k == K::Cancel) { queue_bgm_stop(); phase = Phase::Finished; }
             return;
         }
         if (phase == Phase::CharSelect) {
-            if (k == K::Up || k == K::Left) selected_char = (selected_char + 2) % 3;
-            else if (k == K::Down || k == K::Right) selected_char = (selected_char + 1) % 3;
-            else if (k == K::Accept) phase = Phase::PartnerSelect;
-            else if (k == K::Cancel) enter_title();
+            if (k == K::Up) select_character(selected_char + 2);
+            else if (k == K::Down) select_character(selected_char + 1);
+            else if (k == K::Left || k == K::Right) toggle_char_costume();
+            else if (k == K::Accept) enter_partner_select();
+            else if (k == K::Cancel) enter_difficulty_select();
             return;
         }
         if (phase == Phase::PartnerSelect) {
-            if (k == K::Up || k == K::Left) selected_partner = (selected_partner + 2) % 3;
-            else if (k == K::Down || k == K::Right) selected_partner = (selected_partner + 1) % 3;
-            else if (k == K::Accept) start_new_run();
-            else if (k == K::Cancel) phase = Phase::CharSelect;
+            if (k == K::Up || k == K::Left) select_partner(selected_partner + 2);
+            else if (k == K::Down || k == K::Right) select_partner(selected_partner + 1);
+            else if (k == K::Accept) confirm_partner_select();
+            else if (k == K::Cancel) { phase = Phase::CharSelect; queue_char_voice(selected_char, 1); }
+            return;
+        }
+        if (phase == Phase::StageSelect) {
+            if (k == K::Up || k == K::Left) { route_cursor = 0; queue_se(0); }
+            else if (k == K::Down || k == K::Right) { route_cursor = 1; queue_se(0); }
+            else if (k == K::Accept) confirm_stage_select();
             return;
         }
         if (phase == Phase::Playing || phase == Phase::StageIntro) {
@@ -2880,7 +3665,11 @@ struct Dc1ShootMinigame::Impl {
             return;
         }
         if (phase == Phase::Ranking) {
-            if (k == K::Cancel || k == K::Accept) enter_title();
+            if (k == K::Up) scroll_ranking(-1);
+            else if (k == K::Down) scroll_ranking(1);
+            else if (k == K::Previous) scroll_ranking(-kRankingVisibleRows);
+            else if (k == K::Next) scroll_ranking(kRankingVisibleRows);
+            else if (k == K::Cancel || k == K::Accept) enter_title();
             return;
         }
         if (phase_timer_ms > 0) return;
@@ -2933,14 +3722,31 @@ struct Dc1ShootMinigame::Impl {
         if (phase == Phase::DifficultySelect) {
             draw_panel_button(font, frame, kBtnMenuUp, "UP", "", false, 38, 48, 84);
             draw_panel_button(font, frame, kBtnMenuDown, "DOWN", "", false, 38, 48, 84);
-            draw_panel_button(font, frame, kBtnMenuOk, dc1_ui_start(), "", true, 54, 126, 84);
+            draw_panel_button(font, frame, kBtnMenuOk,
+                              edition == Edition::AfterBanana1 ? dc1_ui_start() : dc1_ui_next(), "", true, 54, 126, 84);
             draw_panel_button(font, frame, kBtnMenuX, dc1_ui_back(), "", false, 64, 72, 118);
             return;
         }
         if (phase == Phase::CharSelect || phase == Phase::PartnerSelect) {
+            const bool is_partner = (phase == Phase::PartnerSelect);
+            if (!is_partner) {
+                const bool alt = selected_alt_costume[std::clamp(selected_char, 0, 2)];
+                draw_panel_button(font, frame, kBtnLeftBack,
+                                  dc1_tr("衣装切替", "OUTFIT", "KOSTUM"),
+                                  alt ? dc1_tr("別衣装", "ALT", "ASLI/ALT") : dc1_tr("通常", "NORMAL", "NORMAL"),
+                                  alt, 168, 112, 26);
+            }
+            draw_panel_button(font, frame, kBtnMenuUp, is_partner ? "LEFT" : "UP", "", false, 38, 48, 84);
+            draw_panel_button(font, frame, kBtnMenuDown, is_partner ? "RIGHT" : "DOWN", "", false, 38, 48, 84);
             draw_panel_button(font, frame, kBtnMenuOk,
-                              phase == Phase::CharSelect ? dc1_ui_next() : dc1_ui_start(), "", true, 54, 126, 84);
+                              is_partner ? dc1_ui_start() : dc1_ui_next(), "", true, 54, 126, 84);
             draw_panel_button(font, frame, kBtnMenuX, dc1_ui_back(), "", false, 64, 72, 118);
+            return;
+        }
+        if (phase == Phase::StageSelect) {
+            draw_panel_button(font, frame, kBtnMenuUp, "UP", "", route_cursor == 0, 38, 66, 128);
+            draw_panel_button(font, frame, kBtnMenuDown, "DOWN", "", route_cursor == 1, 38, 66, 128);
+            draw_panel_button(font, frame, kBtnMenuOk, dc1_ui_start(), "", true, 54, 126, 84);
             return;
         }
         if (phase == Phase::NameEntry) {
@@ -2949,7 +3755,20 @@ struct Dc1ShootMinigame::Impl {
             return;
         }
         if (phase == Phase::Ranking) {
+            const int total = int(rankings.size());
+            const int max_scroll = std::max(0, total - kRankingVisibleRows);
+            const bool can_up = (ranking_scroll > 0);
+            const bool can_down = (ranking_scroll < max_scroll);
+            draw_panel_button(font, frame, kBtnMenuUp, "UP", "", can_up,
+                              can_up ? 48 : 28, can_up ? 86 : 34, can_up ? 156 : 56);
+            draw_panel_button(font, frame, kBtnMenuDown, "DOWN", "", can_down,
+                              can_down ? 48 : 28, can_down ? 86 : 34, can_down ? 156 : 56);
             draw_panel_button(font, frame, kBtnMenuX, dc1_ui_back(), "", false, 64, 72, 118);
+            const int first_row = total > 0 ? (ranking_scroll + 1) : 0;
+            const int last_row = std::min(total, ranking_scroll + kRankingVisibleRows);
+            draw_text_centered(font, frame,
+                               "#" + std::to_string(first_row) + "-" + std::to_string(last_row) + " / " + std::to_string(total),
+                               kBtnMenuUp.x + kBtnMenuUp.w / 2, kBtnMenuOk.y + 24, 17.0f, 0xFFE680);
             return;
         }
         if (phase == Phase::GameOver) {
@@ -2969,26 +3788,33 @@ struct Dc1ShootMinigame::Impl {
 
         if (phase != Phase::Playing && phase != Phase::StageIntro &&
             phase != Phase::Paused && phase != Phase::TimeOver) return;
-        draw_text(font, frame, "STAGE " + std::to_string(stage_index + 1) + "/" + std::to_string(stage_count()),
-                  14, 244, 17.0f, 0xCFE4FF);
-        if (edition == Edition::AfterBanana1) {
-            static constexpr const char* kDiffTags[5] = {"V.EASY", "EASY", "NORMAL", "HARD", "V.HARD"};
-            const char* diff_tag = kDiffTags[std::clamp(int(difficulty), 0, 4)];
-            draw_text(font, frame, diff_tag, 14, 270, 16.0f, 0xFFE680);
-            char mul_buf[32];
-            std::snprintf(mul_buf, sizeof(mul_buf), "ATK x%.2f", player_dmg_multiplier());
-            draw_text(font, frame, mul_buf, 14, 294, 15.0f, 0xA8F0C6);
-            std::snprintf(mul_buf, sizeof(mul_buf), "ENM x%.2f", enemy_hp_multiplier());
-            draw_text(font, frame, mul_buf, 14, 316, 15.0f, 0xFFAEAE);
-        } else {
-            draw_text(font, frame, kCharNames[selected_char], 14, 276, 17.0f, 0xFFFFFF);
-            draw_text(font, frame, std::string("+ ") + kPartnerNames[selected_partner], 14, 302, 16.0f, 0xA8F0C6);
+        const std::string st_lbl = (edition == Edition::AfterBanana2)
+            ? ("STAGE " + std::to_string(route_col + 1) + "/5")
+            : ("STAGE " + std::to_string(stage_index + 1) + "/" + std::to_string(stage_count()));
+        draw_text(font, frame, st_lbl, 14, 240, 17.0f, 0xCFE4FF);
+        static constexpr const char* kDiffTags[5] = {"V.EASY", "EASY", "NORMAL", "HARD", "V.HARD"};
+        const char* diff_tag = kDiffTags[std::clamp(int(difficulty), 0, 4)];
+        draw_text(font, frame, diff_tag, 14, 264, 15.5f, 0xFFE680);
+        char mul_buf[32];
+        std::snprintf(mul_buf, sizeof(mul_buf), "ATK x%.2f", player_dmg_multiplier());
+        draw_text(font, frame, mul_buf, 14, 286, 14.5f, 0xA8F0C6);
+        std::snprintf(mul_buf, sizeof(mul_buf), "ENM x%.2f", enemy_hp_multiplier());
+        draw_text(font, frame, mul_buf, 14, 306, 14.5f, 0xFFAEAE);
+        if (edition == Edition::AfterBanana2) {
+            draw_text(font, frame, std::string(kCharNames[selected_char]) + "+" + kPartnerNames[selected_partner],
+                      14, 326, 13.5f, 0xDCE8FF);
         }
 
         const char* wpn_names[3] = {"LV1 BANANA", "LV2 CHOCO", "LV3 BUNCH"};
-        draw_text(font, frame, edition == Edition::AfterBanana1 ? wpn_names[std::clamp(weapon_level, 0, 2)]
-                                                                : ("WPN LV " + std::to_string(weapon_level + 1)),
-                  14, 348, 16.0f, 0xFFD27D);
+        const char* ab2_wpn[3][3] = {
+            {"LV1 BANANA", "LV2 CHOCO", "LV3 BUNCH"},
+            {"LV1 IKURA", "LV2 SALMON", "LV3 ONIGIRI"},
+            {"LV1 MOCHI", "LV2 SENBEI", "LV3 DORAYAKI"},
+        };
+        const int wl = std::clamp(weapon_level, 0, 2);
+        const char* wlbl = (edition == Edition::AfterBanana1)
+            ? wpn_names[wl] : ab2_wpn[std::clamp(selected_char, 0, 2)][wl];
+        draw_text(font, frame, wlbl, 14, 348, 15.5f, 0xFFD27D);
 
         // Live damage accumulation readout (left panel)
         fill_rect(frame, 10, 384, 140, 108, 18, 24, 46, 235);
@@ -3008,10 +3834,10 @@ struct Dc1ShootMinigame::Impl {
         draw_panel_button(font, frame, kBtnPause, dc1_ui_pause_btn(), "", phase == Phase::Paused, 56, 70, 120);
         const bool ready = can_trigger_special();
         std::string sp_sub;
-        if (edition == Edition::AfterBanana1) {
+        if (edition == Edition::AfterBanana1 || selected_partner != 2) {
             sp_sub = (power >= 200) ? "READY x2" : (power >= 100 ? "READY" : (std::to_string(power) + "/100"));
         } else {
-            sp_sub = sp_stock > 0 ? ("x" + std::to_string(sp_stock)) : (std::to_string(bomb_charge) + "%");
+            sp_sub = "x" + std::to_string(sp_stock);
         }
         draw_panel_button(font, frame, kBtnSp, edition == Edition::AfterBanana1 ? "SP SHARK" : "BOMB",
                           sp_sub, ready, ready ? 196 : 58, ready ? 58 : 62, ready ? 132 : 96);
@@ -3049,9 +3875,10 @@ struct Dc1ShootMinigame::Impl {
     }
 
     void draw_sakura_petals(std::vector<uint8_t>& frame, uint8_t alpha = 235) const {
+        const Dc1ShootRect* tbl = (edition == Edition::AfterBanana1) ? kFix1Sakura : kFix1Sakura2;
         for (const auto& p : sakura_petals) {
             if (fix1.valid()) {
-                blit_native(frame, fix1, kFix1Sakura[p.frame & 3], p.x, p.y, alpha);
+                blit_native(frame, fix1, tbl[p.frame & 3], p.x, p.y, alpha);
             } else {
                 fill_rect(frame, to_screen_x(p.x), to_screen_y(p.y), 14, 14, 255, 175, 205, alpha);
             }
@@ -3066,26 +3893,45 @@ struct Dc1ShootMinigame::Impl {
         } else {
             fill_rect(frame, kPlayX, kPlayY, kPlayW, kPlayH, 28, 38, 72);
         }
-        fill_rect(frame, kPlayX, kPlayY, kPlayW, kPlayH, 10, 12, 26, 118);
+
+        // Authentic After Banana 2 log00.bon multi-CG progression synced to story scroll!
+        if (edition == Edition::AfterBanana2) {
+            const float prog = std::clamp((480.0f - scroll_y) / 1380.0f, 0.0f, 1.0f);
+            if (prog < 0.16f) {
+                if (opening_cgs[0].valid()) blit_native(frame, opening_cgs[0], {0, 0, opening_cgs[0].w, opening_cgs[0].h}, 0, 82, 235);
+            } else if (prog < 0.34f) {
+                if (opening_cgs[1].valid()) blit_native(frame, opening_cgs[1], {0, 0, opening_cgs[1].w, opening_cgs[1].h}, 0, 82, 235);
+            } else if (prog < 0.66f) {
+                if (opening_cgs[2].valid()) blit_native(frame, opening_cgs[2], {0, 0, opening_cgs[2].w, opening_cgs[2].h}, 0, 82, 235);
+                if (prog >= 0.44f && opening_cgs[3].valid()) blit_native(frame, opening_cgs[3], {0, 0, opening_cgs[3].w, opening_cgs[3].h}, 0, 82, 240);
+                if (prog >= 0.54f && opening_cgs[4].valid()) blit_native(frame, opening_cgs[4], {0, 0, opening_cgs[4].w, opening_cgs[4].h}, 438, 82, 240);
+            } else {
+                if (opening_cgs[5].valid()) blit_native(frame, opening_cgs[5], {0, 0, opening_cgs[5].w, opening_cgs[5].h}, 0, 82, 235);
+                if (prog >= 0.74f && opening_cgs[6].valid()) blit_native(frame, opening_cgs[6], {0, 0, opening_cgs[6].w, opening_cgs[6].h}, 0, 82, 240);
+                if (prog >= 0.82f && opening_cgs[7].valid()) blit_native(frame, opening_cgs[7], {0, 0, opening_cgs[7].w, opening_cgs[7].h}, 320, 82, 240);
+            }
+        }
+
+        fill_rect(frame, kPlayX, kPlayY, kPlayW, kPlayH, 10, 12, 26, 122);
         draw_sakura_petals(frame, 210);
 
         const int cx = kPlayX + kPlayW / 2;
         const dc4::Language active_lang = dc4::get_language();
-        const char16_t* const* lines = kOpeningLinesJp;
-        size_t line_count = std::size(kOpeningLinesJp);
+        const char16_t* const* lines = (edition == Edition::AfterBanana1) ? kOpeningLinesJp : kAb2OpeningLinesJp;
+        size_t line_count = (edition == Edition::AfterBanana1) ? std::size(kOpeningLinesJp) : std::size(kAb2OpeningLinesJp);
         if (active_lang == dc4::Language::Indonesian) {
-            lines = kOpeningLinesId;
-            line_count = std::size(kOpeningLinesId);
+            lines = (edition == Edition::AfterBanana1) ? kOpeningLinesId : kAb2OpeningLinesId;
+            line_count = (edition == Edition::AfterBanana1) ? std::size(kOpeningLinesId) : std::size(kAb2OpeningLinesId);
         } else if (active_lang == dc4::Language::English) {
-            lines = kOpeningLinesEn;
-            line_count = std::size(kOpeningLinesEn);
+            lines = (edition == Edition::AfterBanana1) ? kOpeningLinesEn : kAb2OpeningLinesEn;
+            line_count = (edition == Edition::AfterBanana1) ? std::size(kOpeningLinesEn) : std::size(kAb2OpeningLinesEn);
         }
         for (size_t i = 0; i < line_count; ++i) {
             const float ly = scroll_y + float(i) * 38.0f;
             if (ly < -40.0f || ly > float(kNativeH) + 12.0f) continue;
             const std::u16string line(lines[i]);
             if (line.empty()) continue;
-            draw_u16_centered_shadow(font, frame, line, cx, to_screen_y(ly), 26.0f, 0xFFFFFF);
+            draw_u16_centered_shadow(font, frame, line, cx, to_screen_y(ly), 25.0f, 0xFFFFFF);
         }
         fill_rect(frame, kPlayX, kScreenH - 42, kPlayW, 42, 8, 12, 24, 185);
         draw_text_centered(font, frame, dc1_tr("画面タップまたはスキップでタイトルへ",
@@ -3102,11 +3948,14 @@ struct Dc1ShootMinigame::Impl {
         const int cx = kPlayX + kPlayW / 2;
         draw_text_centered(font, frame, dc1_tr("難易度選択", "SELECT DIFFICULTY", "PILIH TINGKAT KESULITAN"),
                            cx, to_screen_y(18), 30.0f, 0xFFE66D);
-        draw_text_centered(font, frame, dc1_tr(
-                           "美春の攻撃力・敵倍率・残機ルールを選択（ステージごとに段階上昇）",
-                           "Choose Player DMG, Enemy multiplier & lives rule (stages scale 1.00x - 1.35x)",
-                           "Pilih multiplier DMG, musuh & aturan nyawa (tiap stage juga naik bertahap)"),
-                           cx, to_screen_y(54), 16.5f, 0xCFE4FF);
+        const std::string sub = (edition == Edition::AfterBanana1)
+            ? dc1_tr("美春の攻撃力・敵倍率・残機ルールを選択（ステージごとに段階上昇）",
+                     "Choose Player DMG, Enemy multiplier & lives rule (stages scale 1.00x - 1.35x)",
+                     "Pilih multiplier DMG, musuh & aturan nyawa (tiap stage juga naik bertahap)")
+            : dc1_tr("攻撃力・敵倍率・残機ルールを選択（全14ステージ：x1.00〜x1.65上昇）",
+                     "Choose Player DMG, Enemy multiplier & lives rule (14 stages scale 1.00x - 1.65x)",
+                     "Pilih multiplier DMG, musuh & aturan nyawa (14 stage naik 1.00x - 1.65x)");
+        draw_text_centered(font, frame, sub, cx, to_screen_y(54), 16.5f, 0xCFE4FF);
 
         for (int i = 0; i < int(kDifficultySpecs.size()); ++i) {
             const auto& sp = kDifficultySpecs[size_t(i)];
@@ -3128,11 +3977,14 @@ struct Dc1ShootMinigame::Impl {
                                 r.x + r.w - 20, r.y + 14, 17.0f, 0x7CFFB2);
             }
         }
-        draw_text_centered(font, frame, dc1_tr(
-                           "ステージ倍率: St1 x1.00 | St2 x1.08 | St3 x1.16 | St4 x1.25 | St5 x1.35",
-                           "Stage Scaling: St1 x1.00 | St2 x1.08 | St3 x1.16 | St4 x1.25 | St5 x1.35",
-                           "Stage Scaling: St1 x1.00 | St2 x1.08 | St3 x1.16 | St4 x1.25 | St5 x1.35"),
-                           cx, to_screen_y(438), 16.0f, 0x9FD2FF);
+        const std::string foot = (edition == Edition::AfterBanana1)
+            ? dc1_tr("ステージ倍率: St1 x1.00 | St2 x1.08 | St3 x1.16 | St4 x1.25 | St5 x1.35",
+                     "Stage Scaling: St1 x1.00 | St2 x1.08 | St3 x1.16 | St4 x1.25 | St5 x1.35",
+                     "Stage Scaling: St1 x1.00 | St2 x1.08 | St3 x1.16 | St4 x1.25 | St5 x1.35")
+            : dc1_tr("ステージ倍率: St01 x1.00 -> St07 x1.25 -> St14 ラスボス x1.65",
+                     "Stage Scaling: St01 x1.00 -> St07 x1.25 -> St14 Final Boss x1.65",
+                     "Stage Scaling: St01 x1.00 -> St07 x1.25 -> St14 Final Boss x1.65");
+        draw_text_centered(font, frame, foot, cx, to_screen_y(438), 16.0f, 0x9FD2FF);
     }
 
     void draw_title(const FontRenderer* font, std::vector<uint8_t>& frame) const {
@@ -3152,9 +4004,12 @@ struct Dc1ShootMinigame::Impl {
         }
         if (title_text.valid() && edition == Edition::AfterBanana2) {
             const int row_h = title_text.h / 6;
+            const float bounce = std::sin(float(anim_clock_ms) * 0.012f) * 2.5f;
             for (int i = 0; i < 3; ++i) {
-                const int row = (menu_cursor == i) ? i : (i + 3);
-                blit_native(frame, title_text, {0, row * row_h, title_text.w, row_h}, 95, float(258 + i * 72));
+                const bool sel = (menu_cursor == i);
+                const int row = sel ? i : (i + 3);
+                const float by = float(252 + i * 72) + (sel ? bounce : 0.0f);
+                blit_native(frame, title_text, {0, row * row_h, title_text.w, row_h}, 95, by);
             }
             return;
         }
@@ -3169,36 +4024,163 @@ struct Dc1ShootMinigame::Impl {
     }
 
     void draw_select(const FontRenderer* font, std::vector<uint8_t>& frame) const {
+        const int cx = kPlayX + kPlayW / 2;
         if (phase == Phase::CharSelect) {
             if (select_bg.valid()) blit_native(frame, select_bg, {0, 0, select_bg.w, select_bg.h}, 0, 0);
             else fill_rect(frame, kPlayX, kPlayY, kPlayW, kPlayH, 28, 38, 72);
+            const int anim_off = ((anim_clock_ms / 260) % 2 == 0) ? 0 : 1;
             for (int i = 0; i < 3; ++i) {
-                const int y = 96 + i * 116;
+                const int y = 84 + i * 114;
+                const bool sel = (selected_char == i);
+                const bool alt = selected_alt_costume[i];
                 if (select_sheet.valid()) {
-                    const int row = (selected_char == i) ? 1 : 0;
+                    // select_00.CRX: row 0=unselected, rows 1..2=Normal costume, rows 3..4=Alt outfit (init03..05.bon)!
+                    const int row = sel ? ((alt ? 3 : 1) + anim_off) : 0;
                     blit_native(frame, select_sheet, {i * 544, row * 104, 544, 104}, 48, float(y));
                 } else {
                     const ScreenRect r{to_screen_x(48), to_screen_y(float(y)), to_screen_size(544), to_screen_size(104)};
-                    draw_panel_button(font, frame, r, kCharNames[i], "", selected_char == i, 64, 90, 148);
+                    draw_panel_button(font, frame, r, kCharNames[i], alt ? "ALT" : "", sel, 64, 90, 148);
+                }
+                if (sel && select_arrows.valid()) {
+                    // Authentic PC yellow arrow from select_ex.CRX (64x43): left half=◀ (Costume 0), right half=▶ (Costume 1)
+                    const float bob = std::sin(float(anim_clock_ms) * 0.014f) * 3.0f;
+                    if (!alt) blit_native(frame, select_arrows, {0, 0, 32, 43}, 8.0f + bob, float(y + 30));
+                    else blit_native(frame, select_arrows, {32, 0, 32, 43}, 598.0f - bob, float(y + 30));
                 }
             }
+            static constexpr const char* kCharDescJp[6] = {
+                "天枷美春（白バンド）：Lv1 バナナ -> Lv2 チョコ -> Lv3 3方向バナナ  [◀▶衣装切替]",
+                "紫和泉子（着ぐるみ）：Lv1 イクラ連射 -> Lv2 巨大シャケ -> Lv3 4方向おにぎり  [◀▶衣装切替]",
+                "芳乃さくら（マント）：Lv1 高速モチ -> Lv2 2方向せんべい -> Lv3 3方向どら焼き  [◀▶衣装切替]",
+                "天枷美春（緑バンド）：Lv1 バナナ -> Lv2 チョコ -> Lv3 3方向バナナ  [◀▶衣装切替]",
+                "紫和泉子（私服衣装）：Lv1 イクラ連射 -> Lv2 巨大シャケ -> Lv3 4方向おにぎり  [◀▶衣装切替]",
+                "芳乃さくら（制服）：Lv1 高速モチ -> Lv2 2方向せんべい -> Lv3 3方向どら焼き  [◀▶衣装切替]",
+            };
+            static constexpr const char* kCharDescEn[6] = {
+                "Miharu (White Band): Banana -> Choco -> 3-Way Bunch  [Tap arrow / OUTFIT to switch]",
+                "Izumiko (Bear Mascot): Twin Roe -> Giant Salmon -> 4-Way Onigiri  [Tap arrow / OUTFIT]",
+                "Sakura (Magic Cape): Fast Mochi -> 2-Way Senbei -> 3-Way Dorayaki  [Tap arrow / OUTFIT]",
+                "Miharu (Green Band): Banana -> Choco -> 3-Way Bunch  [Tap arrow / OUTFIT to switch]",
+                "Izumiko (Original Outfit): Twin Roe -> Giant Salmon -> 4-Way Onigiri  [Tap arrow / OUTFIT]",
+                "Sakura (School Uniform): Fast Mochi -> 2-Way Senbei -> 3-Way Dorayaki  [Tap arrow / OUTFIT]",
+            };
+            static constexpr const char* kCharDescId[6] = {
+                "Miharu (Bando Putih): Pisang -> Choco -> 3-Arah  [Ketuk panah / KOSTUM untuk ganti]",
+                "Izumiko (Maskot Beruang): Telur Salmon -> Salmon -> Onigiri 4-Arah  [Ketuk panah / KOSTUM]",
+                "Sakura (Jubah Sihir): Mochi -> Senbei 2-Arah -> Dorayaki 3-Arah  [Ketuk panah / KOSTUM]",
+                "Miharu (Bando Hijau): Pisang -> Choco -> 3-Arah  [Ketuk panah / KOSTUM untuk ganti]",
+                "Izumiko (Outfit Asli): Telur Salmon -> Salmon -> Onigiri 4-Arah  [Ketuk panah / KOSTUM]",
+                "Sakura (Seragam): Mochi -> Senbei 2-Arah -> Dorayaki 3-Arah  [Ketuk panah / KOSTUM]",
+            };
+            const int cv = current_char_variant();
+            fill_rect(frame, kPlayX + 20, kScreenH - 66, kPlayW - 40, 52, 12, 18, 40, 224);
+            stroke_rect(frame, kPlayX + 20, kScreenH - 66, kPlayW - 40, 52, 255, 224, 110, 2);
+            draw_text_centered(font, frame, dc1_tr(kCharDescJp[cv], kCharDescEn[cv], kCharDescId[cv]),
+                               cx, kScreenH - 52, 17.5f, 0xFFE680);
             return;
         }
 
         if (partner_bg.valid()) blit_native(frame, partner_bg, {0, 0, partner_bg.w, partner_bg.h}, 0, 0);
         else fill_rect(frame, kPlayX, kPlayY, kPlayW, kPlayH, 32, 42, 78);
         if (partner_sheet.valid()) {
-            // Exact PC layout: 3 partner portraits in the middle (y=168), DATAFILE card at bottom (y=342).
             for (int i = 0; i < 3; ++i) {
                 const int col = (selected_partner == i) ? (i + 3) : i;
-                blit_native(frame, partner_sheet, {col * 104, 312, 104, 168}, float(132 + i * 130), 168);
+                blit_native(frame, partner_sheet, {col * 104, 312, 104, 168}, float(132 + i * 130), 146);
             }
-            blit_native(frame, partner_sheet, {0, selected_partner * 104, 544, 104}, 46, 342);
-            return;
+            blit_native(frame, partner_sheet, {0, selected_partner * 104, 544, 104}, 46, 322);
+        } else {
+            for (int i = 0; i < 3; ++i) {
+                const ScreenRect r{to_screen_x(float(132 + i * 130)), to_screen_y(146), to_screen_size(116), to_screen_size(170)};
+                draw_panel_button(font, frame, r, kPartnerNames[i], "", selected_partner == i, 68, 92, 148);
+            }
         }
-        for (int i = 0; i < 3; ++i) {
-            const ScreenRect r{to_screen_x(float(132 + i * 130)), to_screen_y(168), to_screen_size(116), to_screen_size(170)};
-            draw_panel_button(font, frame, r, kPartnerNames[i], "", selected_partner == i, 68, 92, 148);
+        static constexpr const char* kPartnerDescJp[3] = {
+            "杉並：移動速度 +50% ＆ スコア +25%  |  BOMB：全弾消去＋大スコアボム",
+            "暦先生：攻撃力 +30%  |  BOMB：永続攻撃力UP(+1)＋ボス特大ダメージ",
+            "ともちゃん＆みっくん：各ステージBOMB3個  |  BOMB：3秒無敵＋超連射モード",
+        };
+        static constexpr const char* kPartnerDescEn[3] = {
+            "Suginami: +50% Speed & +25% Score  |  BOMB: Full Bullet Clear + Score Burst",
+            "Koyomi: +30% ATK Passive  |  BOMB: Permanent +1 ATK Boost & Heavy Boss Strike",
+            "Tomomiku: 3 Bombs/Stage  |  BOMB: Bullet Clear + 3.2s Invincibility + Hyper Fire",
+        };
+        static constexpr const char* kPartnerDescId[3] = {
+            "Suginami: Speed +50% & Skor +25%  |  BOMB: Hapus Peluru + Bonus Skor Besar",
+            "Koyomi: Pasif ATK +30%  |  BOMB: Buff ATK Permanen (+1) & Damage Boss Besar",
+            "Tomomiku: 3 Bomb/Stage  |  BOMB: Hapus Peluru + Kebal 3,2 dtk + Tembakan Cepat",
+        };
+        const int sp = std::clamp(selected_partner, 0, 2);
+        fill_rect(frame, kPlayX + 20, kScreenH - 64, kPlayW - 40, 50, 12, 18, 40, 226);
+        stroke_rect(frame, kPlayX + 20, kScreenH - 64, kPlayW - 40, 50, 126, 232, 178, 2);
+        draw_text_centered(font, frame, dc1_tr(kPartnerDescJp[sp], kPartnerDescEn[sp], kPartnerDescId[sp]),
+                           cx, kScreenH - 50, 17.5f, 0xA8F0C6);
+    }
+
+    void draw_stage_select(const FontRenderer* font, std::vector<uint8_t>& frame) const {
+        const int sc = std::clamp(selected_char, 0, 2);
+        if (stage_sel_bgs[sc].valid()) {
+            blit_native(frame, stage_sel_bgs[sc], {0, 0, stage_sel_bgs[sc].w, stage_sel_bgs[sc].h}, 0, 0);
+        } else {
+            fill_rect(frame, kPlayX, kPlayY, kPlayW, kPlayH, 28, 42, 82);
+        }
+
+        // Top-left flying character sprite (just like PC f_016.png!)
+        if (player_sheet.valid() && !player_cfg.body_frames.empty()) {
+            const int fly_cnt = std::min(2, int(player_cfg.body_frames.size()));
+            const size_t fi = size_t((anim_clock_ms / 200) % fly_cnt);
+            const float bob = std::sin(float(anim_clock_ms) * 0.008f) * 4.0f;
+            blit_native(frame, player_sheet, player_cfg.body_frames[fi], 64.0f, 96.0f + bob);
+        }
+
+        const auto draw_stage_card = [&](int st_idx, float gx, float gy, bool silhouette, bool dimmed) {
+            const auto& ex = kAb2StageExtras[size_t(std::clamp(st_idx, 0, 13))];
+            if (stage_sel_cards.valid()) {
+                const int sx = ex.select_col_pair * 400 + (silhouette ? 200 : 0);
+                const int sy = ex.select_row * 150;
+                blit_native(frame, stage_sel_cards, {sx, sy, 200, 150}, gx, gy);
+                if (dimmed) blit_native(frame, stage_sel_cards, {600, 900, 200, 150}, gx, gy, 155);
+                blit_native(frame, stage_sel_cards, {400, 900, 200, 150}, gx, gy);
+            } else {
+                const ScreenRect r{to_screen_x(gx), to_screen_y(gy), to_screen_size(200), to_screen_size(150)};
+                draw_panel_button(font, frame, r, dc1_tr(ex.name_jp, ex.name_en, ex.name_id), "", !dimmed, 48, 72, 132);
+            }
+        };
+
+        // Mid-left: Current cleared stage card (full color!)
+        draw_stage_card(stage_index, 32.0f, 192.0f, false, false);
+
+        // Center: Darius-style Pyramid Route Map (root_select1 base + root_select4 red path + root_select2 white choice!)
+        const float map_x = 248.0f, map_y = 184.0f;
+        if (root_sel_base.valid()) blit_native(frame, root_sel_base, {0, 0, 160, 160}, map_x, map_y);
+        if (root_sel_red.valid()) {
+            for (int c = 0; c <= route_col; ++c) {
+                const Dc1ShootRect cell = route_pyramid_cell(c, route_path_rows[c]);
+                blit_native(frame, root_sel_red, cell, map_x + float(cell.x), map_y + float(cell.y));
+            }
+        }
+        if (root_sel_hi.valid() && route_col < 4) {
+            const int next_r = std::clamp(route_row + (route_cursor == 0 ? 0 : 1), 0, route_col + 1);
+            const Dc1ShootRect cell = route_pyramid_cell(route_col + 1, next_r);
+            blit_native(frame, root_sel_hi, cell, map_x + float(cell.x), map_y + float(cell.y));
+        }
+
+        // Right: UP & DOWN branching preview cards (active card slides left & bright, inactive slides right & dimmed!)
+        const auto& cur_ex = kAb2StageExtras[size_t(std::clamp(stage_index, 0, 13))];
+        const int branches[2] = {cur_ex.next_up, cur_ex.next_down};
+        const float card_y[2] = {80.0f, 286.0f};
+        for (int b = 0; b < 2; ++b) {
+            if (branches[b] < 0) continue;
+            const bool active = (route_cursor == b);
+            const bool seen = ((cleared_stages_mask & (1u << branches[b])) != 0u);
+            const float gx = active ? 420.0f : 514.0f;
+            draw_stage_card(branches[b], gx, card_y[b], !seen, !active);
+            const auto& bex = kAb2StageExtras[size_t(branches[b])];
+            if (active) {
+                fill_rect(frame, to_screen_x(gx), to_screen_y(card_y[b] + 152.0f), to_screen_size(200), 30, 12, 18, 40, 224);
+                stroke_rect(frame, to_screen_x(gx), to_screen_y(card_y[b] + 152.0f), to_screen_size(200), 30, 255, 224, 110, 2);
+                draw_text_centered(font, frame, dc1_tr(bex.name_jp, bex.name_en, bex.name_id),
+                                   to_screen_x(gx + 100.0f), to_screen_y(card_y[b] + 155.0f), 15.0f, 0xFFE680);
+            }
         }
     }
 
@@ -3262,7 +4244,7 @@ struct Dc1ShootMinigame::Impl {
             }
         }
 
-        // Player sprite (Banana Suit / Eating Banana / Normal flying; blink when invulnerable)
+        // Player sprite (Shield Suit / Eating Item / Normal flying; blink when invulnerable)
         const bool show_suit = suit_mode || (sp_active_ms > 0 && edition == Edition::AfterBanana2);
         const bool blink_hide = player_invuln_ms > 0 && !show_suit && ((player_invuln_ms / 80) % 2 == 0);
         if (!blink_hide) {
@@ -3272,8 +4254,15 @@ struct Dc1ShootMinigame::Impl {
             } else if (edition == Edition::AfterBanana1 && miharu_eat_ms > 0 && player_sheet.valid()) {
                 const size_t fi = size_t((player_anim_ms / player_cfg.anim_ms) % 2);
                 blit_native(frame, player_sheet, kMiharuEatFrames[fi], px, py);
+            } else if (edition == Edition::AfterBanana2 && miharu_eat_ms > 0 &&
+                       player_sheet.valid() && player_cfg.body_frames.size() >= 4) {
+                // init00..05.bon stores fly frames in indices 0..1 and eating frames in indices 2..3 (p_gpos 0,3..0,4)
+                const size_t fi = 2u + size_t((player_anim_ms / player_cfg.anim_ms) % 2);
+                blit_native(frame, player_sheet, player_cfg.body_frames[fi], px, py);
             } else if (player_sheet.valid() && !player_cfg.body_frames.empty()) {
-                const size_t fi = size_t((player_anim_ms / player_cfg.anim_ms) % int(player_cfg.body_frames.size()));
+                const int fly_count = (edition == Edition::AfterBanana2 && player_cfg.body_frames.size() >= 2)
+                    ? 2 : int(player_cfg.body_frames.size());
+                const size_t fi = size_t((player_anim_ms / player_cfg.anim_ms) % fly_count);
                 blit_native(frame, player_sheet, player_cfg.body_frames[fi], px, py);
             } else {
                 fill_rect(frame, to_screen_x(px), to_screen_y(py), 64, 64,
@@ -3281,27 +4270,35 @@ struct Dc1ShootMinigame::Impl {
             }
         }
 
-        // Telegraphed laser aim warning line + pulsing charge ring before Bell/Star/Sakura laser fires
+        // Telegraphed laser / mega-beam / vertical lightning aim warning line
         if (laser_charge_ms > 0) {
-            const int ly = to_screen_y(laser_charge_y);
             const uint8_t pulse = uint8_t(110 + ((anim_clock_ms / 40) % 2) * 110);
-            fill_rect(frame, kPlayX, ly - 3, to_screen_x(boss_x + 40.0f) - kPlayX, 6, 130, 220, 255, pulse);
-            if (fix1.valid()) {
-                const int ri = (anim_clock_ms / 90) % 3;
-                blit_scaled(frame, fix1, kSpRings[ri], to_screen_x(boss_x + 12.0f) - 48, ly - 48, 96, 96, pulse);
+            if (edition == Edition::AfterBanana2 && laser_lightning) {
+                const int lx = to_screen_x(laser_lightning_x);
+                fill_rect(frame, lx - 14, 0, 28, kPlayH, 120, 255, 160, pulse / 2);
+                fill_rect(frame, lx - 3, 0, 6, kPlayH, 210, 255, 220, pulse);
+            } else {
+                const int ly = to_screen_y(laser_charge_y);
+                const int half_h = (edition == Edition::AfterBanana2 && laser_mega) ? 18 : 3;
+                const uint8_t cr = (edition == Edition::AfterBanana2 && laser_mega) ? 255 : 130;
+                const uint8_t cg = (edition == Edition::AfterBanana2 && laser_mega) ? 150 : 220;
+                fill_rect(frame, kPlayX, ly - half_h, to_screen_x(boss_x + 40.0f) - kPlayX, half_h * 2, cr, cg, 255, pulse);
+                if (fix1.valid()) {
+                    const int ri = (anim_clock_ms / 90) % 3;
+                    blit_scaled(frame, fix1, kSpRings[ri], to_screen_x(boss_x + 12.0f) - 48, ly - 48, 96, 96, pulse);
+                }
             }
         }
 
-        // Enemy bullets (authentic unclipped sprites from tama.CRX, fix1.CRX rings, & stage giant props!)
+        // Enemy bullets (authentic unclipped sprites from tama.CRX / stage/common.CRX, fix1.CRX rings & stage props!)
         for (const auto& b : enemy_bullets) {
-            if (edition == Edition::AfterBanana1 && b.style == 8 && stage_art.prop.valid()) {
-                // Giant throwable stage prop (Dictionary Book / Giant Fist / Giant Sakura Branch)
-                const float prop_scale = (stage_index == 0) ? 0.42f : 0.68f;
+            if (b.style == 8 && stage_art.prop.valid()) {
+                const float prop_scale = (edition == Edition::AfterBanana1 && stage_index == 0) ? 0.42f : 0.62f;
                 const int dw = to_screen_size(float(stage_art.prop.w) * prop_scale);
                 const int dh = to_screen_size(float(stage_art.prop.h) * prop_scale);
                 blit_scaled(frame, stage_art.prop, {0, 0, stage_art.prop.w, stage_art.prop.h},
                             to_screen_x(b.x) - dw / 2, to_screen_y(b.y) - dh / 2, dw, dh);
-            } else if (edition == Edition::AfterBanana1 && b.style == 7 && fix1.valid()) {
+            } else if (b.style == 7 && fix1.valid()) {
                 const Dc1ShootRect sr = kSpRings[(b.anim_ms / 110) % 3];
                 const int sz = to_screen_size(52.0f);
                 blit_scaled(frame, fix1, sr, to_screen_x(b.x) - sz / 2, to_screen_y(b.y) - sz / 2, sz, sz);
@@ -3315,24 +4312,25 @@ struct Dc1ShootMinigame::Impl {
                 else if (b.style == 6) sr = kTamaBlossoms[(b.anim_ms / 110) % 4];
                 blit_native(frame, tama, sr, b.x - float(sr.w) * 0.5f, b.y - float(sr.h) * 0.5f);
             } else if (tama.valid() && edition == Edition::AfterBanana2) {
-                Dc1ShootRect sr = kCommonBlossoms[(b.anim_ms / 110) % 4];
+                Dc1ShootRect sr = kCommonPetals[(b.anim_ms / 110) % 4];
                 if (b.style == 1) sr = kCommonNotes[(b.anim_ms / 130) % 3];
-                else if (b.style == 2 || b.style == 3) sr = kTamaPetals[(b.anim_ms / 100) % 4];
                 else if (b.style == 4) sr = kCommonOrb;
-                else if (b.style == 5) sr = kTamaLaser;
-                if (b.style == 5 && stage_index >= 12) sr = kCommonMegaBeam;
+                else if (b.style == 5) sr = kCommonBlueBeam[(b.anim_ms / 70) % 2];
+                else if (b.style == 6) sr = kCommonBlossoms[(b.anim_ms / 110) % 4];
+                else if (b.style == 9) sr = kCommonLightning;
+                else if (b.style == 10) sr = kCommonMegaBeam[(b.anim_ms / 80) % 2];
                 blit_native(frame, tama, sr, b.x - float(sr.w) * 0.5f, b.y - float(sr.h) * 0.5f);
             } else {
                 const int rad = to_screen_size(b.radius);
-                const uint8_t cr = b.style == 5 ? 110 : 255;
-                const uint8_t cg = b.style == 1 ? 230 : (b.style == 5 ? 210 : 120);
-                const uint8_t cb = b.style == 5 ? 255 : 190;
+                const uint8_t cr = (b.style == 5 || b.style == 9) ? 110 : 255;
+                const uint8_t cg = b.style == 1 ? 230 : (b.style == 9 ? 255 : (b.style == 5 ? 210 : 120));
+                const uint8_t cb = (b.style == 5 || b.style == 10) ? 255 : 190;
                 fill_rect(frame, to_screen_x(b.x) - rad, to_screen_y(b.y) - rad, rad * 2, rad * 2, cr, cg, cb);
                 stroke_rect(frame, to_screen_x(b.x) - rad, to_screen_y(b.y) - rad, rad * 2, rad * 2, 255, 255, 255, 2);
             }
         }
 
-        // Explosions
+        // Explosions & After Banana 2 comic impact burst ("ガン!") on weakpoint crits
         for (const auto& ex : explosions) {
             const int fi = std::clamp((ex.elapsed_ms * 5) / std::max(1, ex.duration_ms), 0, 4);
             if (fix1.valid()) {
@@ -3343,6 +4341,10 @@ struct Dc1ShootMinigame::Impl {
                 const int sz = ex.big ? 96 : 36;
                 fill_rect(frame, to_screen_x(ex.x) - sz / 2, to_screen_y(ex.y) - sz / 2, sz, sz, 255, 190, 64, 210);
             }
+        }
+        if (edition == Edition::AfterBanana2 && impact_burst_ms > 0 && fix1.valid()) {
+            const Dc1ShootRect ir = kFix1Impact2[(impact_burst_ms / 90) % 2];
+            blit_native(frame, fix1, ir, impact_burst_x - float(ir.w) * 0.5f, impact_burst_y - float(ir.h) * 0.5f, 240);
         }
 
         // Floating damage popups (shows exact hit/crit/SP damage calculation in real time)
@@ -3373,7 +4375,7 @@ struct Dc1ShootMinigame::Impl {
             }
         }
 
-        // StageIntro: swirling sakura petals + exact unclipped PC warning banner!
+        // StageIntro: swirling sakura petals + exact unclipped PC warning banner (+ WEAKPOINT diagram!)
         if (phase == Phase::StageIntro) {
             draw_sakura_petals(frame, 240);
             if (edition == Edition::AfterBanana1 && fix2.valid()) {
@@ -3381,9 +4383,25 @@ struct Dc1ShootMinigame::Impl {
                 blit_native(frame, fix2, {0, 528, 100, 64}, 88, 268);
                 blit_native(frame, fix2, {456, std::clamp(stage_index, 0, 4) * 80, 216, 80}, 182, 252);
                 blit_native(frame, fix2, {288, 528, 168, 64}, 392, 268);
+            } else if (edition == Edition::AfterBanana2 && fix2.valid()) {
+                const auto& ex = kAb2StageExtras[size_t(std::clamp(stage_index, 0, 13))];
+                blit_native(frame, fix2, kFix2Ab2Header, 44, 118);
+                blit_native(frame, fix2, ex.fix2_name, 52, 206);
+                blit_native(frame, fix2, kFix2Ab2Suffix, 232, 224);
+                // Authentic PC transparent WEAKPOINT diagram on the right (matching PC f_024.png!)
+                blit_native(frame, fix2, kFix2Ab2WeakHdr, 472, 126, 225);
+                const float ws = std::min(156.0f / float(ex.fix2_weakpoint.w), 178.0f / float(ex.fix2_weakpoint.h));
+                const int dw = to_screen_size(float(ex.fix2_weakpoint.w) * ws);
+                const int dh = to_screen_size(float(ex.fix2_weakpoint.h) * ws);
+                blit_scaled(frame, fix2, ex.fix2_weakpoint,
+                            to_screen_x(521) - dw / 2, to_screen_y(246) - dh / 2, dw, dh, 210);
+                draw_text_centered(font, frame, dc1_tr(ex.name_jp, ex.name_en, ex.name_id),
+                                   kPlayX + kPlayW / 2, to_screen_y(366), 24.0f, 0xFFE680);
             } else {
-                draw_text_centered(font, frame, current_stage_meta().name,
-                                   kPlayX + kPlayW / 2, to_screen_y(204), 32.0f, 0xFFE680);
+                const auto& ex = kAb2StageExtras[size_t(std::clamp(stage_index, 0, 13))];
+                const std::string lbl = (edition == Edition::AfterBanana2)
+                    ? dc1_tr(ex.name_jp, ex.name_en, ex.name_id) : std::string(current_stage_meta().name);
+                draw_text_centered(font, frame, lbl, kPlayX + kPlayW / 2, to_screen_y(204), 30.0f, 0xFFE680);
             }
         }
 
@@ -3411,30 +4429,37 @@ struct Dc1ShootMinigame::Impl {
                 blit_native(frame, fix1, {668, 64, 72, 32}, 456, 4);
                 draw_digits_fix1(frame, stage_time_ms, 5, 532, 4, true);
             } else {
-                blit_native(frame, fix1, {344, 0, 84, 30}, 442, 4);
-                draw_digits_fix1(frame, stage_time_ms, 5, 526, 4, true);
+                blit_native(frame, fix1, {344, 0, 84, 30}, 372, 4);
+                draw_digits_fix1(frame, stage_time_ms, 5, 458, 4, true);
             }
         } else {
             draw_text(font, frame, "SCORE " + std::to_string(score), to_screen_x(12), to_screen_y(8), 22.0f, 0xFFE680);
             draw_text(font, frame, "TIME " + std::to_string(stage_time_ms), to_screen_x(490), to_screen_y(8), 22.0f, 0x88FF99);
         }
 
-        // Banana / character life icons & Shoot 2 partner portrait at bottom-left
-        if (edition == Edition::AfterBanana2 && partner_hud.valid()) {
-            const Dc1ShootRect p_rects[3] = {{0, 0, 96, 96}, {96, 0, 96, 96}, {192, 0, 128, 96}};
-            const auto& pr = p_rects[std::clamp(selected_partner, 0, 2)];
-            blit_native(frame, partner_hud, pr, 6, 384);
+        // Banana / character life icons & Shoot 2 green partner ring + unclipped partner.CRX portrait
+        if (edition == Edition::AfterBanana2) {
+            if (fix1.valid()) blit_native(frame, fix1, kFix1PartnerRing2, 0, 392);
+            if (partner_hud.valid()) {
+                // Exact PC dcshoot2.exe 0x407966..0x4079f0: (0,384), 88x96; Tomomiku cheering frame at col 3 (x=264)
+                const int col = (selected_partner == 2 && partner_flash_ms > 0) ? 3 : std::clamp(selected_partner, 0, 2);
+                blit_native(frame, partner_hud, {col * 88, 0, 88, 96}, 0, 384);
+            }
         }
-        if (edition == Edition::AfterBanana1 && diff_spec().infinite_lives) {
-            if (fix1.valid()) blit_native(frame, fix1, {0, 64, 32, 32}, 14.0f, 424.0f);
-            draw_text(font, frame, dc1_tr("× 無限", "x INF", "x INF"), to_screen_x(52.0f), to_screen_y(428.0f), 24.0f, 0xFFE66D);
+        if (diff_spec().infinite_lives) {
+            const int icon_y = edition == Edition::AfterBanana1 ? 64 : 32;
+            const int icon_x = (edition == Edition::AfterBanana2 ? selected_char * 32 : 0);
+            const float lx = edition == Edition::AfterBanana2 ? 104.0f : 14.0f;
+            const float ly = edition == Edition::AfterBanana2 ? 398.0f : 424.0f;
+            if (fix1.valid()) blit_native(frame, fix1, {icon_x, icon_y, 32, 32}, lx, ly);
+            draw_text(font, frame, dc1_tr("× 無限", "x INF", "x INF"), to_screen_x(lx + 38.0f), to_screen_y(ly + 4.0f), 22.0f, 0xFFE66D);
         } else {
             for (int i = 0; i < lives; ++i) {
                 if (fix1.valid()) {
                     const int icon_y = edition == Edition::AfterBanana1 ? 64 : 32;
                     const int icon_x = (edition == Edition::AfterBanana2 ? selected_char * 32 : 0);
                     const float lx = edition == Edition::AfterBanana2 ? float(104 + i * 32) : float(14 + i * 34);
-                    const float ly = edition == Edition::AfterBanana2 ? 406.0f : 424.0f;
+                    const float ly = edition == Edition::AfterBanana2 ? 398.0f : 424.0f;
                     blit_native(frame, fix1, {icon_x, icon_y, 32, 32}, lx, ly);
                 } else {
                     fill_rect(frame, to_screen_x(float(14 + i * 28)), to_screen_y(428), 22, 22, 255, 224, 60);
@@ -3442,13 +4467,36 @@ struct Dc1ShootMinigame::Impl {
             }
         }
 
-        // Enemy HP bar at bottom-right (exact verified fix1.CRX rects: y=616..642 frame, y=664..671 orange fill)
-        const int hp_x = to_screen_x(330), hp_y = to_screen_y(418), hp_w = to_screen_size(292), hp_h = to_screen_size(14);
+        // Enemy HP bar & Top-Right PC Boss Bomb Stagger Gauge (exact dcshoot2.exe 0x4075b5..0x40779c coordinates!)
         if (edition == Edition::AfterBanana1 && fix1.valid()) {
             blit_native(frame, fix1, {480, 616, 319, 27}, 318, 408);
             const int fill_w = (290 * boss_hp) / std::max(1, boss_max_hp);
             if (fill_w > 0) blit_native(frame, fix1, {480, 664, fill_w, 8}, 336, 424);
+        } else if (edition == Edition::AfterBanana2 && fix1.valid()) {
+            // Exact PC alignment (dcshoot2.exe & PC screenshot): Boss HP bar & Top-Right Boss Bomb Gauge
+            // appear once combat starts (hidden during StageIntro!), with BombFrame at y=10 so its left arm
+            // (y=10+26=36) joins Boss HP frame (y=36) 100% flush and Bomb icon sits tucked at top-right (y=-6)!
+            if (phase != Phase::StageIntro) {
+                blit_native(frame, fix1, kFix1BossHpFrame2, 8, 36);
+                const int fill_w = (512 * boss_hp) / std::max(1, boss_max_hp);
+                if (fill_w > 0) blit_native(frame, fix1, {0, 696, fill_w, 10}, 12, 40);
+
+                const float bomb_frac = std::clamp(boss_bomb_gauge / 160.0f, 0.0f, 1.0f);
+                const int fill_h = int(std::lround(float(kFix1BombFill2.h) * bomb_frac));
+                if (fill_h > 0) {
+                    const int sy = kFix1BombFill2.y + (kFix1BombFill2.h - fill_h);
+                    blit_native(frame, fix1, {kFix1BombFill2.x, sy, 84, fill_h},
+                                536.0f, float(46 + (kFix1BombFill2.h - fill_h)));
+                }
+                blit_native(frame, fix1, kFix1BombFrame2, 528, 10);
+                const int bf = (anim_clock_ms / 100) % 2;
+                blit_native(frame, fix1, kFix1BombIcon2[bf], 552, -6);
+                if (boss_bomb_detonated) {
+                    blit_native(frame, fix1, kFix1BombSpark2[bf], 536, -6, 235);
+                }
+            }
         } else {
+            const int hp_x = to_screen_x(330), hp_y = to_screen_y(418), hp_w = to_screen_size(292), hp_h = to_screen_size(14);
             fill_rect(frame, hp_x, hp_y, hp_w, hp_h, 42, 16, 24, 215);
             const int fill_hp = (hp_w * boss_hp) / std::max(1, boss_max_hp);
             fill_rect(frame, hp_x, hp_y, fill_hp, hp_h, 255, 132, 48);
@@ -3456,7 +4504,7 @@ struct Dc1ShootMinigame::Impl {
             draw_text(font, frame, "ENEMY", hp_x, hp_y - 22, 16.0f, 0xFF5A5A);
         }
 
-        // Power / Skill Energy gauge (PC 0..200: exact rows y=34..61 frame, y=41..49 blue, y=32..49 red)
+        // Power / Support Bomb Energy gauge (exact dcshoot2.exe 0x40786b..0x40794f: x=96, y=432, 0..200)
         if (edition == Edition::AfterBanana1 && fix1.valid()) {
             blit_native(frame, fix1, {0, 34, 248, 28}, 382, 442);
             const int clamped_pw = std::clamp(power, 0, 200);
@@ -3473,6 +4521,15 @@ struct Dc1ShootMinigame::Impl {
                 const int red_w = std::min(100, clamped_pw - 100);
                 blit_native(frame, fix1, {620, 32, red_w, 18}, 498.0f, 447.0f);
             }
+        } else if (edition == Edition::AfterBanana2 && fix1.valid()) {
+            // Exact PC Shoot 2 Power Frame {0,728,268,36} at (96,432) + yellow-green fill {0,706,256,20} (0..200)
+            const int clamped_pw = std::clamp(power, 0, 200);
+            const bool max_blink = (clamped_pw >= 200) && ((anim_clock_ms / 500) % 2 == 0);
+            const int fill_pw = (248 * clamped_pw) / 200;
+            if (fill_pw > 0) {
+                blit_native(frame, fix1, {0, 706, fill_pw, 18}, 98, 444, max_blink ? 185 : 255);
+            }
+            blit_native(frame, fix1, kFix1PowerFrame2, 96, 432);
         } else {
             const int pw_x = to_screen_x(104), pw_y = to_screen_y(448), pw_w = to_screen_size(240), pw_h = to_screen_size(18);
             fill_rect(frame, pw_x, pw_y, pw_w, pw_h, 24, 28, 48, 215);
@@ -3500,47 +4557,89 @@ struct Dc1ShootMinigame::Impl {
         }
 
         const int lx = card_x + 38;
-        draw_text(font, frame, dc1_help_tr(help_lang, "1. 目的と武器", "1. GOAL & WEAPONS", "1. TUJUAN & SENJATA"),
-                  lx, card_y + 92, 20.0f, 0xFFE66D);
-        draw_text(font, frame, dc1_help_tr(help_lang,
-            "全5ステージのボスを撃破しよう。弱点を狙うと高スコア＆クリティカル！",
-            "Defeat all 5 bosses (Nemu, Moe, Kotori, Mako, Sakura). Hit weak spots!",
-            "Kalahkan 5 boss (Nemu, Moe, Kotori, Mako, Sakura). Bidik titik lemah!"),
-            lx, card_y + 124, 17.0f, 0xFFFFFF);
-        draw_text(font, frame, dc1_help_tr(help_lang,
-            "武器：Lv1 バナナ -> Lv2 チョコバナナ -> Lv3 3方向バナナ（うたまるから入手）",
-            "Weapons: Lv1 Banana -> Lv2 Choco-Banana -> Lv3 3-Way Bunch (from Utamaru).",
-            "Senjata: Lv1 Pisang -> Lv2 Choco-Banana -> Lv3 Pisang 3-Arah (dari Utamaru)."),
-            lx, card_y + 154, 17.0f, 0x93C5FD);
+        if (edition == Edition::AfterBanana1) {
+            draw_text(font, frame, dc1_help_tr(help_lang, "1. 目的と武器", "1. GOAL & WEAPONS", "1. TUJUAN & SENJATA"),
+                      lx, card_y + 92, 20.0f, 0xFFE66D);
+            draw_text(font, frame, dc1_help_tr(help_lang,
+                "全5ステージのボスを撃破しよう。弱点を狙うと高スコア＆クリティカル！",
+                "Defeat all 5 bosses (Nemu, Moe, Kotori, Mako, Sakura). Hit weak spots!",
+                "Kalahkan 5 boss (Nemu, Moe, Kotori, Mako, Sakura). Bidik titik lemah!"),
+                lx, card_y + 124, 17.0f, 0xFFFFFF);
+            draw_text(font, frame, dc1_help_tr(help_lang,
+                "武器：Lv1 バナナ -> Lv2 チョコバナナ -> Lv3 3方向バナナ（うたまるから入手）",
+                "Weapons: Lv1 Banana -> Lv2 Choco-Banana -> Lv3 3-Way Bunch (from Utamaru).",
+                "Senjata: Lv1 Pisang -> Lv2 Choco-Banana -> Lv3 Pisang 3-Arah (dari Utamaru)."),
+                lx, card_y + 154, 17.0f, 0x93C5FD);
 
-        draw_text(font, frame, dc1_help_tr(help_lang, "2. 操作とスキルUI", "2. CONTROLS & SKILL UI", "2. KONTROL & SKILL UI"),
-                  lx, card_y + 204, 20.0f, 0xFFE66D);
-        draw_text(font, frame, dc1_help_tr(help_lang,
-            "・画面ドラッグで移動、FIRE長押しでマニュアル連射。",
-            "- Drag the playfield to move; hold FIRE to shoot manually.",
-            "- Geser layar tengah untuk bergerak; tahan FIRE untuk menembak manual."),
-            lx, card_y + 236, 17.0f, 0xFFFFFF);
-        draw_text(font, frame, dc1_help_tr(help_lang,
-            "・SP SHARK：エネルギー100消費（最大200）で弾消し＆500x大ダメージ！",
-            "- SP SHARK: costs 100 energy (max 200), clears bullets & deals 500x DMG!",
-            "- SP SHARK: butuh 100 energi (maks 200), hapus peluru & 500x DMG!"),
-            lx, card_y + 266, 17.0f, 0xFBBF24);
-        draw_text(font, frame, dc1_help_tr(help_lang,
-            "・BANANA：バナナ着ぐるみ変身（敵弾ガード・毎秒10エネルギー消費）。",
-            "- BANANA: guard suit (blocks bullets, drains 10 energy/sec).",
-            "- BANANA: kostum perisai (tangkis peluru, kuras 10 energi/detik)."),
-            lx, card_y + 296, 17.0f, 0x7CFFB2);
-        draw_text(font, frame, dc1_help_tr(help_lang,
-            "・難易度（ベリーイージー〜ベリーハード）とステージごとに倍率が変化します。",
-            "- 5 Difficulties (Very Easy - Very Hard) & each stage scale DMG/enemy rates.",
-            "- 5 Difficulty (Sangat Mudah - Sangat Sulit) & stage mengubah multiplier."),
-            lx, card_y + 326, 17.0f, 0xCFE4FF);
+            draw_text(font, frame, dc1_help_tr(help_lang, "2. 操作とスキルUI", "2. CONTROLS & SKILL UI", "2. KONTROL & SKILL UI"),
+                      lx, card_y + 204, 20.0f, 0xFFE66D);
+            draw_text(font, frame, dc1_help_tr(help_lang,
+                "・画面ドラッグで移動、FIRE長押しでマニュアル連射。",
+                "- Drag the playfield to move; hold FIRE to shoot manually.",
+                "- Geser layar tengah untuk bergerak; tahan FIRE untuk menembak manual."),
+                lx, card_y + 236, 17.0f, 0xFFFFFF);
+            draw_text(font, frame, dc1_help_tr(help_lang,
+                "・SP SHARK：エネルギー100消費（最大200）で弾消し＆500x大ダメージ！",
+                "- SP SHARK: costs 100 energy (max 200), clears bullets & deals 500x DMG!",
+                "- SP SHARK: butuh 100 energi (maks 200), hapus peluru & 500x DMG!"),
+                lx, card_y + 266, 17.0f, 0xFBBF24);
+            draw_text(font, frame, dc1_help_tr(help_lang,
+                "・BANANA：バナナ着ぐるみ変身（敵弾ガード・毎秒10エネルギー消費）。",
+                "- BANANA: guard suit (blocks bullets, drains 10 energy/sec).",
+                "- BANANA: kostum perisai (tangkis peluru, kuras 10 energi/detik)."),
+                lx, card_y + 296, 17.0f, 0x7CFFB2);
+            draw_text(font, frame, dc1_help_tr(help_lang,
+                "・難易度（ベリーイージー〜ベリーハード）とステージごとに倍率が変化します。",
+                "- 5 Difficulties (Very Easy - Very Hard) & each stage scale DMG/enemy rates.",
+                "- 5 Difficulty (Sangat Mudah - Sangat Sulit) & stage mengubah multiplier."),
+                lx, card_y + 326, 17.0f, 0xCFE4FF);
+            draw_text(font, frame, dc1_help_tr(help_lang,
+                "ヒント：ダメージを連続蓄積するとボスが怯んで泣きポーズになります！",
+                "TIP: High accumulated DMG staggers the boss into their flinch pose!",
+                "TIPS: Akumulasi DMG tinggi membuat boss menangis/terhenti sejenak!"),
+                lx, card_y + 382, 17.0f, 0x7CFFB2);
+        } else {
+            draw_text(font, frame, dc1_help_tr(help_lang, "1. 全14ステージ＆弱点システム", "1. 14 STAGES & WEAKPOINTS", "1. 14 STAGE & TITIK LEMAH"),
+                      lx, card_y + 92, 20.0f, 0xFFE66D);
+            draw_text(font, frame, dc1_help_tr(help_lang,
+                "美春・泉子・さくらから選択！開始前のWEAKPOINT図（緑=顔、赤=急所）を狙おう。",
+                "Pick Miharu, Izumiko, or Sakura! Aim for the WEAKPOINT (Green=Face, Red=Crit).",
+                "Pilih Miharu, Izumiko, atau Sakura! Bidik WEAKPOINT (Hijau=Wajah, Merah=Crit)."),
+                lx, card_y + 124, 16.5f, 0xFFFFFF);
+            draw_text(font, frame, dc1_help_tr(help_lang,
+                "うたまるが落とすアイテム：ウエポン(武器LvUP) / エネルギー / ボーナス(+5000)",
+                "Utamaru drops: Weapon (LvUP) / Energy (Power+Bomb) / Bonus (+5,000 pts).",
+                "Item Utamaru: Senjata (LvUP) / Energi (Power+Bomb) / Bonus (+5.000 poin)."),
+                lx, card_y + 154, 16.5f, 0x93C5FD);
 
-        draw_text(font, frame, dc1_help_tr(help_lang,
-            "ヒント：ダメージを連続蓄積するとボスが怯んで泣きポーズになります！",
-            "TIP: High accumulated DMG staggers the boss into their flinch pose!",
-            "TIPS: Akumulasi DMG tinggi membuat boss menangis/terhenti sejenak!"),
-            lx, card_y + 382, 17.0f, 0x7CFFB2);
+            draw_text(font, frame, dc1_help_tr(help_lang, "2. サポート＆BOMBスキル", "2. SUPPORT PARTNERS & BOMB", "2. SUPPORT & SKILL BOMB"),
+                      lx, card_y + 204, 20.0f, 0xFFE66D);
+            draw_text(font, frame, dc1_help_tr(help_lang,
+                "・杉並：移動+50%＆スコア+25%  |  暦先生：攻撃+30%＆BOMBで永続ATK強化",
+                "- Suginami: +50% Speed & +25% Score  |  Koyomi: +30% ATK & perm +1 ATK Bomb",
+                "- Suginami: Speed+50% & Skor+25%  |  Koyomi: ATK+30% & Bomb naikkan ATK permanen"),
+                lx, card_y + 236, 16.5f, 0xFBBF24);
+            draw_text(font, frame, dc1_help_tr(help_lang,
+                "・ともみく：各ステージBOMB3個＋無敵＆超連射！右側BOMBボタンで発動。",
+                "- Tomomiku: 3 Bombs/stage + Invincibility & Hyper Fire! Tap BOMB to activate.",
+                "- Tomomiku: 3 Bomb/stage + Kebal & Tembak Cepat! Tekan tombol BOMB di kanan."),
+                lx, card_y + 266, 16.5f, 0x7CFFB2);
+            draw_text(font, frame, dc1_help_tr(help_lang,
+                "・画面ドラッグで移動、FIRE長押しで連射、変身ボタンで着ぐるみガード。",
+                "- Drag playfield to move, hold FIRE to shoot, tap Suit button for guard.",
+                "- Geser layar untuk gerak, tahan FIRE untuk tembak, tombol Kostum untuk guard."),
+                lx, card_y + 296, 16.5f, 0xFFFFFF);
+            draw_text(font, frame, dc1_help_tr(help_lang,
+                "・5段階の難易度＆カスタム名ランキングに対応（高難易度ほど順位UP）！",
+                "- 5 Difficulties & custom-name weighted ranking (higher difficulty ranks higher)!",
+                "- 5 Difficulty & leaderboard nama custom (difficulty lebih sulit diprioritaskan)!"),
+                lx, card_y + 326, 16.5f, 0xCFE4FF);
+            draw_text(font, frame, dc1_help_tr(help_lang,
+                "ヒント：赤い急所を狙い続けるとボスが怯んで敵弾が全消去されます！",
+                "TIP: Hitting the Red weakpoint builds stagger fast and clears all enemy bullets!",
+                "TIPS: Menembak titik lemah Merah memicu stagger dan menghapus peluru musuh!"),
+                lx, card_y + 382, 16.5f, 0x7CFFB2);
+        }
 
         draw_panel_button(font, frame, kBtnHelpClose, dc1_help_close_label(help_lang, help_from_pause),
                           "", false, 146, 56, 72);
@@ -3630,7 +4729,7 @@ struct Dc1ShootMinigame::Impl {
             stroke_rect(frame, bx, by, bw, bh, 255, 130, 130, 2);
             const std::string status = std::string(time_over ? "TIME OVER" : "GAME OVER") +
                                        "  |  STAGE " + std::to_string(stage_index + 1) +
-                                       ((edition == Edition::AfterBanana1 && diff_spec().reset_to_stage1)
+                                       (diff_spec().reset_to_stage1
                                             ? dc1_tr("  (リトライでSt1へ)", "  (RETRY -> STAGE 1)", "  (ULANG DARI STAGE 1)")
                                             : "");
             draw_text(font, frame, status, bx + 24, by + 12, 21.0f, 0xFFAEAE);
@@ -3641,26 +4740,39 @@ struct Dc1ShootMinigame::Impl {
         if (phase == Phase::Victory) {
             if (ending_bg.valid()) blit_native(frame, ending_bg, {0, 0, ending_bg.w, ending_bg.h}, 0, 0);
             else fill_rect(frame, kPlayX, kPlayY, kPlayW, kPlayH, 26, 62, 108);
+            fill_rect(frame, kPlayX, kPlayY, kPlayW, kPlayH, 8, 12, 26, 92);
+            draw_sakura_petals(frame, 200);
+            const int cx = kPlayX + kPlayW / 2;
+            const dc4::Language active_lang = dc4::get_language();
+            const char16_t* const* elines = kEndingLinesJp;
+            size_t eline_count = std::size(kEndingLinesJp);
             if (edition == Edition::AfterBanana1) {
-                fill_rect(frame, kPlayX, kPlayY, kPlayW, kPlayH, 8, 12, 26, 92);
-                draw_sakura_petals(frame, 200);
-                const int cx = kPlayX + kPlayW / 2;
-                const dc4::Language active_lang = dc4::get_language();
-                const char16_t* const* elines = kEndingLinesJp;
-                size_t eline_count = std::size(kEndingLinesJp);
-                if (active_lang == dc4::Language::Indonesian) {
-                    elines = kEndingLinesId;
-                    eline_count = std::size(kEndingLinesId);
-                } else if (active_lang == dc4::Language::English) {
-                    elines = kEndingLinesEn;
-                    eline_count = std::size(kEndingLinesEn);
+                if (active_lang == dc4::Language::Indonesian) { elines = kEndingLinesId; eline_count = std::size(kEndingLinesId); }
+                else if (active_lang == dc4::Language::English) { elines = kEndingLinesEn; eline_count = std::size(kEndingLinesEn); }
+            } else {
+                const int sc = std::clamp(selected_char, 0, 2);
+                if (sc == 0) {
+                    elines = active_lang == dc4::Language::Indonesian ? kAb2EndMiharuId
+                           : (active_lang == dc4::Language::English ? kAb2EndMiharuEn : kAb2EndMiharuJp);
+                    eline_count = active_lang == dc4::Language::Indonesian ? std::size(kAb2EndMiharuId)
+                                : (active_lang == dc4::Language::English ? std::size(kAb2EndMiharuEn) : std::size(kAb2EndMiharuJp));
+                } else if (sc == 1) {
+                    elines = active_lang == dc4::Language::Indonesian ? kAb2EndIzumikoId
+                           : (active_lang == dc4::Language::English ? kAb2EndIzumikoEn : kAb2EndIzumikoJp);
+                    eline_count = active_lang == dc4::Language::Indonesian ? std::size(kAb2EndIzumikoId)
+                                : (active_lang == dc4::Language::English ? std::size(kAb2EndIzumikoEn) : std::size(kAb2EndIzumikoJp));
+                } else {
+                    elines = active_lang == dc4::Language::Indonesian ? kAb2EndSakuraId
+                           : (active_lang == dc4::Language::English ? kAb2EndSakuraEn : kAb2EndSakuraJp);
+                    eline_count = active_lang == dc4::Language::Indonesian ? std::size(kAb2EndSakuraId)
+                                : (active_lang == dc4::Language::English ? std::size(kAb2EndSakuraEn) : std::size(kAb2EndSakuraJp));
                 }
-                for (size_t i = 0; i < eline_count; ++i) {
-                    const float ly = scroll_y + float(i) * 38.0f;
-                    if (ly < -40.0f || ly > 315.0f) continue;
-                    const std::u16string line(elines[i]);
-                    if (!line.empty()) draw_u16_centered_shadow(font, frame, line, cx, to_screen_y(ly), 24.0f, 0xFFFFFF);
-                }
+            }
+            for (size_t i = 0; i < eline_count; ++i) {
+                const float ly = scroll_y + float(i) * 38.0f;
+                if (ly < -40.0f || ly > 315.0f) continue;
+                const std::u16string line(elines[i]);
+                if (!line.empty()) draw_u16_centered_shadow(font, frame, line, cx, to_screen_y(ly), 24.0f, 0xFFFFFF);
             }
             const int bx = to_screen_x(76), by = to_screen_y(332);
             const int bw = to_screen_size(488), bh = to_screen_size(124);
@@ -3676,6 +4788,12 @@ struct Dc1ShootMinigame::Impl {
                 : dc1_tr("タップしてタイトルへ戻る", "Tap to return to title", "Ketuk untuk kembali ke judul");
             draw_text_centered(font, frame, footer, bx + bw / 2, by + bh - 38, 20.0f,
                                pending_rank_active ? 0xFFE66D : 0x9FD2FF);
+            return;
+        }
+        if (phase == Phase::StageSelect) {
+            draw_panel_button(font, frame, kBtnMenuUp, "UP", "", route_cursor == 0, 38, 66, 128);
+            draw_panel_button(font, frame, kBtnMenuDown, "DOWN", "", route_cursor == 1, 38, 66, 128);
+            draw_panel_button(font, frame, kBtnMenuOk, dc1_ui_start(), "", true, 54, 126, 84);
             return;
         }
         if (phase == Phase::NameEntry) {
@@ -3716,9 +4834,7 @@ struct Dc1ShootMinigame::Impl {
             const auto& r = pending_rank_entry;
             const int info_y = card_y + 56;
             draw_text(font, frame, "#" + std::to_string(pending_rank_pos + 1), card_x + 48, info_y + 2, 24.0f, 0xFFE66D);
-            if (edition == Edition::AfterBanana1) {
-                draw_difficulty_pill(font, frame, card_x + 114, info_y, 164, 28, r.difficulty);
-            }
+            draw_difficulty_pill(font, frame, card_x + 114, info_y, 164, 28, r.difficulty);
             draw_text(font, frame, "Stage " + std::to_string(r.stage), card_x + 296, info_y + 4, 19.0f, 0xCFE4FF);
             draw_text_right(font, frame, format_score(r.score), card_x + card_w - 48, info_y + 2, 24.0f, 0xA8F0C6);
         }
@@ -3815,63 +4931,91 @@ struct Dc1ShootMinigame::Impl {
         draw_text_centered(font, frame,
                            dc1_tr("ハイスコアランキング", "HIGH SCORE RANKING", "PERINGKAT SKOR TERTINGGI"),
                            card_cx, card_y + 16, 30.0f, 0xFFE680);
-        if (edition == Edition::AfterBanana1) {
-            draw_text_centered(font, frame,
-                               dc1_tr("高難易度ほど順位倍率UP（ベリーハード x1.65 > ハード x1.35 > 標準 x1.00）",
-                                      "Higher difficulty ranks higher (V.Hard x1.65 > Hard x1.35 > Normal x1.00)",
-                                      "Difficulty lebih sulit diprioritaskan (V.Hard x1.65 > Hard x1.35 > Normal x1.00)"),
-                               card_cx, card_y + 56, 15.5f, 0x9FD2FF);
-        }
+        draw_text_centered(font, frame,
+                           dc1_tr("高難易度ほど順位倍率UP（ベリーハード x1.65 > ハード x1.35 > 標準 x1.00）",
+                                  "Higher difficulty ranks higher (V.Hard x1.65 > Hard x1.35 > Normal x1.00)",
+                                  "Difficulty lebih sulit diprioritaskan (V.Hard x1.65 > Hard x1.35 > Normal x1.00)"),
+                           card_cx, card_y + 56, 15.5f, 0x9FD2FF);
         fill_rect(frame, card_x + 28, card_y + 84, card_w - 56, 2, 110, 140, 200);
 
         const uint32_t rank_colors[5] = {0xFFD760, 0xE2ECFF, 0xF0B27A, 0x9FD2FF, 0x9FD2FF};
-        for (size_t i = 0; i < rankings.size() && i < 5; ++i) {
-            const auto& r = rankings[i];
-            const ScreenRect rr = ranking_row_rect(int(i));
-            const bool highlight_new = (last_recorded_rank_idx == int(i));
+        const int total = int(rankings.size());
+        const int max_scroll = std::max(0, total - kRankingVisibleRows);
+        const int start_idx = std::clamp(ranking_scroll, 0, max_scroll);
+        const int visible = std::min(kRankingVisibleRows, std::max(0, total - start_idx));
+        for (int row_i = 0; row_i < visible; ++row_i) {
+            const int rank_idx = start_idx + row_i;
+            const auto& r = rankings[size_t(rank_idx)];
+            const ScreenRect rr = ranking_row_rect(row_i);
+            const bool highlight_new = (last_recorded_rank_idx == rank_idx);
             fill_rect(frame, rr.x, rr.y, rr.w, rr.h,
-                      highlight_new ? 40 : (i % 2 == 0 ? 24 : 18),
-                      highlight_new ? 58 : (i % 2 == 0 ? 36 : 26),
-                      highlight_new ? 108 : (i % 2 == 0 ? 68 : 52),
+                      highlight_new ? 40 : (row_i % 2 == 0 ? 24 : 18),
+                      highlight_new ? 58 : (row_i % 2 == 0 ? 36 : 26),
+                      highlight_new ? 108 : (row_i % 2 == 0 ? 68 : 52),
                       highlight_new ? 225 : 175);
             if (highlight_new) {
                 stroke_rect(frame, rr.x, rr.y, rr.w, rr.h, 255, 224, 100, 2);
             }
 
-            draw_text(font, frame, "#" + std::to_string(i + 1), rr.x + 14, rr.y + 24, 29.0f, rank_colors[i]);
+            const uint32_t rcol = rank_idx < 3 ? rank_colors[rank_idx] : 0x9FD2FF;
+            draw_text(font, frame, "#" + std::to_string(rank_idx + 1), rr.x + 12, rr.y + 24, 27.0f, rcol);
             if (ranking_faces.valid()) {
-                const int fi = std::clamp(r.character, 0, 4);
-                blit_scaled(frame, ranking_faces, {0, fi * 72, 64, 72}, rr.x + 76, rr.y + 10, 56, 66);
+                if (edition == Edition::AfterBanana2) {
+                    // Exact PC ranking_face.CRX (168x112): 3 cols x 2 rows of 56x56 framed icons (0..5: normal & alt!)
+                    const int cv = std::clamp(r.character, 0, 5);
+                    const int col = cv % 3;
+                    const int row = cv / 3;
+                    blit_scaled(frame, ranking_faces, {col * 56, row * 56, 56, 56},
+                                rr.x + 74, rr.y + 10, 68, 68);
+                } else {
+                    const int fi = std::clamp(r.character, 0, 4);
+                    blit_scaled(frame, ranking_faces, {0, fi * 72, 64, 72},
+                                rr.x + 76, rr.y + 10, 56, 66);
+                }
             }
 
             const std::string display_name = r.name.empty()
-                ? std::string(kCharNames[std::clamp(r.character, 0, 2)]) : r.name;
-            draw_text(font, frame, display_name, rr.x + 150, rr.y + 10, 25.0f,
+                ? std::string(char_display_name(r.character)) : r.name;
+            draw_text(font, frame, display_name, rr.x + 154, rr.y + 10, 25.0f,
                       highlight_new ? 0xFFE66D : 0xFFFFFF);
 
-            if (edition == Edition::AfterBanana1) {
-                const int d = std::clamp(r.difficulty, 0, int(kDifficultySpecs.size()) - 1);
-                const auto& sp = kDifficultySpecs[size_t(d)];
-                draw_difficulty_pill(font, frame, rr.x + 150, rr.y + 48, 152, 28, d);
-                char meta_buf[64];
+            const int d = std::clamp(r.difficulty, 0, int(kDifficultySpecs.size()) - 1);
+            const auto& sp = kDifficultySpecs[size_t(d)];
+            draw_difficulty_pill(font, frame, rr.x + 154, rr.y + 48, 152, 28, d);
+            char meta_buf[80];
+            if (edition == Edition::AfterBanana2) {
+                std::snprintf(meta_buf, sizeof(meta_buf), "St %d  |  %s+%s  ATK x%.2f",
+                              r.stage, char_display_name(r.character),
+                              kPartnerNames[std::clamp(r.partner, 0, 2)], sp.player_dmg_mul);
+            } else {
                 std::snprintf(meta_buf, sizeof(meta_buf), "St %d  |  ATK x%.2f  ENM x%.2f",
                               r.stage, sp.player_dmg_mul, sp.enemy_hp_mul);
-                draw_text(font, frame, meta_buf, rr.x + 314, rr.y + 52, 15.5f, 0xB8D0F4);
-
-                char wt_buf[32];
-                std::snprintf(wt_buf, sizeof(wt_buf), "Rank x%.2f", sp.rank_weight);
-                draw_text_right(font, frame, wt_buf, rr.x + rr.w - 18, rr.y + 52, 15.0f, 0x93C5FD);
-            } else {
-                draw_text(font, frame, "Stage " + std::to_string(r.stage), rr.x + 150, rr.y + 50, 18.0f, 0x9FBCE8);
             }
+            draw_text(font, frame, meta_buf, rr.x + 318, rr.y + 52, 15.0f, 0xB8D0F4);
+
+            char wt_buf[32];
+            std::snprintf(wt_buf, sizeof(wt_buf), "Rank x%.2f", sp.rank_weight);
+            draw_text_right(font, frame, wt_buf, rr.x + rr.w - 18, rr.y + 52, 15.0f, 0x93C5FD);
             draw_text_right(font, frame, format_score(r.score), rr.x + rr.w - 18, rr.y + 12, 29.0f, 0xA8F0C6);
         }
 
-        draw_text_centered(font, frame,
-                           dc1_tr("画面タップまたは「戻る」でタイトルへ（名前登録はクリア／ゲームオーバー時）",
-                                  "Tap anywhere or press BACK to return (names are recorded on Clear / Game Over)",
-                                  "Ketuk layar atau KEMBALI untuk tutup (nama diisi saat Clear / Game Over)"),
-                           card_cx, card_y + card_h - 36, 15.5f, 0x9FD2FF);
+        // Scroll indicator bar on right edge of ranking card when > 5 entries exist
+        if (total > kRankingVisibleRows) {
+            const int track_x = card_x + card_w - 14, track_y = 128, track_h = 470;
+            fill_rect(frame, track_x, track_y, 6, track_h, 30, 44, 78, 220);
+            const int thumb_h = std::max(44, (track_h * kRankingVisibleRows) / total);
+            const int thumb_y = track_y + ((track_h - thumb_h) * start_idx) / std::max(1, max_scroll);
+            fill_rect(frame, track_x, thumb_y, 6, thumb_h, 255, 224, 110, 245);
+        }
+
+        const std::string footer = (total > kRankingVisibleRows)
+            ? dc1_tr("UP/DOWNで上下スクロール  |  画面タップまたは「戻る」でタイトルへ",
+                     "Use UP/DOWN to scroll ranks  |  Tap or press BACK to return",
+                     "Pakai UP/DOWN untuk geser peringkat  |  Ketuk atau KEMBALI untuk tutup")
+            : dc1_tr("画面タップまたは「戻る」でタイトルへ（名前登録はクリア／ゲームオーバー時）",
+                     "Tap anywhere or press BACK to return (names are recorded on Clear / Game Over)",
+                     "Ketuk layar atau KEMBALI untuk tutup (nama diisi saat Clear / Game Over)");
+        draw_text_centered(font, frame, footer, card_cx, card_y + card_h - 36, 15.5f, 0x9FD2FF);
     }
 
     void draw(const FontRenderer* font, std::vector<uint8_t>* frame) const {
@@ -3892,6 +5036,7 @@ struct Dc1ShootMinigame::Impl {
         else if (phase == Phase::Title) { draw_title(font, *frame); }
         else if (phase == Phase::DifficultySelect) { draw_difficulty_select(font, *frame); }
         else if (phase == Phase::CharSelect || phase == Phase::PartnerSelect) { draw_select(font, *frame); }
+        else if (phase == Phase::StageSelect) { draw_stage_select(font, *frame); }
         else if (phase == Phase::Playing || phase == Phase::StageIntro ||
                  phase == Phase::Paused || phase == Phase::TimeOver) {
             draw_playfield(font, *frame);
@@ -3924,8 +5069,7 @@ bool Dc1ShootMinigame::start(Edition edition, const std::string& root_dir,
     if (!impl_->root_dir.empty()) {
         impl_->load_shared_assets();
     }
-    if (edition == Edition::AfterBanana1) impl_->enter_opening();
-    else impl_->enter_title();
+    impl_->enter_opening();
     return true;
 }
 
@@ -3954,7 +5098,7 @@ int Dc1ShootMinigame::accumulated_damage() const { return impl_->combo_dmg > 0 ?
 int Dc1ShootMinigame::combo_hits() const { return impl_->combo_hits; }
 bool Dc1ShootMinigame::suit_active() const { return impl_->suit_mode; }
 bool Dc1ShootMinigame::firing() const { return impl_->fire_held || impl_->manual_fire_burst_ms > 0; }
-int Dc1ShootMinigame::selected_character() const { return impl_->selected_char; }
+int Dc1ShootMinigame::selected_character() const { return impl_->current_char_variant(); }
 int Dc1ShootMinigame::selected_partner() const { return impl_->selected_partner; }
 const std::vector<Dc1ShootMinigame::RankingEntry>& Dc1ShootMinigame::rankings() const { return impl_->rankings; }
 const std::string& Dc1ShootMinigame::player_name() const { return impl_->custom_player_name; }
@@ -3963,12 +5107,12 @@ void Dc1ShootMinigame::set_player_name(const std::string& name) {
     impl_->save_rankings();
 }
 void Dc1ShootMinigame::submit_ranking_entry(int score, int stage, Difficulty diff, const std::string& name) {
-    const RankingEntry e{score, std::max(1, stage), impl_->selected_char, impl_->selected_partner, int(diff), name};
+    const RankingEntry e{score, std::max(1, stage), impl_->current_char_variant(), impl_->selected_partner, int(diff), name};
     const int idx = impl_->insert_ranking_entry(e);
     if (idx >= 0) impl_->last_recorded_rank_idx = idx;
 }
 bool Dc1ShootMinigame::begin_record_name_entry(int score, int stage, Difficulty diff) {
-    const RankingEntry e{score, std::max(1, stage), impl_->selected_char, impl_->selected_partner,
+    const RankingEntry e{score, std::max(1, stage), impl_->current_char_variant(), impl_->selected_partner,
                          int(diff), impl_->custom_player_name};
     const int idx = impl_->predict_ranking_index(e);
     if (idx < 0) return false;
@@ -3995,6 +5139,13 @@ std::string Dc1ShootMinigame::take_se_request() {
     std::string out = std::move(impl_->se_queue.front());
     impl_->se_queue.pop_front();
     return out;
+}
+
+bool Dc1ShootMinigame::take_voice_blob_request(std::vector<uint8_t>* out) {
+    if (!out || impl_->voice_queue.empty()) return false;
+    *out = std::move(impl_->voice_queue.front());
+    impl_->voice_queue.pop_front();
+    return true;
 }
 
 } // namespace dc4scene
