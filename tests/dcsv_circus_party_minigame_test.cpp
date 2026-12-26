@@ -242,14 +242,14 @@ static void test_help_language_policy() {
     CHECK(dc4scene::dc1_help_toggle_lang(HL::En, true) == HL::En);
     CHECK(std::strcmp(dc4scene::dc1_help_margin_label(), "HELP") == 0);
 
-    // Japanese mode: native JP when asset exists, EN fallback otherwise
+    // Raw Japanese mode: strictly Japanese UI & Help (no toggle)
     dc4::set_language(L::Japanese);
     CHECK(dc4scene::dc1_help_has_toggle(false) == false);
-    CHECK(dc4scene::dc1_help_has_toggle(true) == true);
-    CHECK(dc4scene::dc1_help_initial_lang(false) == HL::En);
+    CHECK(dc4scene::dc1_help_has_toggle(true) == false);
+    CHECK(dc4scene::dc1_help_initial_lang(false) == HL::Jp);
     CHECK(dc4scene::dc1_help_initial_lang(true) == HL::Jp);
-    CHECK(dc4scene::dc1_help_toggle_lang(HL::Jp, true) == HL::En);
-    CHECK(dc4scene::dc1_help_toggle_lang(HL::En, true) == HL::Jp);
+    CHECK(dc4scene::dc1_help_toggle_lang(HL::Jp, true) == HL::Jp);
+    CHECK(std::strcmp(dc4scene::dc1_help_margin_label(), "\xE9\x81\x8A\xE3\x81\xB3\xE6\x96\xB9") == 0);
 
     dc4::set_language(saved);
 }

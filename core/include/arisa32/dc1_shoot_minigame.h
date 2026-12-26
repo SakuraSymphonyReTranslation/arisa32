@@ -56,16 +56,28 @@ public:
         AfterBanana2 = 2, // D.C. Summer Vacation (AdvData/dcshoot2)
     };
 
+    enum class Difficulty {
+        VeryEasy = 0,
+        Easy = 1,
+        Normal = 2,
+        Hard = 3,
+        VeryHard = 4,
+    };
+
     enum class Phase {
+        Opening,
         Title,
+        DifficultySelect,
         CharSelect,
         PartnerSelect,
         StageIntro,
         Playing,
         Paused,
+        TimeOver,
         StageClear,
         GameOver,
         Victory,
+        NameEntry,
         Ranking,
         Finished,
     };
@@ -75,6 +87,8 @@ public:
         int stage = 1;
         int character = 0;
         int partner = 0;
+        int difficulty = 2; // 0=VeryEasy .. 4=VeryHard (default Normal)
+        std::string name;   // Custom player name (max 12 chars)
     };
 
     Dc1ShootMinigame();
@@ -92,6 +106,10 @@ public:
     bool active() const;
     Edition edition() const;
     Phase phase() const;
+    Difficulty difficulty() const;
+    void set_difficulty(Difficulty diff);
+    float player_damage_multiplier() const;
+    float enemy_multiplier() const;
     int stage_number() const;
     int stage_count() const;
     int score() const;
@@ -101,11 +119,18 @@ public:
     int weapon_level() const;
     int boss_hp() const;
     int boss_max_hp() const;
+    int accumulated_damage() const;
+    int combo_hits() const;
     bool suit_active() const;
     bool firing() const;
     int selected_character() const;
     int selected_partner() const;
     const std::vector<RankingEntry>& rankings() const;
+    const std::string& player_name() const;
+    void set_player_name(const std::string& name);
+    void submit_ranking_entry(int score, int stage, Difficulty diff, const std::string& name);
+    bool begin_record_name_entry(int score, int stage, Difficulty diff);
+    static int64_t ranking_priority_score(int score, Difficulty diff);
 
     // Audio notifications consumed by SceneRunner::sync_minigame().
     bool take_bgm_request(std::string* path, bool* stop_only);

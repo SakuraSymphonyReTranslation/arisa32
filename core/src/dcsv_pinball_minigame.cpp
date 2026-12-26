@@ -312,7 +312,8 @@ void blit_native_round(std::vector<uint8_t>& frame, const Image& src,
 // Transforms dark-blue arrow triangles already baked in stage_01/02 into glowing neon green IN-PLACE
 // (guarantees 0-pixel alignment mismatch and exact original triangle silhouettes!)
 void glow_blue_triangles_in_place(std::vector<uint8_t>& frame, const Image& bg,
-                                  int gx0, int gy0, int gw, int gh) {
+                                  int gx0, int gy0, int gw, int gh,
+                                  int sy_w = 0, int sx_w = 0, int p_min = 0, int p_max = 0) {
     if (!bg.valid() || gw <= 0 || gh <= 0) return;
     const int sx0 = std::max(kPlayX, to_screen_x(float(gx0)));
     const int sy0 = std::max(0, to_screen_y(float(gy0)));
@@ -324,10 +325,15 @@ void glow_blue_triangles_in_place(std::vector<uint8_t>& frame, const Image& bg,
         uint8_t* drow = frame.data() + size_t(py) * kScreenW * 4;
         for (int px = sx0; px < sx1; ++px) {
             const int bx = std::clamp(int((px - kPlayX) / kScale), 0, bg.w - 1);
+            if (sy_w != 0) {
+                const int p = sy_w * by + sx_w * bx;
+                if (p < p_min || p > p_max) continue;
+            }
             const uint8_t* s = srow + size_t(bx) * 4;
-            if (int(s[2]) < 130 || int(s[2]) < int(s[0]) + 45 || int(s[2]) < int(s[1]) + 35) continue;
+            const int r = s[0], g = s[1], b = s[2];
+            if (b < 102 || b * 10 <= r * 19 || b * 10 <= g * 18) continue;
             uint8_t* d = drow + size_t(px) * 4;
-            const int strength = std::clamp((int(s[2]) - 90) * 3, 185, 255);
+            const int strength = std::clamp((b - 80) * 3, 195, 255);
             d[0] = uint8_t(std::min(255, (38 * strength + d[0] * (255 - strength)) / 255));
             d[1] = uint8_t(std::min(255, (255 * strength + d[1] * (255 - strength)) / 255));
             d[2] = uint8_t(std::min(255, (148 * strength + d[2] * (255 - strength)) / 255));
@@ -433,14 +439,14 @@ void stroke_circle(std::vector<uint8_t>& frame, int cx, int cy, int rad,
 void draw_text(const FontRenderer* font, std::vector<uint8_t>& frame,
                const std::string& str, int x, int y, float size, uint32_t color = 0xFFFFFF) {
     if (!font || str.empty()) return;
-    font->rasterize_line(ascii_u16(str), x, y + int(std::lround(size * 0.85f)), &frame,
+    font->rasterize_line(dc1_utf8_to_u16(str), x, y + int(std::lround(size * 0.85f)), &frame,
                          kScreenW, kScreenH, size, color, false, 0, false);
 }
 
 void draw_text_centered(const FontRenderer* font, std::vector<uint8_t>& frame,
                         const std::string& str, int cx, int y, float size, uint32_t color = 0xFFFFFF) {
     if (!font || str.empty()) return;
-    const auto u16 = ascii_u16(str);
+    const auto u16 = dc1_utf8_to_u16(str);
     const int w = font->text_width(u16, size, false, false);
     font->rasterize_line(u16, cx - w / 2, y + int(std::lround(size * 0.85f)), &frame,
                          kScreenW, kScreenH, size, color, false, 0, false);
@@ -449,7 +455,7 @@ void draw_text_centered(const FontRenderer* font, std::vector<uint8_t>& frame,
 void draw_text_right(const FontRenderer* font, std::vector<uint8_t>& frame,
                      const std::string& str, int right_x, int y, float size, uint32_t color = 0xFFFFFF) {
     if (!font || str.empty()) return;
-    const auto u16 = ascii_u16(str);
+    const auto u16 = dc1_utf8_to_u16(str);
     const int w = font->text_width(u16, size, false, false);
     font->rasterize_line(u16, right_x - w, y + int(std::lround(size * 0.85f)), &frame,
                          kScreenW, kScreenH, size, color, false, 0, false);
@@ -1705,14 +1711,14 @@ struct DcsvPinballMinigame::Impl {
 
         if (mode == Mode::Title) {
             if (help_open || ranking_open) {
-                draw_panel_button(font, frame, kBtnMenuBack, "BACK", "", false, 64, 72, 118);
+                draw_panel_button(font, frame, kBtnMenuBack, dc1_ui_back(), "", false, 64, 72, 118);
                 return;
             }
             draw_panel_button(font, frame, kBtnHelpMargin, dc1_help_margin_label(), "", false, 48, 86, 152);
             draw_panel_button(font, frame, kBtnMenuUp, "UP", "", false, 38, 48, 84);
             draw_panel_button(font, frame, kBtnMenuDown, "DOWN", "", false, 38, 48, 84);
             draw_panel_button(font, frame, kBtnMenuOk, "OK", "", true, 54, 126, 84);
-            draw_panel_button(font, frame, kBtnMenuBack, "EXIT", "", false, 112, 54, 72);
+            draw_panel_button(font, frame, kBtnMenuBack, dc1_tr("終了", "EXIT", "KELUAR"), "", false, 112, 54, 72);
             return;
         }
 
@@ -1722,7 +1728,7 @@ struct DcsvPinballMinigame::Impl {
             draw_text(font, frame, "+" + format_score(hanabi_bonus), 16, 306, 20.0f, 0xFFFFFF);
             draw_text(font, frame, "TIME " + std::to_string((hanabi_timer_ms + 999) / 1000) + "s",
                       16, 354, 18.0f, 0x99DDFF);
-            draw_panel_button(font, frame, kBtnMenuBack, "SKIP", "", false, 64, 72, 118);
+            draw_panel_button(font, frame, kBtnMenuBack, dc1_ui_skip(), "", false, 64, 72, 118);
             return;
         }
 
@@ -1741,7 +1747,7 @@ struct DcsvPinballMinigame::Impl {
 
         draw_panel_button(font, frame, kBtnLeftFlip, "L-FLIP", "", left_flip_down,
                           left_flip_down ? 44 : 46, left_flip_down ? 174 : 84, left_flip_down ? 228 : 148);
-        draw_panel_button(font, frame, kBtnPause, "PAUSE", "", paused, 56, 70, 120);
+        draw_panel_button(font, frame, kBtnPause, dc1_ui_pause_btn(), "", paused, 56, 70, 120);
 
         const bool escape_ready = !on_plunger && hole_hold_ms == 0 && escape_cooldown_ms == 0;
         draw_panel_button(font, frame, kBtnEscape, "ESCAPE", "", escape_ready,
@@ -1997,37 +2003,42 @@ struct DcsvPinballMinigame::Impl {
         fill_rect(frame, card_x, card_y, card_w, card_h, 22, 36, 118, 248);
         stroke_rect(frame, card_x, card_y, card_w, card_h, 180, 210, 255, 3);
 
-        const bool is_id = (help_lang == Dc1HelpLang::Id);
         draw_text_centered(font, frame,
-                           is_id ? "CARA MAIN: PINBALL & HANABI" : "HOW TO PLAY: PINBALL & HANABI",
+                           dc1_help_tr(help_lang, "遊び方：ピンボール＆花火", "HOW TO PLAY: PINBALL & HANABI", "CARA MAIN: PINBALL & HANABI"),
                            kPlayX + kPlayW / 2, card_y + 28, 24.0f, 0xFFE66D);
         if (dc1_help_has_toggle(false)) {
             draw_panel_button(font, frame, kBtnHelpLang, dc1_help_toggle_label(help_lang), "", false, 36, 74, 138);
         }
 
         const int lx = card_x + 38;
-        draw_text(font, frame, is_id ? "1. TUJUAN" : "1. GOAL", lx, card_y + 92, 20.0f, 0xFFE66D);
-        draw_text(font, frame, is_id
-            ? "Jaga bola tetap bermain di meja bawah & atas untuk skor tinggi."
-            : "Keep the ball in play on lower & upper decks for high scores.", lx, card_y + 124, 18.0f, 0xFFFFFF);
-        draw_text(font, frame, is_id
-            ? "Isi gauge Matsuri 100% -> HANABI! Kipas Matsuri naikkan pengali (x10)."
-            : "Fill Matsuri to 100% -> HANABI! Matsuri fans boost mult (up to x10).", lx, card_y + 154, 18.0f, 0x93C5FD);
+        draw_text(font, frame, dc1_help_tr(help_lang, "1. 目的", "1. GOAL", "1. TUJUAN"), lx, card_y + 92, 20.0f, 0xFFE66D);
+        draw_text(font, frame, dc1_help_tr(help_lang,
+            "下段・上段の台でボールを弾き、ハイスコアを目指そう。",
+            "Keep the ball in play on lower & upper decks for high scores.",
+            "Jaga bola tetap bermain di meja bawah & atas untuk skor tinggi."), lx, card_y + 124, 18.0f, 0xFFFFFF);
+        draw_text(font, frame, dc1_help_tr(help_lang,
+            "祭りゲージ100%で花火発動！うちわ点灯で倍率アップ（最大x10）。",
+            "Fill Matsuri to 100% -> HANABI! Matsuri fans boost mult (up to x10).",
+            "Isi gauge Matsuri 100% -> HANABI! Kipas Matsuri naikkan pengali (x10)."), lx, card_y + 154, 18.0f, 0x93C5FD);
 
-        draw_text(font, frame, is_id ? "2. KONTROL SENTUH" : "2. TOUCH CONTROLS", lx, card_y + 206, 20.0f, 0xFFE66D);
-        draw_text(font, frame, is_id
-            ? "- Tahan & lepas LAUNCH untuk meluncurkan bola dari jalur."
-            : "- Hold & release LAUNCH to shoot the ball from the lane.", lx, card_y + 238, 18.0f, 0xFFFFFF);
-        draw_text(font, frame, is_id
-            ? "- L-FLIP / R-FLIP (atau tap sisi kiri/kanan) untuk flipper."
-            : "- L-FLIP / R-FLIP (or left/right side tap) for flippers.", lx, card_y + 268, 18.0f, 0xFFFFFF);
-        draw_text(font, frame, is_id
-            ? "- Atas: Beruang 3000, Poi 2000, Apel/Sate 1500, Slingshot 3000."
-            : "- Scoring: Bear/Slingshot 3000, Poi 2000, Apple/Skewer 1500 (xMult).", lx, card_y + 298, 18.0f, 0xFBBF24);
+        draw_text(font, frame, dc1_help_tr(help_lang, "2. タッチ操作", "2. TOUCH CONTROLS", "2. KONTROL SENTUH"), lx, card_y + 206, 20.0f, 0xFFE66D);
+        draw_text(font, frame, dc1_help_tr(help_lang,
+            "・LAUNCH長押し＆離してボールを発射。",
+            "- Hold & release LAUNCH to shoot the ball from the lane.",
+            "- Tahan & lepas LAUNCH untuk meluncurkan bola dari jalur."), lx, card_y + 238, 18.0f, 0xFFFFFF);
+        draw_text(font, frame, dc1_help_tr(help_lang,
+            "・L-FLIP / R-FLIP（または左右タップ）でフリッパー操作。",
+            "- L-FLIP / R-FLIP (or left/right side tap) for flippers.",
+            "- L-FLIP / R-FLIP (atau tap sisi kiri/kanan) untuk flipper."), lx, card_y + 268, 18.0f, 0xFFFFFF);
+        draw_text(font, frame, dc1_help_tr(help_lang,
+            "・得点：クマ/金魚3000、ポイ2000、リンゴ飴/串1500（×倍率）。",
+            "- Scoring: Bear/Slingshot 3000, Poi 2000, Apple/Skewer 1500 (xMult).",
+            "- Atas: Beruang 3000, Poi 2000, Apel/Sate 1500, Slingshot 3000."), lx, card_y + 298, 18.0f, 0xFBBF24);
 
-        draw_text(font, frame, is_id
-            ? "TIPS: Tahan LAUNCH penuh; pakai ESCAPE jika bola terjepit di sudut!"
-            : "TIP: Hold LAUNCH fully; tap ESCAPE if the ball gets cornered!", lx, card_y + 362, 18.0f, 0x7CFFB2);
+        draw_text(font, frame, dc1_help_tr(help_lang,
+            "ヒント：LAUNCHはフルチャージ推奨。隅に挟まったらESCAPE！",
+            "TIP: Hold LAUNCH fully; tap ESCAPE if the ball gets cornered!",
+            "TIPS: Tahan LAUNCH penuh; pakai ESCAPE jika bola terjepit di sudut!"), lx, card_y + 362, 18.0f, 0x7CFFB2);
 
         draw_panel_button(font, frame, kBtnHelpClose, dc1_help_close_label(help_lang, help_from_pause),
                           "", false, 146, 56, 72);
@@ -2091,20 +2102,21 @@ struct DcsvPinballMinigame::Impl {
                 blit_native_round(frame, sys_03, csr, kCornerBulbs[i][0], kCornerBulbs[i][1], 38.0f);
             }
 
-            // Pixel-locked active BONUS indicator: recolors 100% of stage_01 blue triangle in-place!
+            // Pixel-locked active BONUS indicator: 1:1 native crops aligned to stage_01 baked text,
+            // with clean y-separation in system_03.CRX (y=1238..1241 empty) and zero background noise.
             const bool blink_on = ((anim_ms / 450) % 2 == 0);
             if (lower_bonus_side == 0) {
                 if (blink_on) {
                     glow_blue_triangles_in_place(frame, stage_01, 186, 422, 70, 72);
                 }
-                blit_native_sized(frame, sys_03, {131, 1236, 54, 42}, 198.0f, 470.0f, 62.0f, 42.0f, 255, true);
-                blit_native_neon(frame, sys_03, {131, 1236, 54, 42}, 198.0f, 470.0f, 62.0f, 42.0f, 170, true);
+                blit_native_sized(frame, sys_03, {131, 1242, 54, 40}, 205.0f, 471.0f, 54.0f, 40.0f, 255, true);
+                blit_native_neon(frame, sys_03, {131, 1242, 54, 40}, 205.0f, 471.0f, 54.0f, 40.0f, 170, true);
             } else {
                 if (blink_on) {
                     glow_blue_triangles_in_place(frame, stage_01, 490, 422, 70, 72);
                 }
-                blit_native_sized(frame, sys_03, {131, 1198, 54, 35}, 476.0f, 474.0f, 62.0f, 36.0f, 255, true);
-                blit_native_neon(frame, sys_03, {131, 1198, 54, 35}, 476.0f, 474.0f, 62.0f, 36.0f, 170, true);
+                blit_native_sized(frame, sys_03, {131, 1199, 56, 39}, 481.0f, 473.0f, 56.0f, 39.0f, 255, true);
+                blit_native_neon(frame, sys_03, {131, 1199, 56, 39}, 481.0f, 473.0f, 56.0f, 39.0f, 170, true);
             }
         }
 
@@ -2269,24 +2281,28 @@ struct DcsvPinballMinigame::Impl {
                 const SpriteRect bsr = on_b ? SpriteRect{108, 948, 26, 26} : SpriteRect{0, 948, 26, 26};
                 blit_native_round(frame, sys_03, bsr, kBotBulbs[i][0], kBotBulbs[i][1], 26.0f);
             }
-            // Vivid neon BONUS text & exact in-place glowing blue->green triangles on upper deck!
-            const int cascade = (anim_ms / 220) % 4;
+            // Vivid neon BONUS text (1:1 native pixel-locked) & exact slanted 1-by-1 triangle chase!
+            const int cascade4 = (anim_ms / 240) % 4;
+            const int cascade3 = (anim_ms / 240) % 3;
             if (upper_bonus_side == 0) {
-                blit_native_sized(frame, sys_03, {2, 1199, 66, 67}, 96.0f, 44.0f, 66.0f, 67.0f, 255, true);
-                blit_native_neon(frame, sys_03, {2, 1199, 66, 67}, 96.0f, 44.0f, 66.0f, 67.0f, 180, true);
-                // 4 exact blue triangles in stage_02 (x=40..108, y=116..256), bottom-to-top cascade!
-                static constexpr int kLeftBandY[4][2] = {{221, 35}, {186, 35}, {151, 35}, {116, 35}};
-                for (int i = 0; i < 4; ++i) {
-                    if (i != cascade && ((i + 3) % 4) != cascade) continue;
-                    glow_blue_triangles_in_place(frame, stage_02, 40, kLeftBandY[i][0], 68, kLeftBandY[i][1]);
-                }
+                blit_native_sized(frame, sys_03, {2, 1199, 67, 68}, 99.0f, 46.0f, 67.0f, 68.0f, 255, true);
+                blit_native_neon(frame, sys_03, {2, 1199, 67, 68}, 99.0f, 46.0f, 67.0f, 68.0f, 180, true);
+                // 4 slanted triangles separated cleanly along 5*y - 2*x (zero neighbor corner bleed!)
+                static constexpr int kLeftTriRange[4][2] = {
+                    {978, 1185}, {788, 977}, {598, 787}, {405, 597}
+                };
+                const auto& r = kLeftTriRange[cascade4];
+                glow_blue_triangles_in_place(frame, stage_02, 38, 114, 68, 143, 5, -2, r[0], r[1]);
             } else {
-                blit_native_sized(frame, sys_03, {71, 1198, 56, 36}, 478.0f, 554.0f, 58.0f, 36.0f, 255, true);
-                blit_native_neon(frame, sys_03, {71, 1198, 56, 36}, 478.0f, 554.0f, 58.0f, 36.0f, 180, true);
-                // 3 exact blue triangles in stage_02 (x=496..542, y=496..566), bottom-to-top cascade!
-                static constexpr int kBotBandY[3][2] = {{543, 24}, {520, 23}, {496, 24}};
-                const int bc = cascade % 3;
-                glow_blue_triangles_in_place(frame, stage_02, 496, kBotBandY[bc][0], 46, kBotBandY[bc][1]);
+                // Clean height 29 (y=1198..1226; rows 1227..1228 empty) at exact 1:1 native position!
+                blit_native_sized(frame, sys_03, {71, 1198, 58, 29}, 480.0f, 563.0f, 58.0f, 29.0f, 255, true);
+                blit_native_neon(frame, sys_03, {71, 1198, 58, 29}, 480.0f, 563.0f, 58.0f, 29.0f, 180, true);
+                // 3 Utamaru triangles separated cleanly along 5*y - x (bottom -> top, 1 at a time!)
+                static constexpr int kBotTriRange[3][2] = {
+                    {2196, 2320}, {2078, 2195}, {1950, 2077}
+                };
+                const auto& r = kBotTriRange[cascade3];
+                glow_blue_triangles_in_place(frame, stage_02, 495, 495, 48, 76, 5, -1, r[0], r[1]);
             }
         }
 
@@ -2357,8 +2373,8 @@ struct DcsvPinballMinigame::Impl {
             if (help_open) { draw_help_overlay(font, frame); return; }
             fill_rect(frame, kPlayX, kPlayY, kPlayW, kPlayH, 0, 0, 0, 175);
             const int cx = kPlayX + kPlayW / 2;
-            draw_text_centered(font, frame, "PAUSED", cx, to_screen_y(112), 36.0f, 0xFFE680);
-            const char* opts[4] = {"RESUME", dc1_help_pause_label(), "RESTART GAME", "RETURN TO TITLE"};
+            draw_text_centered(font, frame, dc1_ui_paused(), cx, to_screen_y(112), 36.0f, 0xFFE680);
+            const char* opts[4] = {dc1_ui_resume(), dc1_help_pause_label(), dc1_ui_restart(), dc1_ui_return_title()};
             for (int i = 0; i < 4; ++i) {
                 const ScreenRect r{to_screen_x(240), to_screen_y(float(176 + i * 72)), to_screen_size(320), to_screen_size(58)};
                 draw_panel_button(font, frame, r, opts[i], "", i == 0, i == 1 ? 48 : 56, i == 1 ? 86 : 82, i == 1 ? 152 : 140);
@@ -2389,9 +2405,9 @@ struct DcsvPinballMinigame::Impl {
             draw_text_right(font, frame, format_score(best), card_x + card_w - 48, card_y + 184, 24.0f, 0xFFFFFF);
 
             draw_panel_button(font, frame, {to_screen_x(190), to_screen_y(410), to_screen_size(190), to_screen_size(60)},
-                              "RETRY", "", true, 54, 134, 86);
+                              dc1_ui_retry(), "", true, 54, 134, 86);
             draw_panel_button(font, frame, {to_screen_x(420), to_screen_y(410), to_screen_size(190), to_screen_size(60)},
-                              "TITLE", "", false, 116, 56, 70);
+                              dc1_ui_title(), "", false, 116, 56, 70);
         }
     }
 

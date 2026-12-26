@@ -1982,7 +1982,7 @@ struct DcsvCircusPartyMinigame::Impl {
         }
         if (phase != Phase::Playing && phase != Phase::Ready) return;
 
-        draw_button(font, frame, rc_pause, "PAUSE", paused, 42, 62, 102, 18.0f);
+        draw_button(font, frame, rc_pause, dc1_ui_pause_btn(), paused, 42, 62, 102, 18.0f);
 
         const int rx = kPlayX + kPlayW + 80;
         draw_text_centered(font, frame, "SCORE", rx, 114, 16.0f, 0x94A3B8);
@@ -2019,7 +2019,7 @@ struct DcsvCircusPartyMinigame::Impl {
     void draw_door_side_margins(const FontRenderer* font, std::vector<uint8_t>* frame) const {
         const int rx = kPlayX + kPlayW + 80;
         if (phase == Phase::Title) {
-            draw_button(font, frame, rc_title_exit, "EXIT", false, 146, 52, 64, 18.0f);
+            draw_button(font, frame, rc_title_exit, dc1_tr("終了", "EXIT", "KELUAR"), false, 146, 52, 64, 18.0f);
             draw_button(font, frame, rc_door_help_margin, dc1_help_margin_label(),
                         false, 48, 86, 152, 17.0f);
             if (persist.cleared[2]) {
@@ -2036,7 +2036,7 @@ struct DcsvCircusPartyMinigame::Impl {
         }
         if (phase != Phase::Playing && phase != Phase::Ready) return;
 
-        draw_button(font, frame, rc_pause, "PAUSE", paused, 42, 62, 102, 18.0f);
+        draw_button(font, frame, rc_pause, dc1_ui_pause_btn(), paused, 42, 62, 102, 18.0f);
         draw_button(font, frame, rc_door_help_margin, dc1_help_margin_label(),
                     false, 48, 86, 152, 17.0f);
 
@@ -2868,14 +2868,14 @@ void DcsvCircusPartyMinigame::draw(const FontRenderer* font, std::vector<uint8_t
         draw_text_centered(font, frame, impl_->popup_text, kScreenW / 2, 168, 26.0f, impl_->popup_color);
     }
 
-    if (impl_->paused) {
+        if (impl_->paused) {
         impl_->draw_overlay_modal(
-            font, frame, "PAUSED", 0xFFE66D,
+            font, frame, dc1_ui_paused(), 0xFFE66D,
             game_title(impl_->cur_game),
             impl_->cur_game == Game::HorrorDoor
-                ? ("TRIES: " + std::to_string(impl_->door_history.size()))
-                : ("SCORE: " + format_number(impl_->score)),
-            "RESUME", "EXIT MINIGAME",
+                ? (std::string(dc1_tr("試行回数: ", "TRIES: ", "COBA: ")) + std::to_string(impl_->door_history.size()))
+                : (std::string(dc1_tr("スコア: ", "SCORE: ", "SKOR: ")) + format_number(impl_->score)),
+            dc1_ui_resume(), dc1_ui_exit(),
             dc1_help_pause_label());
     } else if (impl_->phase == Impl::Phase::Result) {
         const int idx = game_index(impl_->cur_game);
@@ -2886,26 +2886,30 @@ void DcsvCircusPartyMinigame::draw(const FontRenderer* font, std::vector<uint8_t
                               door_color_name(impl_->door_secret[3]);
             impl_->draw_overlay_modal(
                 font, frame,
-                impl_->cleared_run ? "DOOR UNLOCKED!" : "MISS! (TIME OVER)",
+                impl_->cleared_run ? dc1_tr("開錠成功！", "DOOR UNLOCKED!", "PINTU TERBUKA!")
+                                   : dc1_tr("失敗！（時間切れ）", "MISS! (TIME OVER)", "GAGAL! (WAKTU HABIS)"),
                 impl_->cleared_run ? 0x7CFFB2 : 0xFF9E7D,
                 impl_->cleared_run
-                    ? ("CLEARED IN " + std::to_string(impl_->door_history.size()) +
-                       " TRIES  |  SCORE: " + format_number(impl_->score))
-                    : ("ANSWER: " + ans),
+                    ? (std::string(dc1_tr("クリア回数: ", "CLEARED IN ", "SELESAI: ")) +
+                       std::to_string(impl_->door_history.size()) +
+                       dc1_tr("回  |  スコア: ", " TRIES  |  SCORE: ", " COBA  |  SKOR: ") +
+                       format_number(impl_->score))
+                    : (std::string(dc1_tr("正解: ", "ANSWER: ", "JAWABAN: ")) + ans),
                 impl_->cleared_run
-                    ? ("BEST: " + format_number(impl_->persist.high_score[idx]))
-                    : ("TRIES USED: " + std::to_string(impl_->door_history.size())),
-                "PLAY AGAIN", "EXIT TO STORY");
+                    ? (std::string(dc1_tr("ベスト: ", "BEST: ", "TERBAIK: ")) + format_number(impl_->persist.high_score[idx]))
+                    : (std::string(dc1_tr("試行回数: ", "TRIES USED: ", "PERCOBAAN: ")) + std::to_string(impl_->door_history.size())),
+                dc1_ui_play_again(), dc1_ui_exit_story());
         } else {
             const std::string sub = (impl_->cur_game == Game::ForestRun)
                 ? ("YOU: " + format_number(impl_->score) + "   |   NEMU: " + format_number(impl_->cpu_score))
                 : ("HITS: " + std::to_string(impl_->hits) + "   |   MAX COMBO: " + std::to_string(impl_->best_combo));
             impl_->draw_overlay_modal(
                 font, frame,
-                impl_->cleared_run ? "STAGE CLEAR!" : "TIME UP!",
+                impl_->cleared_run ? dc1_tr("ステージクリア！", "STAGE CLEAR!", "STAGE SELESAI!")
+                                   : dc1_tr("タイムアップ！", "TIME UP!", "WAKTU HABIS!"),
                 impl_->cleared_run ? 0x7CFFB2 : 0xFF9E7D,
                 "SCORE: " + format_number(impl_->score) + "   |   BEST: " + format_number(impl_->persist.high_score[idx]),
-                sub, "PLAY AGAIN", "EXIT TO STORY");
+                sub, dc1_ui_play_again(), dc1_ui_exit_story());
         }
     }
 }
