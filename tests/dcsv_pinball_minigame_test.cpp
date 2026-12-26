@@ -53,12 +53,20 @@ void dump_visual_frames(const std::string& dump_dir) {
     game.pointer(0, 640, 590);
     game.pointer(1, 640, 590);
 
-    // Lower deck active
+    // Lower deck active (also dump a seed where top-left Takoyaki BONUS is lit to verify 6-triangle neon!)
     game.reset_game();
     game.enter_play();
     game.update(16);
     game.draw(&font, &frame);
     write_ppm(fs::path(dump_dir) / "lower_ready.ppm", frame);
+
+    dc4scene::DcsvPinballMinigame tako_game;
+    tako_game.configure(data_dir, "", 124);
+    tako_game.reset_game();
+    tako_game.enter_play();
+    tako_game.update(16);
+    tako_game.draw(&font, &frame);
+    write_ppm(fs::path(dump_dir) / "lower_tako_bonus.ppm", frame);
 
     // Launch to upper deck
     game.pointer(0, 1200, 320);
@@ -122,10 +130,14 @@ int test_play_flippers_pause_and_hanabi() {
         return fail("expected Playing mode on deck 0 with 3 balls");
     }
 
-    // Hold LAUNCH (kBtnLaunch: x=1200, y=320) -> charge -> release -> ball launches into upper deck!
+    // Hold LAUNCH (kBtnLaunch: x=1200, y=320) -> charge -> release -> emits launch voice & enters upper deck!
     game.pointer(0, 1200, 320);
     for (int i = 0; i < 20; ++i) game.update(33);
     game.pointer(1, 1200, 320);
+    const std::string launch_voice = game.take_voice_request();
+    if (launch_voice.rfind("PIN/", 0) != 0 || launch_voice.find("pb_") == std::string::npos) {
+        return fail("expected character launch voice request from VOICE.DAT on plunger release");
+    }
     bool reached_upper = false;
     for (int i = 0; i < 80; ++i) {
         game.update(16);
@@ -145,7 +157,7 @@ int test_play_flippers_pause_and_hanabi() {
         return fail("expected both flippers released");
     }
 
-    // Test ESCAPE button (kBtnEscape: x=1200, y=104) nudges ball cleanly without pausing
+    // Test ESCAPE button (kBtnEscape: x=1200, y=104) nudges ball & enforces 2-second cooldown
     const float before_esc_x = game.ball_x();
     const float before_esc_y = game.ball_y();
     game.pointer(0, 1200, 104);
@@ -153,6 +165,14 @@ int test_play_flippers_pause_and_hanabi() {
     if (game.paused()) return fail("ESCAPE tap must not pause the game");
     if (game.ball_x() == before_esc_x && game.ball_y() == before_esc_y) {
         return fail("ESCAPE tap did not nudge ball in play");
+    }
+    if (game.escape_cooldown_ms() != 2000) {
+        return fail("expected ESCAPE cooldown to be 2000ms (2 seconds)");
+    }
+    // Tap again after 500ms -> must still be on cooldown!
+    for (int i = 0; i < 10; ++i) game.update(50);
+    if (game.escape_cooldown_ms() <= 1000) {
+        return fail("expected ESCAPE cooldown still > 1000ms after 500ms");
     }
 
     // Test PAUSE tap DOWN+UP stays Paused (regression check)

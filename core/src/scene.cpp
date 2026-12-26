@@ -1472,6 +1472,9 @@ void SceneRunner::sync_minigame() {
                 audio_->play_file(ch >= 0 ? ch : 3, se);
             }
         }
+        for (std::string voice = dcsv_pinball_->take_voice_request(); !voice.empty(); voice = dcsv_pinball_->take_voice_request()) {
+            scene_audio_.play_system_voice(voice);
+        }
         if (!dcsv_pinball_->active()) {
             using Out = DcsvPinballMinigame::Outcome;
             const auto out = dcsv_pinball_->outcome();

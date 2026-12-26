@@ -71,6 +71,11 @@ public:
     const std::vector<RankingEntry>& rankings() const;
 
     std::string take_se_request();
+    std::string take_voice_request();
+    int escape_cooldown_ms() const;
+    int bomb_fuse_frame() const;
+    int hook_hits() const;
+    bool octopus_holding() const;
 
 private:
     struct Impl;

@@ -50,6 +50,22 @@ constexpr SpriteRect kTitleDigitRects[10] = {
     {509, 104, 16, 24}, {533, 104, 16, 24},
 };
 
+// 15 DCSV Pinball cast voices inside VOICE.DAT (PIN/<dir>/pb_<code_ch>_<nn>.pcm)
+struct PinVoiceActor {
+    const char* dir;
+    char code;
+};
+constexpr std::array<PinVoiceActor, 15> kPinVoiceActors = {{
+    {"nemu", 'n'},    {"sakura", 's'},  {"moe", 'e'},     {"miharu", 'w'},  {"mako", 'm'},
+    {"alice", 'a'},   {"nanako", 'g'},  {"tamaki", 't'},  {"izumiko", 'b'}, {"kudo", 'd'},
+    {"kanae", 'l'},   {"yoriko", 'y'},  {"misaki", 'q'},  {"kasumi", 'r'},  {"suginami", 'o'},
+}};
+
+// Exact 10-frame bomb fuse burn + explosion strip in PIN/system_02.CRX (0x417B37..0x417CE1: y=1237, step=97)
+constexpr int kBombFuseFrames = 10;
+constexpr int kEscapeCooldownMs = 2000;
+constexpr int kFuseDetonateDurationMs = 8000;
+
 struct ScreenRect {
     int x = 0, y = 0, w = 0, h = 0;
     bool contains(int px, int py) const {
@@ -341,6 +357,39 @@ void glow_blue_triangles_in_place(std::vector<uint8_t>& frame, const Image& bg,
         }
     }
 }
+// Gently tones down only the bright pinkish-white hook neon pixels baked in stage_02
+// without creating any dark rectangular patch over the starry purple sky.
+void dim_baked_hook_neon(std::vector<uint8_t>& frame, const Image& bg) {
+    if (!bg.valid()) return;
+    const int sx0 = std::max(kPlayX, to_screen_x(186.0f));
+    const int sy0 = std::max(0, to_screen_y(3.0f));
+    const int sx1 = std::min(kPlayX + kPlayW, to_screen_x(226.0f));
+    const int sy1 = std::min(kScreenH, to_screen_y(66.0f));
+    for (int py = sy0; py < sy1; ++py) {
+        const int by = std::clamp(int((py - kPlayY) / kScale), 0, bg.h - 1);
+        const int fade = (by <= 54) ? 255 : std::max(0, ((66 - by) * 255) / 12);
+        if (fade == 0) continue;
+        const uint8_t* srow = bg.rgba.data() + size_t(by) * bg.w * 4;
+        uint8_t* drow = frame.data() + size_t(py) * kScreenW * 4;
+        for (int px = sx0; px < sx1; ++px) {
+            const int bx = std::clamp(int((px - kPlayX) / kScale), 0, bg.w - 1);
+            const uint8_t* s = srow + size_t(bx) * 4;
+            const int r = s[0], g = s[1], b = s[2];
+            // Only attenuate bright magenta/white hook glow; keep dark starry sky untouched!
+            if (r < 115 || b < 115) continue;
+            const int excess = std::clamp(((r + b) - 210) * 2, 0, 255);
+            const int mix = (excess * fade) / 255;
+            if (mix <= 0) continue;
+            uint8_t* d = drow + size_t(px) * 4;
+            const int inv = 255 - mix;
+            d[0] = uint8_t((46 * mix + d[0] * inv) / 255);
+            d[1] = uint8_t((24 * mix + d[1] * inv) / 255);
+            d[2] = uint8_t((72 * mix + d[2] * inv) / 255);
+            d[3] = 255;
+        }
+    }
+}
+
 void blit_native_green_triangle(std::vector<uint8_t>& frame, const Image& src,
                                 SpriteRect sr, float gx, float gy, float gw, float gh) {
     if (!src.valid() || sr.w <= 0 || sr.h <= 0) return;
@@ -502,7 +551,8 @@ enum class MaskKind {
     HookGate,
     BombHole,
     Slingshot,
-    Kickback,
+    KickbackLeft,
+    KickbackRight,
     DropTarget0,
     DropTarget1,
     DropTarget2,
@@ -512,18 +562,27 @@ enum class MaskKind {
     Skewer1,
     Skewer2,
     Skewer3,
+    Rail0,
+    Rail1,
+    Rail2,
+    Rail3,
+    Rail4,
     MultLane,
 };
 
 MaskKind classify_mask_pixel(uint8_t r, uint8_t g, uint8_t b, int deck) {
-    // White open playfield or cyan flipper sweep zone (flippers handled analytically)
+    // White open playfield, pure magenta (#ff00ff) rollover zones (fans & right oval stall lights),
+    // and cyan flipper sweep zones are ALL open pass-through!
     if (r > 235 && g > 235 && b > 235) return MaskKind::Open;
+    if (r > 235 && g < 20 && b > 235) return MaskKind::Open;
     if (r < 25 && g > 160 && b > 210) return MaskKind::Open;
     if (r < 25 && g < 70 && b > 70 && b < 120 && deck == 0) return MaskKind::Open;
 
     if (deck == 0) {
         if (r > 210 && g < 30 && b < 55) return MaskKind::Slingshot;
-        if (r > 130 && g < 30 && b > 45 && b < 100) return MaskKind::Kickback;
+        // Exact DCSV.EXE left (#e10057) & right (#970038) Dog Mascot kickback outlanes
+        if (r > 195 && g < 25 && b > 65 && b < 110) return MaskKind::KickbackLeft;
+        if (r > 125 && r < 180 && g < 25 && b > 40 && b < 78) return MaskKind::KickbackRight;
         if (r > 125 && r < 150 && g > 190 && b > 140 && b < 175) return MaskKind::DropTarget0;
         if (r > 155 && r < 185 && g > 200 && b > 140 && b < 175) return MaskKind::DropTarget1;
         if (r > 185 && r < 215 && g > 215 && b > 140 && b < 175) return MaskKind::DropTarget2;
@@ -539,16 +598,24 @@ MaskKind classify_mask_pixel(uint8_t r, uint8_t g, uint8_t b, int deck) {
     if (r > 80 && r < 105 && g > 45 && g < 70 && b < 35) return MaskKind::OneWayGate; // Top exit gate (x=495..511)
     if (r < 20 && g > 70 && g < 100 && b > 100 && b < 130) return MaskKind::HookGate; // #005572 salmon hook gate
     if (r > 50 && r < 75 && g < 30 && b > 110 && b < 140) return MaskKind::BombHole;  // #3d117b top-left bomb hole
+    if (r > 90 && r < 126 && g < 20 && b < 30) return MaskKind::BombHole;             // #6c000e top-left bomb pocket
+    if (r > 90 && r < 118 && g < 24 && b > 108 && b < 138) return MaskKind::Open;     // #66097b small marker near green hole
     if (r > 215 && g > 85 && g < 120 && b < 45) return MaskKind::Open;   // Center orange bumper
     if (r > 210 && g < 30 && b > 105 && b < 150) return MaskKind::Open;  // Top-left pink bumper
     if (r > 210 && g < 30 && b > 25 && b < 60) return MaskKind::Open;    // Top-right red bumper
     if (r < 30 && g > 235 && b < 30) return MaskKind::BonusHole;         // Bottom-right green hole
     if (r > 125 && r < 165 && g > 190 && b > 225) return MaskKind::Open; // Goldfish ramp interior
+    // 5 curved sauce/rail neon sensors matching exact DCSV.EXE BGR checks at 0x414D9B..0x414EB9
+    if (r < 20 && g > 68 && g < 92 && b > 65 && b < 88) return MaskKind::Rail0;       // #004e4b bottom rail
+    if (r < 20 && g > 64 && g < 86 && b > 34 && b < 56) return MaskKind::Rail1;       // #004b2c
+    if (r < 20 && g > 74 && g < 96 && b > 14 && b < 36) return MaskKind::Rail2;       // #005418
+    if (r > 46 && r < 72 && g > 84 && g < 108 && b < 24) return MaskKind::Rail3;      // #3a5f0b
+    if (r > 108 && r < 138 && g > 106 && g < 134 && b < 20) return MaskKind::Rail4;   // #7a7700 top rail
     // 4 left skewer lanes matching exact DCSV.EXE BGR checks at 0x414B57..0x414CBB
-    if (r > 155 && r < 180 && g > 150 && g < 176 && b < 20) return MaskKind::Skewer0;
-    if (r > 235 && g > 230 && b < 20) return MaskKind::Skewer1;
-    if (r > 240 && g > 230 && b > 85 && b < 120) return MaskKind::Skewer2;
-    if (r > 240 && g > 235 && b > 140 && b < 175) return MaskKind::Skewer3;
+    if (r > 150 && r < 185 && g > 150 && g < 178 && b < 20) return MaskKind::Skewer0; // #a8a400 Yakitori
+    if (r > 235 && g > 230 && b < 20) return MaskKind::Skewer1;                       // #f9f400 Squid
+    if (r > 240 && g > 230 && b > 85 && b < 120) return MaskKind::Skewer2;            // #fdf666 Corn
+    if (r > 240 && g > 235 && b > 140 && b < 175) return MaskKind::Skewer3;           // #fff99d Frankfurter
     if (r > 155 && g > 150 && b < 175) return MaskKind::Open;            // Other yellow lane accents
     if (r > 230 && g > 145 && b > 145) return MaskKind::Open;            // Pink ramp gates
     return MaskKind::Wall;
@@ -621,12 +688,32 @@ struct DcsvPinballMinigame::Impl {
     int title_firework_ms = 600;
     int anim_ms = 0;
     int banner_ms = 0;
-    int banner_kind = 0; // 0 = none, 1 = READY, 2 = GO!
+    int banner_kind = 0; // 0 = none, 1 = READY, 2 = GO!, 3 = FAIL
     int slingshot_flash_ms = 0;
     int bomb_flash_ms = 0;
+    int fuse_detonate_ms = 0;     // Counts down 4500->0 when Matsuri hits 100%, auto-detonating Hanabi!
+    int fuse_tick_ms = 0;
+    int bomb_exploding_ms = 0;    // 550ms explosion burst animation right before auto-Hanabi launch
+    int hook_hits = 0;            // 0 = pink neon ON (closed), 1 = pink neon OFF (closed), 2 = pass-through
+    int hook_cooldown_ms = 0;
+    int octo_hold_ms = 0;         // 720ms octopus catch & mouth spit-out sequence on lower deck
+    int octo_cooldown_ms = 0;
+    bool octo_spit_fired = false;
+    int poi_seq_ms = 0;           // 1350ms 3-hop goldfish poi animation on upper deck (DCSV.EXE 0x4176A2)
+    int poi_seq_last_step = -1;
+    int poi_restore_ms = 0;       // 1800ms progressive restore of ripped blue-star poi scoops
+    int kuma_eat_ms = 0;          // 3240ms realistic roaring bear chomp -> "……" -> spit-out event (0x41DBC0)
+    int kuma_eat_last_frame = -1;
+    int big_bear_hits = 0;
+    bool dog_left_active = true;  // Left outlane puppy kickback mascot (DCSV.EXE 0x41B01D)
+    bool dog_right_active = true; // Right outlane puppy kickback mascot (DCSV.EXE 0x41B1A5)
+    int dog_left_jump_ms = 0;
+    int dog_right_jump_ms = 0;
+    int voice_cooldown_ms = 0;
     int utamaru_cooldown_ms = 0;
-    int lower_bonus_side = 1; // 0 = left koi BONUS, 1 = right koi BONUS (switches on hit / new ball!)
-    int upper_bonus_side = 0; // 0 = top-left bomb/skewer BONUS, 1 = bottom-right Utamaru/poi BONUS
+    int lower_bonus_side = 1;     // 0 = left koi BONUS, 1 = right koi BONUS
+    int lower_top_bonus_side = 1; // 0 = top-left 3-takoyaki BONUS, 1 = top-right 3-triangle hole BONUS
+    int upper_bonus_side = 0;     // 0 = top-left 4-triangle bomb/skewer BONUS, 1 = bottom-right 3-triangle cat BONUS
     bool ranking_recorded = false;
 
     // Ball & plunger physics
@@ -636,19 +723,27 @@ struct DcsvPinballMinigame::Impl {
     bool plunger_held = false;
     float plunger_charge = 0.0f;
     int hole_hold_ms = 0;
+    float hole_eject_x = 0.0f, hole_eject_y = 0.0f;
+    bool hole_use_eject_pos = false;
     float hole_eject_vx = 0.0f, hole_eject_vy = 0.0f;
     int stuck_ms = 0;
     float stuck_anchor_x = 768.0f, stuck_anchor_y = 480.0f;
     int escape_cooldown_ms = 0;
     int target_cooldown_ms = 0;
-    int fan_cooldown_ms = 0;
     int spinner_cooldown_ms = 0;
     int poi_cooldown_ms = 0;
     std::array<bool, 3> drop_targets = {false, false, false};
     std::array<bool, 4> fan_lit = {false, false, false, false};
+    std::array<int, 4> fan_spin_ms = {0, 0, 0, 0};
+    std::array<int, 4> fan_hit_cd_ms = {0, 0, 0, 0};
     std::array<bool, 3> spinner_lit = {false, false, false};
     std::array<bool, 3> poi_broken = {false, false, false};
     std::array<bool, 4> skewer_lit = {false, false, false, false};
+    std::array<int, 4> skewer_sizzle_ms = {0, 0, 0, 0};
+    std::array<int, 4> skewer_cooldown_ms = {0, 0, 0, 0};
+    std::array<int, 5> rail_glow_ms = {0, 0, 0, 0, 0};
+    std::array<int, 4> oval_glow_ms = {0, 0, 0, 0};
+    std::array<int, 4> oval_hit_cd_ms = {0, 0, 0, 0};
 
     bool left_flip_down = false;
     bool right_flip_down = false;
@@ -669,6 +764,7 @@ struct DcsvPinballMinigame::Impl {
     std::vector<Rocket> rockets;
     std::vector<RankingEntry> rankings;
     std::deque<std::string> se_queue;
+    std::deque<std::string> voice_queue;
 
     Image title_bg, title_chip0, title_chip1;
     Image stage_01, stage_02, mask_01, mask_02;
@@ -684,6 +780,50 @@ struct DcsvPinballMinigame::Impl {
         if (data_dir.empty() || !name) return;
         const std::string full = dc4::resolve_asset(data_dir + "/SE/" + name);
         if (dc4::asset_exists(full) && se_queue.size() < 8) se_queue.push_back(full);
+    }
+
+    void queue_voice_path(const std::string& rel_path, bool priority = false) {
+        if (rel_path.empty()) return;
+        if (!priority && voice_cooldown_ms > 0) return;
+        if (voice_queue.size() >= 4) voice_queue.pop_front();
+        voice_queue.push_back(rel_path);
+        voice_cooldown_ms = priority ? 500 : 850;
+    }
+
+    void queue_pin_voice(int clip_a, int clip_b = -1, bool priority = false) {
+        const auto& actor = kPinVoiceActors[next_rand() % kPinVoiceActors.size()];
+        const int clip = (clip_b >= 0 && (next_rand() & 1)) ? clip_b : clip_a;
+        char buf[64];
+        std::snprintf(buf, sizeof(buf), "PIN/%s/pb_%c_%02d.pcm", actor.dir, actor.code, clip);
+        queue_voice_path(buf, priority);
+    }
+
+    int current_bomb_fuse_frame() const {
+        if (bomb_exploding_ms > 0) return 8 + ((anim_ms / 95) % 2);
+        if (matsuri_gauge >= 100 && fuse_detonate_ms > 0) {
+            const float progress = 1.0f - (float(fuse_detonate_ms) / float(kFuseDetonateDurationMs));
+            return std::clamp(4 + int(progress * 4.0f), 4, 7);
+        }
+        if (bomb_flash_ms > 0) return std::min(7, 3 + ((anim_ms / 90) % 3));
+        if (matsuri_gauge <= 0) return 0;
+        return std::clamp((matsuri_gauge * 4) / 100, 1, 4);
+    }
+
+    void spawn_sizzle_sparks(float gx, float gy, int count = 10) {
+        for (int i = 0; i < count && sparks.size() < 420; ++i) {
+            const float vx = (float(int(next_rand() % 40) - 20)) * 0.08f;
+            const float vy = -(1.2f + float(next_rand() % 20) * 0.09f);
+            const bool steam = (i % 3 == 0);
+            sparks.push_back({
+                gx + float(int(next_rand() % 24) - 12),
+                gy + float(int(next_rand() % 16) - 8),
+                vx, vy, 0, steam ? 620 : 420,
+                steam ? uint8_t(245) : uint8_t(255),
+                steam ? uint8_t(245) : uint8_t(196 + (next_rand() % 55)),
+                steam ? uint8_t(255) : uint8_t(70),
+                steam ? 4 : 3
+            });
+        }
     }
 
     void seed_default_rankings() {
@@ -753,10 +893,23 @@ struct DcsvPinballMinigame::Impl {
         plunger_held = false;
         plunger_charge = 0.0f;
         hole_hold_ms = 0;
+        hole_use_eject_pos = false;
+        octo_hold_ms = 0;
+        octo_spit_fired = false;
+        poi_seq_ms = 0;
+        poi_seq_last_step = -1;
+        kuma_eat_ms = 0;
+        kuma_eat_last_frame = -1;
+        dog_left_active = true;
+        dog_right_active = true;
+        dog_left_jump_ms = 0;
+        dog_right_jump_ms = 0;
+        hook_hits = 0;
         stuck_ms = 0;
         stuck_anchor_x = bx;
         stuck_anchor_y = by;
         lower_bonus_side = int(next_rand() % 2);
+        lower_top_bonus_side = int(next_rand() % 2);
         upper_bonus_side = int(next_rand() % 2);
     }
 
@@ -774,19 +927,45 @@ struct DcsvPinballMinigame::Impl {
         ranking_recorded = false;
         drop_targets = {false, false, false};
         fan_lit = {false, false, false, false};
+        fan_spin_ms = {0, 0, 0, 0};
+        fan_hit_cd_ms = {0, 0, 0, 0};
         spinner_lit = {false, false, false};
         poi_broken = {false, false, false};
         skewer_lit = {false, false, false, false};
-        fan_cooldown_ms = 0;
+        skewer_sizzle_ms = {0, 0, 0, 0};
+        skewer_cooldown_ms = {0, 0, 0, 0};
+        rail_glow_ms = {0, 0, 0, 0, 0};
+        oval_glow_ms = {0, 0, 0, 0};
+        oval_hit_cd_ms = {0, 0, 0, 0};
         spinner_cooldown_ms = 0;
         poi_cooldown_ms = 0;
+        poi_seq_ms = 0;
+        poi_seq_last_step = -1;
+        poi_restore_ms = 0;
+        kuma_eat_ms = 0;
+        kuma_eat_last_frame = -1;
+        big_bear_hits = 0;
+        dog_left_active = true;
+        dog_right_active = true;
+        dog_left_jump_ms = 0;
+        dog_right_jump_ms = 0;
         utamaru_cooldown_ms = 0;
         slingshot_flash_ms = 0;
         bomb_flash_ms = 0;
+        fuse_detonate_ms = 0;
+        fuse_tick_ms = 0;
+        bomb_exploding_ms = 0;
+        hook_hits = 0;
+        hook_cooldown_ms = 0;
+        octo_hold_ms = 0;
+        octo_cooldown_ms = 0;
+        octo_spit_fired = false;
+        voice_cooldown_ms = 0;
         escape_cooldown_ms = 0;
         popups.clear();
         sparks.clear();
         rockets.clear();
+        voice_queue.clear();
         place_ball_on_plunger();
         banner_kind = 1;
         banner_ms = 1100;
@@ -828,7 +1007,16 @@ struct DcsvPinballMinigame::Impl {
     }
 
     void charge_matsuri(int delta) {
+        const int prev = matsuri_gauge;
         matsuri_gauge = std::min(100, matsuri_gauge + delta);
+        if (prev < 100 && matsuri_gauge >= 100 && fuse_detonate_ms == 0 && bomb_exploding_ms == 0) {
+            fuse_detonate_ms = kFuseDetonateDurationMs;
+            fuse_tick_ms = 250;
+            queue_se("se_sv_097.pcm");
+            if (popups.size() < 12) {
+                popups.push_back({110.0f, 68.0f, 0, 950, "FUSE LIT!", 0xFFE66D});
+            }
+        }
     }
 
     void spawn_firework_burst(float gx, float gy, int ring_count) {
@@ -867,7 +1055,8 @@ struct DcsvPinballMinigame::Impl {
     }
 
     void trigger_escape_kick(bool manual) {
-        if (on_plunger || hole_hold_ms > 0 || mode != Mode::Playing || game_over) return;
+        if (on_plunger || hole_hold_ms > 0 || octo_hold_ms > 0 || poi_seq_ms > 0 || kuma_eat_ms > 0 ||
+            mode != Mode::Playing || game_over) return;
         if (manual && escape_cooldown_ms > 0) return;
 
         // Right-side upper-deck pocket (between oval stall lights & goldfish poi ramp):
@@ -888,8 +1077,8 @@ struct DcsvPinballMinigame::Impl {
         stuck_anchor_x = bx;
         stuck_anchor_y = by;
         if (manual) {
-            escape_cooldown_ms = 450;
-            queue_se("014.pcm");
+            escape_cooldown_ms = kEscapeCooldownMs; // 2-second cooldown per user request
+            queue_se("se_sv_094.pcm");
             if (popups.size() < 12) {
                 popups.push_back({bx, by - 14.0f, 0, 560, "ESCAPE!", 0xFFE680});
             }
@@ -904,15 +1093,19 @@ struct DcsvPinballMinigame::Impl {
         plunger_charge = 0.0f;
         bvx = 0.0f;
         bvy = -(25.0f + power * 19.0f); // Strong PC-like launch (-25..-44) that rockets around upper stall arch
-        queue_se("012.pcm");
+        queue_se("se_sv_106.pcm");      // Authentic DCSV.EXE 0x416EDC plunger SE
+        queue_pin_voice(3, 4, true);    // Authentic DCSV.EXE 0x416EE1 character launch voice!
     }
 
     void trigger_hanabi_transition() {
         if (mode != Mode::Playing || game_over) return;
         matsuri_gauge = 0;
+        fuse_detonate_ms = 0;
+        bomb_exploding_ms = 0;
         left_flip_down = false;
         right_flip_down = false;
         plunger_held = false;
+        queue_se("se_sv_101.pcm");
         outcome = Outcome::TriggerHanabi;
         mode = Mode::Idle;
     }
@@ -942,10 +1135,15 @@ struct DcsvPinballMinigame::Impl {
         }
         const uint8_t* p = m.rgba.data() + (size_t(y) * m.w + size_t(x)) * 4;
         const MaskKind kind = classify_mask_pixel(p[0], p[1], p[2], cur_deck);
-        // Yellow outline around the right goldfish ramp (x > 200) is not a left skewer trigger
+        // Below the top-left bomb hole (y >= 166), let ejected balls drop freely into the skewer/rail lane!
+        if (cur_deck == 1 && kind == MaskKind::BombHole && y >= 166) return MaskKind::Open;
+        // Yellow/green accents outside the left behind-salmon lane (x > 200) are not skewer/rail triggers
         if (cur_deck == 1 && x > 200 &&
             (kind == MaskKind::Skewer0 || kind == MaskKind::Skewer1 ||
-             kind == MaskKind::Skewer2 || kind == MaskKind::Skewer3)) {
+             kind == MaskKind::Skewer2 || kind == MaskKind::Skewer3 ||
+             kind == MaskKind::Rail0 || kind == MaskKind::Rail1 ||
+             kind == MaskKind::Rail2 || kind == MaskKind::Rail3 ||
+             kind == MaskKind::Rail4)) {
             return MaskKind::Open;
         }
         return kind;
@@ -987,7 +1185,62 @@ struct DcsvPinballMinigame::Impl {
             const float kick = 12.5f + 8.5f * t;
             bvx = nx * kick * 0.68f + (f.is_left ? 2.4f : -2.4f) * (t - 0.35f);
             bvy = -std::max(13.5f, std::abs(ny) * kick + 7.0f);
-            queue_se("008.pcm");
+            queue_se("se_sv_090.pcm");
+        }
+    }
+
+    void trigger_skewer_hit(size_t idx) {
+        if (idx >= 4 || skewer_cooldown_ms[idx] > 0) return;
+        static constexpr float kSkewerPos[4][2] = {{38.0f, 320.0f}, {52.0f, 400.0f}, {78.0f, 474.0f}, {124.0f, 542.0f}};
+        static constexpr const char* kSkewerNames[4] = {"YAKITORI!", "IKA-YAKI!", "CORN!", "FRANK!"};
+        skewer_cooldown_ms[idx] = 360;
+        skewer_sizzle_ms[idx] = 950;
+        const bool newly_lit = !skewer_lit[idx];
+        skewer_lit[idx] = true;
+
+        // Authentic DCSV.EXE 0x414B57..0x414D8E: frying/sizzling SE (se_sv_105.pcm) + 1,500 * mult!
+        queue_se("se_sv_105.pcm");
+        spawn_sizzle_sparks(kSkewerPos[idx][0], kSkewerPos[idx][1], 14);
+        add_score(1500, kSkewerPos[idx][0] + 24.0f, kSkewerPos[idx][1] - 10.0f, kSkewerNames[idx], 0xFFC078);
+        if (upper_bonus_side == 0) {
+            add_score(1500, kSkewerPos[idx][0] + 24.0f, kSkewerPos[idx][1] - 32.0f, "BONUS!", 0x7CFFB2);
+            upper_bonus_side = 1;
+        }
+        if (newly_lit) {
+            charge_matsuri(3);
+            advance_wheel(1);
+            queue_pin_voice(10 + int(next_rand() % 9));
+        }
+        if (skewer_lit[0] && skewer_lit[1] && skewer_lit[2] && skewer_lit[3]) {
+            skewer_lit = {false, false, false, false};
+            add_score(5000, 90.0f, 390.0f, "STALL CLEAR!", 0xFFE680);
+            charge_matsuri(12);
+            queue_pin_voice(20, 30, true);
+        }
+    }
+
+    void trigger_octopus_catch(size_t tako_idx) {
+        if (octo_hold_ms > 0 || octo_cooldown_ms > 0) return;
+        if (tako_idx < 3) drop_targets[tako_idx] = true;
+        octo_hold_ms = 720;
+        octo_cooldown_ms = 1400;
+        octo_spit_fired = false;
+        bx = 68.0f;
+        by = 78.0f;
+        bvx = 0.0f;
+        bvy = 0.0f;
+        lower_top_bonus_side = 1;
+        add_score(5000, 128.0f, 110.0f, "TAKO BONUS!", 0x7CFFB2);
+        charge_matsuri(10);
+        advance_wheel(2);
+        spawn_sizzle_sparks(108.0f, 108.0f, 14);
+        queue_se("se_sv_109.pcm");
+        queue_pin_voice(10 + int(next_rand() % 9), -1, true);
+        if (drop_targets[0] && drop_targets[1] && drop_targets[2]) {
+            drop_targets = {false, false, false};
+            boost_multiplier(1, 132.0f, 92.0f);
+            add_score(5000, 132.0f, 84.0f, "BONUS x" + std::to_string(multiplier), 0xFFD760);
+            charge_matsuri(8);
         }
     }
 
@@ -996,135 +1249,197 @@ struct DcsvPinballMinigame::Impl {
         if (kind == MaskKind::Slingshot) {
             // Exact PC value: Goldfish slingshots = 3,000 * mult (0x415D34..0x415E95)
             add_score(3000, bx, by);
-            charge_matsuri(6);
+            charge_matsuri(2);
             const int hit_side = (bx < 370.0f) ? 0 : 1;
             if (hit_side == lower_bonus_side) {
-                // Active blinking green BONUS koi hit! Extra jackpot + switch active BONUS side
                 add_score(3000, bx, by - 20.0f, "BONUS!", 0x7CFFB2);
-                charge_matsuri(12);
+                charge_matsuri(4);
                 advance_wheel(1);
                 lower_bonus_side = 1 - lower_bonus_side;
+                queue_pin_voice(10 + int(next_rand() % 9));
             }
             slingshot_flash_ms = 180;
             target_cooldown_ms = 140;
-            queue_se("011.pcm");
+            queue_se("se_sv_102.pcm");
             return;
         }
-        if (kind == MaskKind::Kickback) {
-            bvy = -13.5f;
-            bvx = bx < 400.0f ? 3.5f : -3.5f;
-            add_score(1000, bx, by, "SAVE");
-            charge_matsuri(8);
-            target_cooldown_ms = 240;
-            queue_se("014.pcm");
+        if (kind == MaskKind::KickbackLeft || kind == MaskKind::KickbackRight) {
+            const bool is_left = (kind == MaskKind::KickbackLeft);
+            bool& dog_on = is_left ? dog_left_active : dog_right_active;
+            int& dog_jump = is_left ? dog_left_jump_ms : dog_right_jump_ms;
+            if (!dog_on) return;
+            // Puppy jumps up & kicks the ball back into play (DCSV.EXE 0x41B01D..0x41B293)!
+            dog_jump = 380;
+            bvy = -16.5f;
+            bvx = is_left ? 2.6f : -2.6f;
+            by = std::min(by, 412.0f);
+            add_score(1000, is_left ? 34.0f : 708.0f, 398.0f, "WAN! SAVE!", 0xFFE680);
+            charge_matsuri(2);
+            target_cooldown_ms = 320;
+            spawn_sizzle_sparks(is_left ? 26.0f : 714.0f, 418.0f, 10);
+            queue_se("se_sv_094.pcm");
             return;
         }
         if (kind == MaskKind::DropTarget0 || kind == MaskKind::DropTarget1 || kind == MaskKind::DropTarget2) {
             const size_t idx = size_t(int(kind) - int(MaskKind::DropTarget0));
+            if (lower_top_bonus_side == 0 && octo_cooldown_ms == 0 && octo_hold_ms == 0) {
+                trigger_octopus_catch(idx);
+                return;
+            }
             target_cooldown_ms = 180;
             if (drop_targets[idx]) return;
             drop_targets[idx] = true;
-            // Exact PC value: drop targets = 2,000 * mult (0x414F1A)
-            add_score(2000, bx, by, "TARGET", 0x9EFFA8);
-            charge_matsuri(15);
+            add_score(2000, bx, by, "TAKOYAKI", 0x9EFFA8);
+            charge_matsuri(4);
             advance_wheel(1);
-            queue_se("015.pcm");
+            queue_se("se_sv_096.pcm");
             if (drop_targets[0] && drop_targets[1] && drop_targets[2]) {
                 drop_targets = {false, false, false};
                 boost_multiplier(1, bx, by);
                 add_score(5000, bx, by - 18.0f, "BONUS x" + std::to_string(multiplier), 0xFFD760);
-                charge_matsuri(30);
+                charge_matsuri(8);
             }
             return;
         }
         if (kind == MaskKind::Skewer0 || kind == MaskKind::Skewer1 ||
             kind == MaskKind::Skewer2 || kind == MaskKind::Skewer3) {
-            const size_t idx = size_t(int(kind) - int(MaskKind::Skewer0));
-            target_cooldown_ms = 170;
-            if (skewer_lit[idx]) return;
-            skewer_lit[idx] = true;
-            // Exact PC value: skewer lanes = 1,500 * mult (0x414B6F..0x414D53)
-            add_score(1500, bx, by, "SKEWER", 0xFFC078);
-            if (upper_bonus_side == 0) {
-                add_score(1500, bx, by - 20.0f, "BONUS!", 0x7CFFB2);
-                upper_bonus_side = 1;
-            }
-            charge_matsuri(12);
-            advance_wheel(1);
-            queue_se("015.pcm");
-            if (skewer_lit[0] && skewer_lit[1] && skewer_lit[2] && skewer_lit[3]) {
-                skewer_lit = {false, false, false, false};
-                add_score(5000, bx, by - 18.0f, "STALL CLEAR", 0xFFE680);
-                charge_matsuri(25);
-            }
+            trigger_skewer_hit(size_t(int(kind) - int(MaskKind::Skewer0)));
             return;
         }
         if (kind == MaskKind::Vortex) {
             target_cooldown_ms = 320;
             add_score(3000, 370.0f, 180.0f, "MATSURI", 0xF0A8FF);
-            charge_matsuri(25);
+            charge_matsuri(6);
             advance_wheel(2);
-            queue_se("020.pcm");
+            // Re-arm one missing guard dog on Vortex hit!
+            if (!dog_left_active) dog_left_active = true;
+            else if (!dog_right_active) dog_right_active = true;
+            queue_se("se_sv_109.pcm");
             return;
         }
         if (kind == MaskKind::BombHole && !on_plunger) {
-            // Top-left bomb bonus hole behind salmon (#3d117b at 0x4149E5)
+            // Top-left bomb bonus hole behind salmon -> lights fuse & drops cleanly down the 4 sizzling skewers!
             hole_hold_ms = 380;
-            bomb_flash_ms = 550;
-            hole_eject_vx = 5.5f;
-            hole_eject_vy = 8.5f;
+            bomb_flash_ms = 650;
+            hole_use_eject_pos = true;
+            hole_eject_x = 44.0f;
+            hole_eject_y = 188.0f;
+            hole_eject_vx = -0.6f;
+            hole_eject_vy = 9.4f;
+            bx = 46.0f;
+            by = 104.0f;
             bvx = 0.0f;
             bvy = 0.0f;
             const int base = (upper_bonus_side == 0) ? 5000 : 3000;
             add_score(base, 64.0f, 108.0f, "BOMB BONUS!", 0x7CFFB2);
             if (upper_bonus_side == 0) upper_bonus_side = 1;
-            charge_matsuri(30);
+            charge_matsuri(18);
             advance_wheel(2);
             target_cooldown_ms = 650;
-            queue_se("022.pcm");
+            spawn_sizzle_sparks(54.0f, 44.0f, 18);
+            queue_se("se_sv_097.pcm");
+            queue_pin_voice(5, 21, true);
             return;
         }
         if (kind == MaskKind::BonusHole && !on_plunger) {
+            if (deck == 1 && poi_seq_ms == 0) {
+                // Upper-deck bottom-right hole below the water pool -> authentic 3-hop Goldfish Poi sequence!
+                poi_seq_ms = 1350;
+                poi_seq_last_step = -1;
+                poi_restore_ms = 0;
+                poi_broken = {false, false, false};
+                bx = 592.0f;
+                by = 476.0f;
+                bvx = 0.0f;
+                bvy = 0.0f;
+                const bool cat_bonus = (upper_bonus_side == 1);
+                add_score(cat_bonus ? 5000 : 1000, 580.0f, 464.0f,
+                          cat_bonus ? "POI BONUS!" : "POI HOLE!", 0x7CFFB2);
+                if (cat_bonus) upper_bonus_side = 0;
+                charge_matsuri(12);
+                advance_wheel(2);
+                target_cooldown_ms = 700;
+                queue_se("se_sv_109.pcm");
+                queue_voice_path("PIN/utamaru/pb_u_05.pcm", true);
+                return;
+            }
             hole_hold_ms = 360;
+            hole_use_eject_pos = false;
             hole_eject_vx = bx > 400.0f ? -6.5f : 6.5f;
             hole_eject_vy = 5.5f;
             bvx = 0.0f;
             bvy = 0.0f;
-            // Exact PC value: 500 * mult (doubled when lit) at 0x415EE3, plus matsuri boost
-            const int base = (matsuri_gauge >= 50) ? 1000 : 500;
-            add_score(base, bx, by, "HOLE BONUS", 0x99EEFF);
-            charge_matsuri(25);
+            const bool lower_hole_bonus = (deck == 0 && lower_top_bonus_side == 1);
+            const int base = lower_hole_bonus ? 5000 : (matsuri_gauge >= 50 ? 1000 : 500);
+            add_score(base, bx, by, lower_hole_bonus ? "HOLE BONUS!" : "HOLE", 0x7CFFB2);
+            if (lower_hole_bonus) {
+                lower_top_bonus_side = 0;
+                queue_pin_voice(10 + int(next_rand() % 9));
+            }
+            charge_matsuri(8);
             advance_wheel(1);
             target_cooldown_ms = 550;
-            queue_se("022.pcm");
+            queue_se("se_sv_109.pcm");
         }
     }
 
     void check_rollover_zones() {
         if (deck == 0) {
-            if (fan_cooldown_ms > 0) return;
-            // 4 lower-deck 祭 fan return lanes -> +1 mult (cap x10 in DCSV.EXE!)
+            // 4 lower-deck 祭 fan return lanes (inner 1,2 = RED spinning fans; pass-through when already lit!)
             static constexpr float kFanX[4] = {26.0f, 92.0f, 652.0f, 712.0f};
             for (size_t i = 0; i < 4; ++i) {
-                if (std::hypot(bx - kFanX[i], by - 332.0f) < 26.0f) {
-                    fan_cooldown_ms = 450;
-                    if (!fan_lit[i]) {
-                        fan_lit[i] = true;
-                        boost_multiplier(1, kFanX[i], 320.0f);
-                        charge_matsuri(10);
-                        advance_wheel(1);
-                        queue_se("014.pcm");
-                    } else {
-                        add_score(500, kFanX[i], 320.0f, "MATSURI", 0xFFD2E4);
+                if (fan_hit_cd_ms[i] > 0) continue;
+                if (std::hypot(bx - kFanX[i], by - 332.0f) >= 26.0f) continue;
+                fan_hit_cd_ms[i] = 360;
+                const bool is_red_fan = (i == 1 || i == 2);
+                if (!fan_lit[i]) {
+                    fan_lit[i] = true;
+                    fan_spin_ms[i] = 950;
+                    boost_multiplier(1, kFanX[i], 320.0f);
+                    charge_matsuri(3);
+                    advance_wheel(1);
+                    queue_se("se_sv_094.pcm");
+                    if (is_red_fan && bvy > 1.5f) {
+                        // First hit on unlit red fan lights it up & spins it with a light bounce
+                        bvy = -std::clamp(bvy * 0.55f, 4.5f, 9.0f);
                     }
-                    if (fan_lit[0] && fan_lit[1] && fan_lit[2] && fan_lit[3]) {
-                        fan_lit = {false, false, false, false};
-                        add_score(5000, 370.0f, 280.0f, "FAN BONUS", 0xFFE680);
-                    }
-                    return;
+                } else {
+                    // Already lit fan: ball passes smoothly right through while fan spins top-to-bottom!
+                    fan_spin_ms[i] = 1150;
+                    add_score(1000, kFanX[i], 320.0f, "MATSURI", 0xFFD2E4);
+                    queue_se("se_sv_094.pcm");
                 }
+                if (fan_lit[0] && fan_lit[1] && fan_lit[2] && fan_lit[3]) {
+                    fan_lit = {false, false, false, false};
+                    dog_left_active = true;
+                    dog_right_active = true;
+                    add_score(5000, 370.0f, 280.0f, "FAN BONUS", 0xFFE680);
+                    charge_matsuri(8);
+                }
+                return;
             }
             return;
+        }
+
+        // Upper deck: 4 behind-the-salmon food skewers (Yakitori, Squid, Corn, Frankfurter)
+        static constexpr float kSkewerPos[4][2] = {{38.0f, 320.0f}, {52.0f, 400.0f}, {78.0f, 474.0f}, {124.0f, 542.0f}};
+        for (size_t i = 0; i < 4; ++i) {
+            if (skewer_cooldown_ms[i] == 0 && std::hypot(bx - kSkewerPos[i][0], by - kSkewerPos[i][1]) < 32.0f) {
+                trigger_skewer_hit(i);
+                return;
+            }
+        }
+
+        // Upper deck: 4 right-side oval stall lights along the curved lane (pass-through rollovers!)
+        static constexpr float kOvalPos[4][2] = {{598.0f, 214.0f}, {642.0f, 272.0f}, {664.0f, 336.0f}, {656.0f, 402.0f}};
+        for (size_t i = 0; i < 4; ++i) {
+            if (oval_hit_cd_ms[i] == 0 && std::hypot(bx - kOvalPos[i][0], by - kOvalPos[i][1]) < 28.0f) {
+                oval_hit_cd_ms[i] = 420;
+                oval_glow_ms[i] = 900;
+                add_score(1000, kOvalPos[i][0] - 10.0f, kOvalPos[i][1] - 10.0f, "STALL", 0xFFE08C);
+                charge_matsuri(2);
+                queue_se("se_sv_092.pcm");
+            }
         }
 
         // Upper deck: 3 candy-apple spinner circles (1,500 * mult each, 0x414B6F..0x414C52)
@@ -1135,35 +1450,36 @@ struct DcsvPinballMinigame::Impl {
                     spinner_cooldown_ms = 320;
                     spinner_lit[i] = true;
                     add_score(1500, kSpinX[i], 96.0f, "SPIN", 0xFF9E9E);
-                    charge_matsuri(8);
-                    queue_se("011.pcm");
+                    charge_matsuri(2);
+                    queue_se("se_sv_092.pcm");
                     if (spinner_lit[0] && spinner_lit[1] && spinner_lit[2]) {
                         spinner_lit = {false, false, false};
                         add_score(5000, 370.0f, 82.0f, "APPLE BONUS", 0xFFE680);
                         advance_wheel(2);
-                        charge_matsuri(20);
+                        charge_matsuri(8);
                     }
                     return;
                 }
             }
         }
 
-        // Upper deck: 3 goldfish poi drop targets (2,000 * mult each, 0x414F1A)
-        if (poi_cooldown_ms == 0) {
-            static constexpr float kPoiX[3] = {544.0f, 601.0f, 545.0f};
-            static constexpr float kPoiY[3] = {269.0f, 347.0f, 401.0f};
+        // Upper deck: 3 goldfish poi drop targets (exact DCSV.EXE scoop centers: bottom, middle, top)
+        if (poi_cooldown_ms == 0 && poi_seq_ms == 0) {
+            static constexpr float kPoiX[3] = {616.0f, 602.0f, 544.0f};
+            static constexpr float kPoiY[3] = {445.0f, 346.0f, 268.0f};
             for (size_t i = 0; i < 3; ++i) {
                 if (!poi_broken[i] && std::hypot(bx - kPoiX[i], by - kPoiY[i]) < 26.0f) {
                     poi_cooldown_ms = 300;
                     poi_broken[i] = true;
                     add_score(2000, kPoiX[i], kPoiY[i], "POI", 0x99EEFF);
-                    charge_matsuri(12);
+                    charge_matsuri(3);
                     advance_wheel(1);
-                    queue_se("015.pcm");
+                    queue_se("se_sv_096.pcm");
                     if (poi_broken[0] && poi_broken[1] && poi_broken[2]) {
-                        poi_broken = {false, false, false};
+                        poi_restore_ms = 1600;
                         add_score(5000, 560.0f, 320.0f, "GOLDFISH!", 0xFFE680);
-                        charge_matsuri(25);
+                        charge_matsuri(8);
+                        queue_voice_path("PIN/utamaru/pb_u_05.pcm");
                     }
                     return;
                 }
@@ -1180,13 +1496,14 @@ struct DcsvPinballMinigame::Impl {
                 add_score(1500, 524.0f, 422.0f, "BONUS!", 0x7CFFB2);
                 upper_bonus_side = 0;
             }
-            charge_matsuri(8);
-            queue_se("014.pcm");
+            charge_matsuri(2);
+            queue_se("se_sv_109.pcm");
+            queue_voice_path("PIN/utamaru/pb_u_05.pcm");
         }
     }
 
     void step_ball_substep(float sub_step) {
-        if (hole_hold_ms > 0) return;
+        if (hole_hold_ms > 0 || octo_hold_ms > 0 || poi_seq_ms > 0 || kuma_eat_ms > 0) return;
 
         // Gravity & subtle air damping
         bvy += 0.24f * sub_step;
@@ -1242,13 +1559,29 @@ struct DcsvPinballMinigame::Impl {
             }
         }
 
-        // Upper-deck 3 round festival bumpers
+        // Upper-deck 3 round festival bumpers (big center bear can trigger the Real Kuma eat easter egg!)
         if (deck == 1) {
             for (auto& bmp : upper_bumpers) {
                 const float dx = bx - bmp.x, dy = by - bmp.y;
                 const float dist = std::hypot(dx, dy);
                 const float min_d = kBallRadius + bmp.radius;
                 if (dist < min_d && dist > 0.001f) {
+                    if (bmp.sprite_kind == 2 && kuma_eat_ms == 0) {
+                        ++big_bear_hits;
+                        if (big_bear_hits >= 6 || (big_bear_hits >= 3 && (next_rand() % 10) == 0)) {
+                            // Trigger iconic Real Kuma eat -> "……" -> "ガァ……？" -> spit-out event!
+                            big_bear_hits = 0;
+                            kuma_eat_ms = 3240; // 27 frames x 120ms matching DCSV.EXE 0x41DBC0..0x41DEC8
+                            kuma_eat_last_frame = -1;
+                            bx = 358.0f;
+                            by = 360.0f;
+                            bvx = 0.0f;
+                            bvy = 0.0f;
+                            queue_se("se_sv_092.pcm");
+                            queue_pin_voice(5, 21, true);
+                            return;
+                        }
+                    }
                     const float nx = dx / dist, ny = dy / dist;
                     bx = bmp.x + nx * (min_d + 1.0f);
                     by = bmp.y + ny * (min_d + 1.0f);
@@ -1256,8 +1589,8 @@ struct DcsvPinballMinigame::Impl {
                     bvy = ny * 9.8f;
                     bmp.flash_ms = 180;
                     add_score(bmp.points, bmp.x, bmp.y - 24.0f);
-                    charge_matsuri(10);
-                    queue_se("010.pcm");
+                    charge_matsuri(2);
+                    queue_se("se_sv_092.pcm");
                 }
             }
         }
@@ -1284,9 +1617,62 @@ struct DcsvPinballMinigame::Impl {
             if (k == MaskKind::Open) continue;
             // Top-right one-way exit gate on upper deck: let ball launching left pass freely!
             if (k == MaskKind::OneWayGate && bvx < 0.0f) continue;
-            // Salmon hook gate (#005572): closed during top launch (bounces into candy apples!),
-            // opens when ball shoots UP/RIGHT out of the left chute behind the salmon!
-            if (k == MaskKind::HookGate && bvx > 2.5f) continue;
+            // Fishing hook gate (#005572) at top of salmon (matching PC DCSV.EXE 0x41D40E):
+            // Hit #1 turns the pink neon OFF (in place, bouncing ball back); Hit #2 lets ball pass right through!
+            if (k == MaskKind::HookGate) {
+                if (hook_hits >= 2) {
+                    if (bvx < 0.0f) bvx = std::min(bvx, -5.5f);
+                    continue;
+                }
+                if (hook_hits == 1 && hook_cooldown_ms == 0) {
+                    hook_hits = 2;
+                    hook_cooldown_ms = 500;
+                    queue_se("se_sv_099.pcm");
+                    add_score(2000, 196.0f, 52.0f, "HOOK OPEN!", 0x99F6FF);
+                    spawn_sizzle_sparks(198.0f, 36.0f, 10);
+                    charge_matsuri(5);
+                    if (bvx < 0.0f) {
+                        bvx = std::min(bvx, -6.5f);
+                        bvy = std::clamp(bvy, 1.8f, 5.2f);
+                    }
+                    continue;
+                }
+                if (hook_hits == 0 && hook_cooldown_ms == 0) {
+                    hook_hits = 1;
+                    hook_cooldown_ms = 360;
+                    queue_se("se_sv_099.pcm");
+                    add_score(1000, 196.0f, 52.0f, "HOOK 1/2!", 0xFFB0E0);
+                    spawn_sizzle_sparks(198.0f, 46.0f, 8);
+                }
+                nx_sum -= std::cos(ang);
+                ny_sum -= std::sin(ang);
+                ++hit_walls;
+                continue;
+            }
+            // Behind-salmon 5 sauce rail sensors & 4 food skewers are PASS-THROUGH (both top->bottom & bottom->top!)
+            if (k == MaskKind::Rail0 || k == MaskKind::Rail1 || k == MaskKind::Rail2 ||
+                k == MaskKind::Rail3 || k == MaskKind::Rail4) {
+                const size_t ridx = size_t(int(k) - int(MaskKind::Rail0));
+                rail_glow_ms[ridx] = 520;
+                continue;
+            }
+            if (k == MaskKind::Skewer0 || k == MaskKind::Skewer1 ||
+                k == MaskKind::Skewer2 || k == MaskKind::Skewer3) {
+                special = k;
+                continue;
+            }
+            // Lower-deck Takoyaki tray when BONUS neon is lit -> swallow ball cleanly into the Octopus!
+            if (deck == 0 && lower_top_bonus_side == 0 && octo_cooldown_ms == 0 &&
+                (k == MaskKind::DropTarget0 || k == MaskKind::DropTarget1 || k == MaskKind::DropTarget2)) {
+                special = k;
+                continue;
+            }
+            // Outlane dog kickback zones: pass-through when dog is gone; triggers dog jump kick when active!
+            if (k == MaskKind::KickbackLeft || k == MaskKind::KickbackRight) {
+                const bool active = (k == MaskKind::KickbackLeft) ? dog_left_active : dog_right_active;
+                if (active) special = k;
+                continue;
+            }
             if (k == MaskKind::Vortex || k == MaskKind::BonusHole || k == MaskKind::BombHole) {
                 special = k;
                 continue;
@@ -1331,7 +1717,10 @@ struct DcsvPinballMinigame::Impl {
         // Drain check below lower deck flippers
         if (deck == 0 && by > float(kNativeH + 18)) {
             --balls_left;
-            queue_se("026.pcm");
+            queue_se("se_sv_095.pcm");
+            queue_pin_voice(9, 48, true);
+            banner_kind = 3; // Pink PC FAIL banner
+            banner_ms = 1350;
             if (balls_left > 0) {
                 place_ball_on_plunger();
             } else {
@@ -1408,15 +1797,85 @@ struct DcsvPinballMinigame::Impl {
         anim_ms = (anim_ms + int(dt)) % 60000;
         if (banner_ms > 0) banner_ms = std::max(0, banner_ms - int(dt));
         if (target_cooldown_ms > 0) target_cooldown_ms = std::max(0, target_cooldown_ms - int(dt));
-        if (fan_cooldown_ms > 0) fan_cooldown_ms = std::max(0, fan_cooldown_ms - int(dt));
+        for (size_t i = 0; i < 4; ++i) {
+            if (fan_spin_ms[i] > 0) fan_spin_ms[i] = std::max(0, fan_spin_ms[i] - int(dt));
+            if (fan_hit_cd_ms[i] > 0) fan_hit_cd_ms[i] = std::max(0, fan_hit_cd_ms[i] - int(dt));
+            if (oval_glow_ms[i] > 0) oval_glow_ms[i] = std::max(0, oval_glow_ms[i] - int(dt));
+            if (oval_hit_cd_ms[i] > 0) oval_hit_cd_ms[i] = std::max(0, oval_hit_cd_ms[i] - int(dt));
+        }
+        if (dog_left_jump_ms > 0) {
+            dog_left_jump_ms = std::max(0, dog_left_jump_ms - int(dt));
+            if (dog_left_jump_ms == 0) dog_left_active = false;
+        }
+        if (dog_right_jump_ms > 0) {
+            dog_right_jump_ms = std::max(0, dog_right_jump_ms - int(dt));
+            if (dog_right_jump_ms == 0) dog_right_active = false;
+        }
         if (spinner_cooldown_ms > 0) spinner_cooldown_ms = std::max(0, spinner_cooldown_ms - int(dt));
         if (poi_cooldown_ms > 0) poi_cooldown_ms = std::max(0, poi_cooldown_ms - int(dt));
         if (utamaru_cooldown_ms > 0) utamaru_cooldown_ms = std::max(0, utamaru_cooldown_ms - int(dt));
         if (slingshot_flash_ms > 0) slingshot_flash_ms = std::max(0, slingshot_flash_ms - int(dt));
         if (bomb_flash_ms > 0) bomb_flash_ms = std::max(0, bomb_flash_ms - int(dt));
+        if (hook_cooldown_ms > 0) hook_cooldown_ms = std::max(0, hook_cooldown_ms - int(dt));
+        if (octo_cooldown_ms > 0) octo_cooldown_ms = std::max(0, octo_cooldown_ms - int(dt));
+        if (voice_cooldown_ms > 0) voice_cooldown_ms = std::max(0, voice_cooldown_ms - int(dt));
         if (escape_cooldown_ms > 0) escape_cooldown_ms = std::max(0, escape_cooldown_ms - int(dt));
+        for (int& rg : rail_glow_ms) {
+            if (rg > 0) rg = std::max(0, rg - int(dt));
+        }
+        if (poi_restore_ms > 0) {
+            poi_restore_ms = std::max(0, poi_restore_ms - int(dt));
+            if (poi_restore_ms <= 1200) poi_broken[0] = false;
+            if (poi_restore_ms <= 600) poi_broken[1] = false;
+            if (poi_restore_ms == 0) poi_broken[2] = false;
+        }
+        static constexpr float kSkewerPosTick[4][2] = {{38.0f, 320.0f}, {52.0f, 400.0f}, {78.0f, 474.0f}, {124.0f, 542.0f}};
+        for (size_t i = 0; i < 4; ++i) {
+            if (skewer_cooldown_ms[i] > 0) skewer_cooldown_ms[i] = std::max(0, skewer_cooldown_ms[i] - int(dt));
+            if (skewer_sizzle_ms[i] > 0) {
+                const int prev_bucket = skewer_sizzle_ms[i] / 140;
+                skewer_sizzle_ms[i] = std::max(0, skewer_sizzle_ms[i] - int(dt));
+                if (deck == 1 && skewer_sizzle_ms[i] / 140 != prev_bucket) {
+                    spawn_sizzle_sparks(kSkewerPosTick[i][0], kSkewerPosTick[i][1], 3);
+                }
+            }
+        }
         for (auto& bmp : upper_bumpers) {
             if (bmp.flash_ms > 0) bmp.flash_ms = std::max(0, bmp.flash_ms - int(dt));
+        }
+
+        // Bomb fuse countdown & automatic Hanabi detonation when fuse reaches the bomb!
+        if (bomb_exploding_ms > 0) {
+            bomb_exploding_ms = std::max(0, bomb_exploding_ms - int(dt));
+            update_particles(dt);
+            if (bomb_exploding_ms == 0) {
+                trigger_hanabi_transition();
+            }
+            return;
+        }
+        if (matsuri_gauge >= 100 && fuse_detonate_ms > 0) {
+            fuse_detonate_ms = std::max(0, fuse_detonate_ms - int(dt));
+            fuse_tick_ms -= int(dt);
+            if (fuse_tick_ms <= 0 && fuse_detonate_ms > 0) {
+                fuse_tick_ms = 620;
+                queue_se("se_sv_097.pcm");
+                if (deck == 1) {
+                    const float frac = float(fuse_detonate_ms) / float(kFuseDetonateDurationMs);
+                    spawn_sizzle_sparks(48.0f + frac * 34.0f, 22.0f + (1.0f - frac) * 14.0f, 6);
+                }
+            }
+            if (fuse_detonate_ms == 0) {
+                // Fuse reached the firework shell -> automatic explosion & Hanabi!
+                bomb_exploding_ms = 550;
+                bomb_flash_ms = 550;
+                queue_se("se_sv_100.pcm");
+                queue_pin_voice(5, 21, true);
+                spawn_firework_burst(50.0f, 40.0f, 2);
+                if (popups.size() < 12) {
+                    popups.push_back({130.0f, 64.0f, 0, 550, "HANABI BOOM!", 0xFFE66D});
+                }
+                return;
+            }
         }
 
         const float step = float(dt) / 16.6667f;
@@ -1435,9 +1894,102 @@ struct DcsvPinballMinigame::Impl {
             banner_ms = 650;
         }
 
+        if (octo_hold_ms > 0) {
+            octo_hold_ms = std::max(0, octo_hold_ms - int(dt));
+            if (octo_hold_ms > 140) {
+                bx = 68.0f;
+                by = 78.0f;
+            } else {
+                if (!octo_spit_fired) {
+                    octo_spit_fired = true;
+                    queue_se("se_sv_094.pcm");
+                    spawn_sizzle_sparks(74.0f, 80.0f, 16);
+                }
+                const float t = 1.0f - (float(octo_hold_ms) / 140.0f);
+                bx = 68.0f + t * 98.0f;
+                by = 78.0f + t * 64.0f;
+                if (octo_hold_ms == 0) {
+                    bx = 166.0f;
+                    by = 142.0f;
+                    bvx = 11.8f;
+                    bvy = 6.8f;
+                }
+            }
+            update_particles(dt);
+            return;
+        }
+
+        if (kuma_eat_ms > 0) {
+            // 27-frame Realistic Bear chomp -> "……" pause -> "ガァ……？" -> head-shake -> broken teeth -> spit!
+            kuma_eat_ms = std::max(0, kuma_eat_ms - int(dt));
+            const int frame_idx = std::clamp((3240 - kuma_eat_ms) / 120, 0, 26);
+            if (frame_idx != kuma_eat_last_frame) {
+                kuma_eat_last_frame = frame_idx;
+                if (frame_idx == 13 || frame_idx == 16 || frame_idx == 19) queue_se("se_sv_096.pcm");
+                else if (frame_idx == 22) {
+                    queue_se("se_sv_100.pcm");
+                    spawn_sizzle_sparks(358.0f, 362.0f, 16);
+                }
+            }
+            if (kuma_eat_ms == 0) {
+                bx = 358.0f;
+                by = 412.0f;
+                bvx = ((next_rand() & 1) ? 5.8f : -5.8f);
+                bvy = 8.6f;
+                add_score(10000, 358.0f, 340.0f, "KUMA BONUS!", 0xFFE680);
+                charge_matsuri(10);
+                advance_wheel(2);
+                spawn_sizzle_sparks(358.0f, 398.0f, 18);
+                queue_se("se_sv_094.pcm");
+                queue_pin_voice(10 + int(next_rand() % 9), -1, true);
+            }
+            update_particles(dt);
+            return;
+        }
+
+        if (poi_seq_ms > 0) {
+            // Authentic 3-hop Goldfish Poi sequence (DCSV.EXE 0x4176A2..0x4179CF: 9 steps x 150ms)
+            poi_seq_ms = std::max(0, poi_seq_ms - int(dt));
+            const int step = std::clamp((1350 - poi_seq_ms) / 150, 0, 8);
+            if (step != poi_seq_last_step) {
+                poi_seq_last_step = step;
+                if (step == 1) {
+                    poi_broken[0] = true;
+                    add_score(2000, 616.0f, 435.0f, "POI 1!", 0x99EEFF);
+                    spawn_sizzle_sparks(616.0f, 445.0f, 10);
+                    queue_se("se_sv_096.pcm");
+                } else if (step == 3) {
+                    poi_broken[1] = true;
+                    add_score(2000, 602.0f, 336.0f, "POI 2!", 0x99EEFF);
+                    spawn_sizzle_sparks(602.0f, 346.0f, 10);
+                    queue_se("se_sv_096.pcm");
+                } else if (step == 5) {
+                    poi_broken[2] = true;
+                    add_score(2000, 544.0f, 258.0f, "GOLDFISH!", 0xFFE680);
+                    spawn_sizzle_sparks(544.0f, 268.0f, 14);
+                    queue_se("se_sv_096.pcm");
+                }
+            }
+            if (poi_seq_ms == 0) {
+                poi_restore_ms = 1800;
+                bx = 576.0f;
+                by = 476.0f;
+                bvx = -7.8f;
+                bvy = 4.6f;
+                queue_se("se_sv_094.pcm");
+            }
+            update_particles(dt);
+            return;
+        }
+
         if (hole_hold_ms > 0) {
             hole_hold_ms = std::max(0, hole_hold_ms - int(dt));
             if (hole_hold_ms == 0) {
+                if (hole_use_eject_pos) {
+                    bx = hole_eject_x;
+                    by = hole_eject_y;
+                    hole_use_eject_pos = false;
+                }
                 bvx = hole_eject_vx;
                 bvy = hole_eject_vy;
             }
@@ -1453,7 +2005,8 @@ struct DcsvPinballMinigame::Impl {
         }
 
         // Position-based anti-stuck safeguard: frees wedged/jittering balls within 0.75s
-        if (!on_plunger && hole_hold_ms == 0 && mode == Mode::Playing && !game_over) {
+        if (!on_plunger && hole_hold_ms == 0 && octo_hold_ms == 0 && poi_seq_ms == 0 && kuma_eat_ms == 0 &&
+            mode == Mode::Playing && !game_over) {
             if (std::hypot(bx - stuck_anchor_x, by - stuck_anchor_y) < 14.0f) {
                 stuck_ms += int(dt);
                 if (stuck_ms > 750) trigger_escape_kick(false);
@@ -1749,13 +2302,22 @@ struct DcsvPinballMinigame::Impl {
                           left_flip_down ? 44 : 46, left_flip_down ? 174 : 84, left_flip_down ? 228 : 148);
         draw_panel_button(font, frame, kBtnPause, dc1_ui_pause_btn(), "", paused, 56, 70, 120);
 
-        const bool escape_ready = !on_plunger && hole_hold_ms == 0 && escape_cooldown_ms == 0;
-        draw_panel_button(font, frame, kBtnEscape, "ESCAPE", "", escape_ready,
+        const bool escape_ready = !on_plunger && hole_hold_ms == 0 && octo_hold_ms == 0 &&
+                                  poi_seq_ms == 0 && kuma_eat_ms == 0 && escape_cooldown_ms == 0;
+        const std::string esc_sub = (escape_cooldown_ms > 0)
+            ? (std::to_string((escape_cooldown_ms + 999) / 1000) + "s") : "";
+        draw_panel_button(font, frame, kBtnEscape, "ESCAPE", esc_sub, escape_ready,
                           escape_ready ? 186 : 48, escape_ready ? 114 : 54, escape_ready ? 36 : 74);
 
         const bool hanabi_ready = matsuri_gauge >= 100;
-        draw_panel_button(font, frame, kBtnHanabi, "HANABI",
-                          hanabi_ready ? "READY!" : (std::to_string(matsuri_gauge) + "%"),
+        std::string hanabi_sub = std::to_string(matsuri_gauge) + "%";
+        if (bomb_exploding_ms > 0) hanabi_sub = "BOOM!";
+        else if (hanabi_ready && fuse_detonate_ms > 0) {
+            hanabi_sub = "AUTO " + std::to_string((fuse_detonate_ms + 999) / 1000) + "s";
+        } else if (hanabi_ready) {
+            hanabi_sub = "READY!";
+        }
+        draw_panel_button(font, frame, kBtnHanabi, "HANABI", hanabi_sub,
                           hanabi_ready, hanabi_ready ? 210 : 54, hanabi_ready ? 72 : 58, hanabi_ready ? 140 : 92);
 
         const std::string launch_sub = on_plunger
@@ -2073,10 +2635,17 @@ struct DcsvPinballMinigame::Impl {
                 if (i < wheel_lit_count) row = (i == pulse && matsuri_gauge >= 75) ? 2 : 1;
                 blit_native_keyed(frame, sys_01, {i * 49, row * 49, 48, 48}, ix, iy);
             }
-            // Animated red octopus at top-left takoyaki chute
-            const int oct_f = (anim_ms / 240) % 3;
+            // Animated red octopus at top-left takoyaki chute (puffs & animates rapidly when holding/spitting ball!)
+            const int oct_f = (octo_hold_ms > 0) ? ((anim_ms / 85) % 3) : ((anim_ms / 240) % 3);
             const int oct_x[3] = {383, 505, 627};
-            blit_native_sized(frame, sys_01, {oct_x[oct_f], 272, 118, 174}, -4.0f, 0.0f, 112.0f, 165.0f, 255, true);
+            const float puff = (octo_hold_ms > 0 && octo_hold_ms <= 260) ? 1.06f : 1.0f;
+            const float ow = 112.0f * puff, oh = 165.0f * puff;
+            blit_native_sized(frame, sys_01, {oct_x[oct_f], 272, 118, 174},
+                              -4.0f - (ow - 112.0f) * 0.4f, -(oh - 165.0f) * 0.3f, ow, oh, 255, true);
+            if (octo_hold_ms > 0) {
+                const int mrad = (octo_hold_ms <= 160) ? 18 : (11 + ((anim_ms / 70) % 5));
+                stroke_circle(frame, to_screen_x(68.0f), to_screen_y(78.0f), mrad, 255, 224, 108, 3, 220);
+            }
         }
 
         // Glowing lane chase bulbs & corner foliage bulbs + active BONUS glow (drawn UNDER goldfish!)
@@ -2102,8 +2671,28 @@ struct DcsvPinballMinigame::Impl {
                 blit_native_round(frame, sys_03, csr, kCornerBulbs[i][0], kCornerBulbs[i][1], 38.0f);
             }
 
-            // Pixel-locked active BONUS indicator: 1:1 native crops aligned to stage_01 baked text,
-            // with clean y-separation in system_03.CRX (y=1238..1241 empty) and zero background noise.
+            // Pixel-locked active BONUS indicators on Lower Deck:
+            // 1) Top-Left Takoyaki (3 kue makanan) vs Top-Right Bonus Hole (3 triangles) — exact DCSV.EXE 0x419040 rects!
+            // Both slanted sets separate cleanly with ZERO corner bleed along diagonal plane p = y - x!
+            const int top_chase = (anim_ms / 240) % 3;
+            if (lower_top_bonus_side == 0) {
+                // Top-left Takoyaki BONUS: exact system_03 {188, 1198, 100, 140} at (149, 104)
+                // Widened box (104, 80, 118, 148) covers 100% of all 6 blue triangles (x=107..217, y=85..223)!
+                static constexpr int kTakoTriBand[3][2] = {{44, 96}, {-46, 6}, {-124, -72}};
+                const auto& b = kTakoTriBand[top_chase];
+                glow_blue_triangles_in_place(frame, stage_01, 104, 80, 118, 148, 1, -1, b[0], b[1]);
+                blit_native_sized(frame, sys_03, {188, 1198, 100, 140}, 149.0f, 104.0f, 100.0f, 140.0f, 255, true);
+                blit_native_neon(frame, sys_03, {188, 1198, 100, 140}, 149.0f, 104.0f, 100.0f, 140.0f, 165, true);
+            } else {
+                // Top-right Hole 3-triangle BONUS: exact system_03 {71, 1228, 54, 44} at (552, 187) + 3 clean diagonal triangles!
+                static constexpr int kHoleTriBand[3][2] = {{-436, -393}, {-484, -437}, {-542, -485}};
+                const auto& b = kHoleTriBand[top_chase];
+                glow_blue_triangles_in_place(frame, stage_01, 570, 96, 90, 114, 1, -1, b[0], b[1]);
+                blit_native_sized(frame, sys_03, {71, 1228, 54, 44}, 552.0f, 187.0f, 54.0f, 44.0f, 255, true);
+                blit_native_neon(frame, sys_03, {71, 1228, 54, 44}, 552.0f, 187.0f, 54.0f, 44.0f, 175, true);
+            }
+
+            // 2) Bottom-Left / Bottom-Right Koi BONUS (1:1 native pixel-locked)
             const bool blink_on = ((anim_ms / 450) % 2 == 0);
             if (lower_bonus_side == 0) {
                 if (blink_on) {
@@ -2120,13 +2709,21 @@ struct DcsvPinballMinigame::Impl {
             }
         }
 
-        // 4 lower-deck 祭 fan lights (PC parity: BLUE outer [0,3], RED inner [1,2]!), goldfish & takoyaki
+        // 4 lower-deck 祭 fan lights (PC parity: BLUE outer [0,3], RED inner [1,2] with top-to-bottom flip-spin!)
         if (sys_02.valid()) {
             static constexpr float kFanX[4] = {4.0f, 68.0f, 628.0f, 688.0f};
             for (size_t i = 0; i < 4; ++i) {
-                const int fx = fan_lit[i] ? 49 : 0;
                 const int fy = (i == 1 || i == 2) ? 237 : 190; // Inner 2 fans RED, outer 2 fans BLUE!
-                blit_native_keyed(frame, sys_02, {fx, fy, 48, 48}, kFanX[i], 308.0f);
+                if (fan_spin_ms[i] > 0) {
+                    const float cos_v = std::cos(float(fan_spin_ms[i]) * 0.022f);
+                    const float draw_h = std::max(4.0f, 48.0f * std::abs(cos_v));
+                    const float draw_y = 308.0f + (48.0f - draw_h) * 0.5f;
+                    const int fx = (cos_v >= 0.0f) ? 49 : 0;
+                    blit_native_sized(frame, sys_02, {fx, fy, 48, 48}, kFanX[i], draw_y, 48.0f, draw_h, 255, false);
+                } else {
+                    const int fx = fan_lit[i] ? 49 : 0;
+                    blit_native_keyed(frame, sys_02, {fx, fy, 48, 48}, kFanX[i], 308.0f);
+                }
             }
             // 2 Goldfish slingshots (drawn OVER BONUS glow, full 98px height + real A=0 alpha!)
             const SpriteRect gf_l = (slingshot_flash_ms > 0)
@@ -2150,6 +2747,18 @@ struct DcsvPinballMinigame::Impl {
                 const float ty = 278.0f - float(t) * 52.0f;
                 blit_native_sized(frame, sys_02, {196, 218, 56, 44}, 742.0f, ty, 56.0f, 44.0f, 255, true);
             }
+
+            // Left & Right outlane puppy kickback mascots (exact DCSV.EXE 0x41B01D..0x41B293 sprites!)
+            auto draw_dog = [&](bool active, int jump_ms, float gx) {
+                if (!active) return;
+                const int df = (jump_ms > 0) ? 2 : ((anim_ms / 240) % 2);
+                static constexpr int kDogSrcX[3] = {696, 745, 794};
+                const float lift = (jump_ms > 0) ? (-10.0f * std::sin(float(jump_ms) / 380.0f * kPi)) : 0.0f;
+                blit_native_sized(frame, sys_02, {kDogSrcX[df], 1132, 48, 54},
+                                  gx, 408.0f + lift, 48.0f, 54.0f, 255, false);
+            };
+            draw_dog(dog_left_active, dog_left_jump_ms, 1.0f);
+            draw_dog(dog_right_active, dog_right_jump_ms, 690.0f);
         }
 
         // Center Matsuri vortex outer halo ring when Hanabi is ready (keeps purple tomoe crisp!)
@@ -2190,30 +2799,43 @@ struct DcsvPinballMinigame::Impl {
                 blit_native_keyed(frame, sys_02, {sx, 49, 32, 32}, kSpinX[i] - 16.0f, 89.5f);
             }
 
-            // 3 Monaka bear bumpers (native pink normal + gold dizzy blue-sweat flash!)
-            for (const auto& bmp : upper_bumpers) {
-                const bool lit = bmp.flash_ms > 0;
-                const bool big = (bmp.sprite_kind == 2);
-                const SpriteRect sr = big
-                    ? (lit ? SpriteRect{117, 346, 116, 74} : SpriteRect{0, 346, 116, 74})
-                    : (lit ? SpriteRect{92, 288, 90, 57} : SpriteRect{0, 288, 90, 57});
-                const float draw_w = bmp.radius * 2.4f;
-                const float draw_h = draw_w * (float(sr.h) / float(sr.w));
-                blit_native_sized(frame, sys_02, sr,
-                                  bmp.x - draw_w * 0.5f, bmp.y - draw_h * 0.48f, draw_w, draw_h, 255, true);
+            // 3 Monaka bear bumpers (transform into Realistic Roaring Bears during kuma_eat_ms!)
+            if (kuma_eat_ms > 0 && sys_01.valid()) {
+                // Upper 2 bears become sparkling-eye roaring grizzlies (DCSV.EXE 0x41DE25..0x41DE8B)
+                blit_native_sized(frame, sys_01, {120, 1787, 120, 100}, 226.0f, 178.0f, 120.0f, 100.0f, 255, false);
+                blit_native_sized(frame, sys_01, {120, 1787, 120, 100}, 366.0f, 178.0f, 120.0f, 100.0f, 255, false);
+                // Center big bear plays the full 27-frame chomp -> "……" -> "ガァ……？" -> broken teeth -> spit!
+                const int idx = std::clamp((3240 - kuma_eat_ms) / 120, 0, 26);
+                const int sheet_idx = idx + 2; // Start at (240, 1787) chomp through (480, 2187) blue spit!
+                const int col = sheet_idx % 6;
+                const int row = sheet_idx / 6;
+                blit_native_sized(frame, sys_01, {col * 120, 1787 + row * 100, 120, 100},
+                                  298.0f, 307.0f, 120.0f, 100.0f, 255, false);
+            } else {
+                for (const auto& bmp : upper_bumpers) {
+                    const bool lit = bmp.flash_ms > 0;
+                    const bool big = (bmp.sprite_kind == 2);
+                    const SpriteRect sr = big
+                        ? (lit ? SpriteRect{117, 346, 116, 74} : SpriteRect{0, 346, 116, 74})
+                        : (lit ? SpriteRect{92, 288, 90, 57} : SpriteRect{0, 288, 90, 57});
+                    const float draw_w = bmp.radius * 2.4f;
+                    const float draw_h = draw_w * (float(sr.h) / float(sr.w));
+                    blit_native_sized(frame, sys_02, sr,
+                                      bmp.x - draw_w * 0.5f, bmp.y - draw_h * 0.48f, draw_w, draw_h, 255, true);
+                }
             }
 
-            // Top-left Hanabi mortar tube (round yellow firework shell + fuse, never stuck on burst frame!)
-            static constexpr SpriteRect kMortarRest = {12, 1237, 74, 70};
-            static constexpr SpriteRect kMortarSpark[2] = {{109, 1237, 81, 70}, {206, 1237, 78, 70}};
-            static constexpr SpriteRect kMortarBurst[2] = {{788, 1237, 68, 70}, {880, 1237, 82, 70}};
-            SpriteRect msr = kMortarRest;
-            if (bomb_flash_ms > 0) {
-                msr = kMortarBurst[(anim_ms / 110) % 2];
-            } else if (matsuri_gauge >= 50) {
-                msr = kMortarSpark[(anim_ms / 220) % 2];
+            // Top-left Hanabi bomb: exact 10-frame fuse burn -> explosion strip from DCSV.EXE 0x417B37..0x417CE1!
+            const int fuse_frame = std::clamp(current_bomb_fuse_frame(), 0, kBombFuseFrames - 1);
+            const SpriteRect msr{fuse_frame * 97, 1237, 96, 70};
+            blit_native_sized(frame, sys_02, msr, 0.0f, 0.0f, 96.0f, 70.0f, 255, false);
+
+            // Real fishing hook sprite from system_02.CRX (DCSV.EXE 0x41D40E):
+            // hit 0 = glowing pink neon ON; hit >= 1 = pink neon OFF in place ({630,1132,32,64}, no dark box!)
+            if (hook_hits >= 1) {
+                dim_baked_hook_neon(frame, stage_02);
+                blit_native_sized(frame, sys_02, {630, 1132, 32, 64}, 191.0f, 7.0f, 32.0f, 64.0f, 255, false);
             }
-            blit_native_sized(frame, sys_02, msr, 6.0f, 4.0f, float(msr.w) * 0.92f, float(msr.h) * 0.92f, 255, true);
 
             // 4 golden bamboo posts standing around the green bonus hole right below the mortar tube
             static constexpr float kPostPos[4][2] = {{16.0f, 94.0f}, {32.0f, 114.0f}, {60.0f, 114.0f}, {74.0f, 92.0f}};
@@ -2227,17 +2849,37 @@ struct DcsvPinballMinigame::Impl {
                 : SpriteRect{0, 1132, 70, 104};
             blit_native_sized(frame, sys_02, ut_sr, 486.0f, 404.0f, 70.0f, 102.0f, 255, false);
 
-            // 4 full oval stall lights along right lane (real A=0 alpha, full 48x48!)
+            // 4 full oval stall lights along right lane (chase + bright lit glow when ball rolls over them!)
             const int chase = (anim_ms / 220) % 4;
             static constexpr float kOvalPos[4][2] = {{598.0f, 214.0f}, {642.0f, 272.0f}, {664.0f, 336.0f}, {656.0f, 402.0f}};
             for (int i = 0; i < 4; ++i) {
-                const bool on = (i == chase);
+                const bool on = (i == chase) || (oval_glow_ms[size_t(i)] > 0);
                 const SpriteRect osr = on ? SpriteRect{49, 90, 48, 48} : SpriteRect{0, 90, 48, 48};
                 blit_native_sized(frame, sys_02, osr,
                                   kOvalPos[i][0] - 20.0f, kOvalPos[i][1] - 24.0f, 40.0f, 46.0f, on ? 255 : 220, false);
             }
 
-            // 4 Left festival skewers along the red rails (Yakitori, Squid, Corn, Sausage — matches f_012.png!)
+            // 5 glowing curved red/gold "saus" rail neon segments behind the 4 food skewers (DCSV.EXE 0x41CAB4..0x41CE50)
+            struct RailNeonSpec {
+                SpriteRect bright_src;
+                SpriteRect dim_src;
+                float dst_x, dst_y;
+            };
+            static constexpr RailNeonSpec kRailNeon[5] = {
+                {{714, 331, 55, 50}, {643, 319, 54, 50}, 132.0f, 521.0f}, // Rail0 (bottom)
+                {{714, 260, 69, 70}, {643, 248, 70, 70},  76.0f, 465.0f}, // Rail1
+                {{714, 196, 56, 63}, {643, 188, 54, 59},  41.0f, 404.0f}, // Rail2
+                {{714, 138, 55, 57}, {643, 132, 55, 55},  20.0f, 335.0f}, // Rail3
+                {{714, 106, 48, 31}, {643, 106, 47, 24},  22.0f, 269.0f}, // Rail4 (top)
+            };
+            for (size_t i = 0; i < 5; ++i) {
+                if (rail_glow_ms[i] <= 0) continue;
+                const SpriteRect& rsr = (rail_glow_ms[i] > 220) ? kRailNeon[i].bright_src : kRailNeon[i].dim_src;
+                blit_native_sized(frame, sys_02, rsr, kRailNeon[i].dst_x, kRailNeon[i].dst_y,
+                                  float(rsr.w), float(rsr.h), 255, false);
+            }
+
+            // 4 Left festival skewers along the red rails (Yakitori, Squid, Corn, Sausage — sizzling anim!)
             static constexpr SpriteRect kSkewerOff[4] = {
                 {0, 955, 82, 66}, {0, 854, 90, 71}, {9, 772, 69, 65}, {10, 678, 73, 71}
             };
@@ -2246,8 +2888,12 @@ struct DcsvPinballMinigame::Impl {
             };
             static constexpr float kSkewerDraw[4][2] = {{-2.0f, 286.0f}, {-2.0f, 366.0f}, {38.0f, 444.0f}, {82.0f, 512.0f}};
             for (size_t i = 0; i < 4; ++i) {
-                const SpriteRect sr = skewer_lit[i] ? kSkewerOn[i] : kSkewerOff[i];
-                blit_native_sized(frame, sys_02, sr, kSkewerDraw[i][0], kSkewerDraw[i][1],
+                const bool sizzling = (skewer_sizzle_ms[i] > 0);
+                const bool lit = sizzling ? ((anim_ms / 75) % 2 == 0) : skewer_lit[i];
+                const float jx = sizzling ? (((anim_ms / 60) % 2 == 0) ? 2.5f : -2.5f) : 0.0f;
+                const float jy = sizzling ? (((anim_ms / 90) % 2 == 0) ? -2.0f : 1.5f) : 0.0f;
+                const SpriteRect sr = lit ? kSkewerOn[i] : kSkewerOff[i];
+                blit_native_sized(frame, sys_02, sr, kSkewerDraw[i][0] + jx, kSkewerDraw[i][1] + jy,
                                   float(sr.w), float(sr.h), 255, false);
             }
 
@@ -2306,13 +2952,30 @@ struct DcsvPinballMinigame::Impl {
             }
         }
 
-        // 3 Goldfish poi target status rings (bright aqua splash when broken)
-        static constexpr float kPoiX[3] = {544.0f, 601.0f, 545.0f};
-        static constexpr float kPoiY[3] = {269.0f, 347.0f, 401.0f};
-        for (size_t i = 0; i < 3; ++i) {
-            if (!poi_broken[i]) continue;
-            fill_circle(frame, to_screen_x(kPoiX[i]), to_screen_y(kPoiY[i]), 26, 92, 200, 255, 160);
-            stroke_circle(frame, to_screen_x(kPoiX[i]), to_screen_y(kPoiY[i]), 24, 220, 248, 255, 2, 220);
+        // 3 Goldfish poi scoops (real broken blue-star textures + 3-hop jumping goldfish from DCSV.EXE 0x4176A2!)
+        if (sys_02.valid()) {
+            static constexpr float kPoiDraw[3][2] = {{592.0f, 421.0f}, {578.0f, 322.0f}, {520.0f, 244.0f}};
+            static constexpr int kPoiBrokenSrcX[3] = {392, 441, 490};
+            for (size_t i = 0; i < 3; ++i) {
+                if (!poi_broken[i]) continue;
+                blit_native_sized(frame, sys_02, {kPoiBrokenSrcX[i], 1083, 48, 48},
+                                  kPoiDraw[i][0], kPoiDraw[i][1], 48.0f, 48.0f, 255, false);
+            }
+            if (poi_seq_ms > 0) {
+                struct PoiHopFrame { int src_x; float dx, dy; };
+                static constexpr PoiHopFrame kHopFrames[8] = {
+                    {  0, 592.0f, 421.0f}, { 49, 592.0f, 373.0f},
+                    { 98, 578.0f, 322.0f}, {147, 578.0f, 322.0f},
+                    {196, 520.0f, 244.0f}, {245, 520.0f, 244.0f},
+                    {294, 520.0f, 244.0f}, {343, 520.0f, 244.0f},
+                };
+                const int step = std::clamp((1350 - poi_seq_ms) / 150, 0, 8);
+                if (step < 8) {
+                    const auto& hf = kHopFrames[step];
+                    blit_native_sized(frame, sys_02, {hf.src_x, 1083, 48, 48},
+                                      hf.dx, hf.dy, 48.0f, 48.0f, 255, false);
+                }
+            }
         }
 
         // 4 Left skewer lane lit indicators
@@ -2338,14 +3001,19 @@ struct DcsvPinballMinigame::Impl {
 
         draw_score_hud(font, frame);
 
-        // Clean metallic pearl pinball sphere
-        const int br = to_screen_size(kBallRadius);
-        const int bcx = to_screen_x(bx);
-        const int bcy = to_screen_y(by);
-        fill_circle(frame, bcx + 2, bcy + 3, br, 18, 14, 34, 150);
-        fill_circle(frame, bcx, bcy, br, 218, 224, 246);
-        fill_circle(frame, bcx - 2, bcy - 2, std::max(3, br - 3), 244, 246, 255);
-        fill_circle(frame, bcx - 4, bcy - 4, std::max(2, br / 3), 255, 255, 255);
+        // Clean metallic pearl pinball sphere (hidden while swallowed inside Octopus, 3-hop poi, or Real Kuma!)
+        if (octo_hold_ms <= 140 && poi_seq_ms == 0 && kuma_eat_ms == 0) {
+            const int br = to_screen_size(kBallRadius);
+            const int bcx = to_screen_x(bx);
+            const int bcy = to_screen_y(by);
+            fill_circle(frame, bcx + 2, bcy + 3, br, 18, 14, 34, 150);
+            fill_circle(frame, bcx, bcy, br, 218, 224, 246);
+            fill_circle(frame, bcx - 2, bcy - 2, std::max(3, br - 3), 244, 246, 255);
+            fill_circle(frame, bcx - 4, bcy - 4, std::max(2, br / 3), 255, 255, 255);
+        }
+
+        // Live sizzling steam, hook glint, bomb fuse sparks & detonation burst on playfield
+        draw_fireworks(frame);
 
         // Floating score popups (with comic starburst bubble from system_03.CRX matching f_014!)
         for (const auto& p : popups) {
@@ -2356,13 +3024,18 @@ struct DcsvPinballMinigame::Impl {
                                sys_03.valid() ? 0x3A1666 : p.color);
         }
 
-        // Native READY / GO! start banners from system_03.CRX
+        // Native READY / GO! / FAIL banners (all 3 directly from PIN/system_03.CRX!)
         if (banner_ms > 0) {
-            const uint8_t alpha = uint8_t(std::clamp((banner_ms * 255) / 350, 0, 225));
+            const uint8_t alpha = uint8_t(std::clamp((banner_ms * 255) / 350, 0, 235));
             if (sys_03.valid() && banner_kind == 1) {
                 blit_native_sized(frame, sys_03, {0, 0, 336, 108}, 232.0f, 260.0f, 336.0f, 108.0f, alpha, true);
             } else if (sys_03.valid() && banner_kind == 2) {
                 blit_native_sized(frame, sys_03, {0, 110, 222, 110}, 289.0f, 264.0f, 222.0f, 110.0f, alpha, true);
+            } else if (sys_03.valid() && banner_kind == 3) {
+                // Exact glossy magenta FAIL texture in PIN/system_03.CRX: x=0..248, y=335..443 (row 334 empty!)
+                blit_native_sized(frame, sys_03, {0, 335, 249, 109}, 275.0f, 256.0f, 249.0f, 109.0f, alpha, false);
+            } else if (banner_kind == 3) {
+                draw_text_centered(font, frame, "FAIL", kPlayX + kPlayW / 2, to_screen_y(284.0f), 54.0f, 0xFF6BC8);
             } else if (maturi_02.valid()) {
                 blit_native(frame, maturi_02, {0, 0, maturi_02.w, maturi_02.h}, 0, 0, alpha);
             }
@@ -2514,5 +3187,17 @@ std::string DcsvPinballMinigame::take_se_request() {
     impl_->se_queue.pop_front();
     return out;
 }
+
+std::string DcsvPinballMinigame::take_voice_request() {
+    if (impl_->voice_queue.empty()) return {};
+    std::string out = std::move(impl_->voice_queue.front());
+    impl_->voice_queue.pop_front();
+    return out;
+}
+
+int DcsvPinballMinigame::escape_cooldown_ms() const { return impl_->escape_cooldown_ms; }
+int DcsvPinballMinigame::bomb_fuse_frame() const { return impl_->current_bomb_fuse_frame(); }
+int DcsvPinballMinigame::hook_hits() const { return impl_->hook_hits; }
+bool DcsvPinballMinigame::octopus_holding() const { return impl_->octo_hold_ms > 0; }
 
 } // namespace dc4scene
