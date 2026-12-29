@@ -54,8 +54,10 @@ Bridge mendukung 17 profil. Lihat [panduan bergambar](https://github.com/SakuraS
 
 Kedua APK memakai **versionCode 37** untuk Android 5.0 ke atas (ARM64 dan ARMv7).
 
-- [Arisa32-v0.8.9.apk](https://github.com/SakuraSymphonyReTranslation/arisa32/releases/download/v0.8.9/Arisa32-v0.8.9.apk) untuk bermain dan memperbarui aplikasi.
-- [Arisa32-v0.8.9-debug.apk](https://github.com/SakuraSymphonyReTranslation/arisa32/releases/download/v0.8.9/Arisa32-v0.8.9-debug.apk) untuk pengujian.
-- [SHA256SUMS.txt](https://github.com/SakuraSymphonyReTranslation/arisa32/releases/download/v0.8.9/SHA256SUMS.txt) untuk memeriksa kedua unduhan.
+| Berkas | Kegunaan |
+| --- | --- |
+| [Arisa32-v0.8.9.apk](https://github.com/SakuraSymphonyReTranslation/arisa32/releases/download/v0.8.9/Arisa32-v0.8.9.apk) | Untuk bermain dan memperbarui aplikasi (kunci rilis resmi) |
+| [Arisa32-v0.8.9-debug.apk](https://github.com/SakuraSymphonyReTranslation/arisa32/releases/download/v0.8.9/Arisa32-v0.8.9-debug.apk) | Build debug untuk pengujian dan diagnosis |
+| [SHA256SUMS.txt](https://github.com/SakuraSymphonyReTranslation/arisa32/releases/download/v0.8.9/SHA256SUMS.txt) | Checksum SHA-256 kedua APK |
 
 [Panduan Arisa32](https://github.com/SakuraSymphonyReTranslation/arisa32#mulai-bermain) · [Halaman rilis v0.8.9](https://github.com/SakuraSymphonyReTranslation/arisa32/releases/tag/v0.8.9)

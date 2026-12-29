@@ -32,16 +32,23 @@ See `docs/cursor-mode-validation.md` for scope and results.
 
 ## Release descriptions and update dialog
 
-Run the Java 17 text checks from the repository root:
+Run the Java 17 text checks from the repository root. Keep the compiled classes
+in a task directory under Windows Temp.
 
 ```powershell
-javac -encoding UTF-8 -d build/release-notes-check android/app/src/main/java/org/dc4engine/ReleaseNotes.java tests/android/ReleaseNotesChecks.java
-java -cp build/release-notes-check org.dc4engine.ReleaseNotesChecks docs/releases
+$classes = Join-Path $env:TEMP ('arisa32-release-notes-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $classes | Out-Null
+javac -encoding UTF-8 -d $classes android/app/src/main/java/org/dc4engine/ReleaseNotes.java tests/android/ReleaseNotesChecks.java
+java -cp $classes org.dc4engine.ReleaseNotesChecks docs/releases docs/release-notes/release_notes_v0.8.9.md
 ```
 
 The checks cover app-language selection while the default locale is Japanese,
 safe tag URLs, Markdown cleanup, code/filenames, both language selectors, empty
 notes, and every published document's final line beyond the old 500-character limit.
+From v0.8.9 onward, both languages must have a two-column download table with
+release APK, debug APK and checksum links for the correct tag. The second
+argument checks the GitHub release body against the Indonesian notes. Use the
+matching body file when checking a later release.
 
 For the device UI checks, build an isolated QA application from `android/`:
 
