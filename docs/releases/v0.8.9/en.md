@@ -1,8 +1,18 @@
 [Bahasa Indonesia](id.md) | **English**
 
-# Arisa32 v0.8.9 for Android brings Remote Play and save fixes
+# Arisa32 v0.8.9 for Android (updated saves across languages)
 
-Play games stored on your PC over your home network. If your games are already on your phone, you can keep playing without Bridge or a Google account. This update also fixes saving at choices and maps and updates several Da Capo minigames.
+> [!IMPORTANT]
+> **Already installed v0.8.9?** Download [Arisa32-v0.8.9.apk](https://github.com/SakuraSymphonyReTranslation/arisa32/releases/download/v0.8.9/Arisa32-v0.8.9.apk) again and install it over the previous release. **Keep the app installed and leave its data intact.** The version name and `versionCode 37` are unchanged, so the update checker will skip this release.
+
+## Fixes in the replacement APK
+
+- **Save and Quick Save** now share slots across Indonesian and English patches and the original language of the same game and edition. Save/Load shows titles in the active game language when translations are available. This update also fixes Quick Save in D.C. III and Dal Segno, including D.S. i.F.
+- **Existing Remote Play saves** are combined the first time you open the game or transfer its saves. If you used the same slot in multiple languages, Arisa32 picks the newest save for that slot. The originals remain available under **Manage → Export v0.8.9 saves**.
+- **Cloud Save** explains Google sign-in failures and missing Drive permissions. It also displays the error code when Google provides one.
+
+> [!TIP]
+> While connected to your PC, choose **Manage → Remote Play saves → Export ZIP**. Save the file in **Downloads** so you can keep it if you uninstall the app. **Restore ZIP** accepts earlier backups from other languages for the same account and game. Export your current progress first because restoring replaces matching slots and their previews.
 
 ## Before updating
 
@@ -15,7 +25,7 @@ Play games stored on your PC over your home network. If your games are already o
 2. Open [Arisa32 Bridge](https://github.com/SakuraSymphonyReTranslation/Arisa32-Bridge/blob/main/README.en.md) on your computer, add your games and sign in with the same Google account. Your PC can use Ethernet while your phone uses Wi-Fi as long as the devices can reach each other on the same local network.
 3. On your phone, choose **Add game → Play from PC**. Scan the QR code or enter 16 digits in four boxes. Pick a **Remote Play** card and leave Bridge running while you play.
 
-Return to the library, launch another game or update the list from your PC without scanning again while connected. The Remote Play cards disappear when the connection ends. Your phone keeps saves and quick saves separate from local and PC saves. Back them up with **Manage → Remote Play saves → Export ZIP**.
+While connected, you can return to the library and launch a game again without scanning another code. Remote Play cards disappear when you disconnect. Arisa32 keeps your progress in private app storage on your phone, separate from local and PC saves. Games stored on your phone work without Bridge or a Google account.
 
 - Use **Manage → Game language** to choose a language for each game. The available languages depend on your edition and the patches on your PC.
 - A progress bar shows how many files and folders Arisa32 has checked. In the game, open the three-dot menu and use **Show ping** to toggle the indicator in the lower right.

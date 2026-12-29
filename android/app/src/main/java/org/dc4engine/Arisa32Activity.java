@@ -422,6 +422,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     private AlertDialog settingsDialog;
     private GameLibrary.Entry documentGame;
     private String documentLanguage;
+    private File previousExport;
     private boolean exportIncludeCompanions = true;
     private String pendingOverlayLanguage;
     private String pendingTitleHint;
@@ -470,13 +471,13 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         return gamePath;
     }
 
-    private File privateSaves(GameLibrary.Entry game, String language) {
-        return new File(getFilesDir(), "games/" + game.id + "/saves/" + (language != null ? language : "jp"));
+    File privateSaveRoot(GameLibrary.Entry game) {
+        return new File(getFilesDir(), "games/" + game.id + "/saves");
     }
 
     private File savesDir(GameLibrary.Entry game, String language) throws IOException {
         if (game == null) return new File(getFilesDir(), "saves");
-        File internalDir = privateSaves(game, language);
+        File internalDir = SharedSaves.prepare(privateSaveRoot(game), game.profile());
         if (game.remote) return internalDir;
         File gamePath = gamePath(game);
         if (usesDcpcSaveData(game)) {
@@ -502,9 +503,9 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
             if (!isDirectoryWritable(target)) return internalDir;
             File legacyPatchSaves = GameSaveDirectory.legacyDalSegnoAllAgePatchSaveDirectory(gamePath, patch);
             if (legacyPatchSaves != null && legacyPatchSaves.isDirectory() && !legacyPatchSaves.equals(target)) {
-                migrateInternalSaves(legacyPatchSaves, target);
+                SharedSaves.migrateMissing(legacyPatchSaves, target, game.profile());
             }
-            migrateInternalSaves(internalDir, target);
+            SharedSaves.migrateMissing(internalDir, target, game.profile());
             return target;
         }
         File advData = null;
@@ -537,36 +538,13 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                     GameSaveDirectory.migrateDc2pcSnapshots(advData, targetSaveDir);
                 } catch (IOException error) { Log.w(TAG, "DC2PC save migration failed", error); }
             }
-            migrateInternalSaves(internalDir, targetSaveDir);
+            SharedSaves.migrateMissing(internalDir, targetSaveDir, game.profile());
             return targetSaveDir;
         }
 
         return internalDir;
     }
 
-    private void migrateInternalSaves(File srcDir, File dstDir) {
-        if (srcDir == null || dstDir == null || !srcDir.isDirectory() || !dstDir.isDirectory()) return;
-        File[] files = srcDir.listFiles();
-        if (files == null) return;
-        for (File f : files) {
-            if (f.isFile() && SaveArchive.isSaveFile(f.getName())) {
-                File target = new File(dstDir, f.getName());
-                if (!target.exists()) {
-                    copyFileSafely(f, target);
-                }
-            }
-        }
-    }
-
-    private void copyFileSafely(File src, File dst) {
-        try (java.io.InputStream in = new FileInputStream(src); java.io.OutputStream out = new FileOutputStream(dst)) {
-            byte[] buf = new byte[65536];
-            int n;
-            while ((n = in.read(buf)) > 0) {
-                out.write(buf, 0, n);
-            }
-        } catch (Exception ignored) {}
-    }
     String tr(String en, String id, String jp) { return uiLanguage.equals("id") ? id : uiLanguage.equals("jp") ? jp : en; }
     private String displayTitle(GameLibrary.Entry game) {
         if (game == null) return "Game";
@@ -1960,18 +1938,29 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     private final Map<String, String> scriptTitles = new HashMap<>();
     private final Map<String, String> jpToIdTitles = new HashMap<>();
     private String currentTitleGamePath = null;
+    private boolean remoteBasePending;
 
-    private void loadScenarioTitles(GameLibrary.Entry game) {
+    private void loadScenarioTitles(GameLibrary.Entry game, String script) {
         if (game == null || game.path == null) return;
         String lang = game.language == null ? "jp" : game.language;
         String overlay = game.overlay();
         String encoding = game.encoding();
         String cacheKey = game.path + "|" + lang + "|" + overlay + "|" + encoding;
-        if (cacheKey.equals(currentTitleGamePath)) return;
+        if (cacheKey.equals(currentTitleGamePath)) {
+            if (remoteBasePending) fillMissingRemoteTitle(game, script);
+            return;
+        }
         currentTitleGamePath = cacheKey;
+        remoteBasePending = false;
         scriptTitles.clear();
         jpToIdTitles.clear();
-        String profileId = currentProfile().getId();
+        String profileId = game.profile().getId();
+        if (game.remote && !overlay.isEmpty()) {
+            scriptTitles.putAll(extractMesScenarioTitles(new File(overlay), encoding));
+            remoteBasePending = true;
+            fillMissingRemoteTitle(game, script);
+            return;
+        }
         loadBundledScenarioTitles(profileId);
 
         File base = new File(game.path);
@@ -1984,7 +1973,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         Map<String, String> baseMesTitles = extractMesScenarioTitles(base, baseEncoding);
         if (!baseMesTitles.isEmpty()) scriptTitles.putAll(baseMesTitles);
 
-        if (!"jp".equalsIgnoreCase(lang)) {
+        if (overlayDir != null || !"jp".equalsIgnoreCase(lang)) {
             boolean appliedOverlay = loadOverlayScenarioTitles(base, parent, overlayDir, lang, encoding);
             // If Dal Segno runs in English with an overlay that lacks sce_*.mes/INI/EXE
             // titles on top of Japanese AdvData, keep bundled English titles as fallback.
@@ -1995,13 +1984,23 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
 
         // DM patches can put translated titles in a new executable section.
         // Other profiles can use the bundled table without scanning an EXE.
-        if (!scriptTitles.isEmpty() && !"dc2dm".equals(profileId)) return;
+        if (game.remote || (!scriptTitles.isEmpty() && !"dc2dm".equals(profileId))) return;
 
         // 2. Scan for game executable (*.exe)
         List<File> exeCandidates = collectExeCandidates(base, parent);
         for (File exe : exeCandidates) {
             if (extractTitlesFromExe(exe)) break;
         }
+    }
+
+    // Avoid a second set of PC reads when the patch covers all displayed slots.
+    private void fillMissingRemoteTitle(GameLibrary.Entry game, String script) {
+        if (scriptTitles.containsKey(script.toLowerCase(Locale.ROOT))) return;
+        remoteBasePending = false;
+        Map<String, String> patch = new HashMap<>(scriptTitles);
+        loadBundledScenarioTitles(game.profile().getId());
+        scriptTitles.putAll(extractMesScenarioTitles(new File(game.path), "windows-31j"));
+        scriptTitles.putAll(patch);
     }
 
     private void loadBundledScenarioTitles(String profileId) {
@@ -2019,13 +2018,14 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     private boolean loadOverlayScenarioTitles(File base, File parent, File overlayDir, String lang, String encoding) {
         boolean applied = false;
         // 1. Extract localized titles directly from the active patch's MES/sce_*.mes scripts.
-        if (overlayDir != null && overlayDir.isDirectory()) {
+        if (overlayDir != null) {
             Map<String, String> overlayMes = extractMesScenarioTitles(overlayDir, encoding);
             if (!overlayMes.isEmpty()) {
                 scriptTitles.putAll(overlayMes);
                 applied = true;
             }
         }
+        if ("jp".equalsIgnoreCase(lang) || !base.isDirectory()) return applied;
         // 2. Supplement with scenario_titles.ini / scenario.ini when available for this patch language.
         List<File> iniCandidates = org.dc4engine.profile.ScenarioTitles.collectIniCandidates(base, parent, overlayDir, lang);
         for (File iniFile : iniCandidates) {
@@ -2053,7 +2053,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
 
     private Map<String, String> extractMesScenarioTitles(File dataDir, String encoding) {
         Map<String, String> out = new HashMap<>();
-        if (dataDir == null || !dataDir.isDirectory()) return out;
+        if (dataDir == null) return out;
         try {
             byte[][] pairs = dc4ExtractOverlayScenarioTitles(dataDir.getAbsolutePath());
             if (pairs == null || pairs.length < 2) return out;
@@ -2102,7 +2102,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     private String resolveSlotExcerpt(File saveFile, int slotNum) {
         String script = SaveMetadata.script(saveFile, "dc2pc".equals(currentProfile().getId()));
         if (script.isEmpty()) return "";
-        loadScenarioTitles(selected);
+        loadScenarioTitles(selected, script);
         return currentProfile().resolveScenarioTitle(script,
                 selected != null ? selected.language : "jp", scriptTitles, jpToIdTitles);
     }
@@ -3219,7 +3219,10 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     private void closeBridge() {
         if (remoteSettings != null) remoteSettings.dismiss();
         remoteSettings = null;
-        if (documentGame != null && documentGame.remote) documentGame = null;
+        if (documentGame != null && documentGame.remote) {
+            documentGame = null;
+            previousExport = null;
+        }
         if (bridge != null) bridge.close();
         bridge = null;
         if (library != null && library.pcConnected()) {
@@ -3282,6 +3285,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                 Locale.setDefault(Locale.Category.FORMAT, Locale.JAPAN);
             }
             selected = game; inLibrary = false; initializationFailed = false; surfaceReady = false;
+            currentTitleGamePath = null;
             stretchToScreen = game.stretchToScreen;
             lastLineSerial = -1; wasEnded = wasRevealed = choiceNotified = false; pickerLatestFile = pickerLatestCopy = null;
             createGameSurface();
@@ -3617,6 +3621,11 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         if (game.remote) {
             addManageItem(labels, actions, tr("Remote Play saves", "Simpanan Remote Play", "リモートプレイのセーブ"),
                     () -> showRemoteSaves(game));
+            List<File> previous = SharedSaves.previous(privateSaveRoot(game), game.profile());
+            if (!previous.isEmpty()) {
+                String export = tr("Export v0.8.9 saves", "Ekspor simpanan v0.8.9", "v0.8.9のセーブを書き出す");
+                addManageItem(labels, actions, export, () -> choosePreviousExport(game, previous, export));
+            }
         } else {
             addManageItem(labels, actions,
                     tr("Import language pack", "Impor paket bahasa", "翻訳パックを追加"),
@@ -3807,7 +3816,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         int deleted = 0;
         String[] langs = {"jp", "en", "id"};
         for (String lang : langs) {
-            File internalDir = privateSaves(game, lang);
+            File internalDir = new File(privateSaveRoot(game), lang);
             deleted += cleanSaveDirOnce(internalDir, profile, cleanedDirs);
             try {
                 File activeDir = savesDir(game, lang);
@@ -3821,6 +3830,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                     gamePath(game), new File(game.indonesian));
             deleted += cleanSaveDirOnce(legacyPatchSaves, profile, cleanedDirs);
         }
+        deleted += cleanSaveDirOnce(SharedSaves.directory(privateSaveRoot(game)), profile, cleanedDirs);
         String pausedId = preferences.getString("pausedGame", "");
         if (game.id != null && game.id.equals(pausedId)) {
             preferences.edit().remove("pausedGame").remove("pausedLanguage").apply();
@@ -4219,27 +4229,38 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     }
     private void showRemoteSaves(GameLibrary.Entry game) {
         String title = tr("Remote Play saves", "Simpanan Remote Play", "リモートプレイのセーブ");
-        boolean available = SaveArchive.hasRemoteSaves(privateSaves(game, game.language), game.profile());
+        File root = privateSaveRoot(game);
+        File shared = SharedSaves.directory(root);
+        boolean available = SaveArchive.hasRemoteSaves(shared, game.profile())
+                || (!shared.exists() && !SharedSaves.previous(root, game.profile()).isEmpty());
         String message = tr(
-                "Saves and quick saves stay on this phone, separate from local games and PC saves. Reconnect with the same account, game and language to continue.",
-                "Save dan Quick Save tetap di HP ini, terpisah dari game lokal dan save PC. Sambungkan kembali dengan akun, game, dan bahasa yang sama untuk melanjutkan.",
-                "セーブとクイックセーブは、端末内のゲームやPCのセーブと分けてこの端末に保存されます。同じアカウント、ゲーム、言語で再接続すると続きから遊べます。");
+                "Arisa32 keeps these saves in its private storage on this phone, separate from local and PC saves. All languages share the same slots and quick save.\n\nExport a ZIP before uninstalling Arisa32 or clearing its data.",
+                "Arisa32 menyimpan progres di ruang privat aplikasi di HP ini, terpisah dari game lokal dan PC. Semua bahasa memakai slot dan Quick Save yang sama.\n\nEkspor ZIP sebelum menghapus Arisa32 atau membersihkan data aplikasi.",
+                "この端末のアプリ専用領域に、ローカルゲームやPCとは別に保存します。どの言語でも同じセーブスロットとクイックセーブを使えます。\n\nアプリの削除やデータの消去前にZIPに保存してください。");
         if (!available) message += "\n\n" + tr("No saves to export yet. Save in the game or restore a ZIP backup.",
                 "Belum ada simpanan untuk diekspor. Simpan progres di dalam game atau pulihkan cadangan ZIP.",
                 "保存できるデータがありません。ゲーム内でセーブするか、ZIPから復元してください。");
-        AlertDialog.Builder menu = dialog().setTitle(title + " · " + contentName(game, game.language)).setMessage(message)
+        AlertDialog.Builder menu = dialog().setTitle(title).setMessage(message)
                 .setNeutralButton(tr("Restore ZIP", "Pulihkan ZIP", "ZIPから復元"), (d, w) -> confirmRemoteRestore(game))
                 .setNegativeButton(android.R.string.cancel, null);
         if (available) menu.setPositiveButton(tr("Export ZIP", "Ekspor ZIP", "ZIPに保存"), (d, w) -> pickSaveExport(game, true));
         settingsDialog = menu.show();
     }
 
+    private void choosePreviousExport(GameLibrary.Entry game, List<File> folders, String title) {
+        String[] labels = new String[folders.size()];
+        for (int i = 0; i < labels.length; i++) labels[i] = contentName(game, folders.get(i).getName());
+        settingsDialog = dialog().setTitle(title).setItems(labels,
+                (d, which) -> pickSaveExport(game, true, folders.get(which)))
+                .setNegativeButton(android.R.string.cancel, null).show();
+    }
+
     private void confirmRemoteRestore(GameLibrary.Entry game) {
         if (library.pcIndex(game) < 0) return;
-        settingsDialog = dialog().setTitle(displayTitle(game) + " · " + contentName(game, game.language))
-                .setMessage(tr("Choose a Remote Play backup for this account, game and language. Restoring replaces files with matching names on this phone. Export a backup first to keep your current progress.",
-                        "Pilih cadangan Remote Play untuk akun, game, dan bahasa ini. Pemulihan menimpa berkas bernama sama di HP. Ekspor cadangan dulu untuk menyimpan progres saat ini.",
-                        "同じアカウント、ゲーム、言語のリモートプレイ用バックアップを選択してください。この端末の同名ファイルを上書きします。現在の進行状況を残すには先にエクスポートしてください。"))
+        settingsDialog = dialog().setTitle(displayTitle(game))
+                .setMessage(tr("Choose a Remote Play ZIP for this account and game, in any language. Restoring replaces the matching slots and their previews for all languages. Export your current saves first.",
+                        "Pilih ZIP Remote Play untuk akun dan game ini dalam bahasa apa pun. Pemulihan mengganti slot yang sama beserta pratinjaunya untuk semua bahasa. Ekspor simpanan saat ini terlebih dahulu.",
+                        "同じアカウントとゲームのリモートプレイ用ZIPを選択してください。言語を問わず同じスロットとプレビューを上書きします。先に現在のセーブをZIPに保存してください。"))
                 .setPositiveButton(tr("Choose ZIP", "Pilih ZIP", "ZIPを選択"), (d, w) -> {
                     if (library.pcIndex(game) < 0) return;
                     documentGame = game;
@@ -4306,15 +4327,20 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                 .setNegativeButton(tr("Cancel", "Batal", "キャンセル"), null).show();
     }
     private void pickSaveExport(GameLibrary.Entry game, boolean includeCompanions) {
+        pickSaveExport(game, includeCompanions, null);
+    }
+    private void pickSaveExport(GameLibrary.Entry game, boolean includeCompanions, File previous) {
         if (game.remote && library.pcIndex(game) < 0) return;
+        previousExport = previous;
         documentGame = game;
         documentLanguage = game.language;
         exportIncludeCompanions = includeCompanions;
         String safeTitle = (game.title != null && !game.title.isEmpty())
                 ? game.title.replaceAll("[^a-zA-Z0-9_.-]", "_") : "Arisa32";
         String mode = includeCompanions ? "with_arisa" : "without_arisa";
-        if (game.remote) mode = "remote_play";
-        pickDocument(EXPORT_SAVES, "application/zip", safeTitle + "_" + game.language + "_saves_" + mode + ".zip");
+        String suffix = game.language + "_saves_" + mode;
+        if (game.remote) suffix = previous == null ? "saves_remote_play" : "v0.8.9_" + previous.getName() + "_saves_remote_play";
+        pickDocument(EXPORT_SAVES, "application/zip", safeTitle + "_" + suffix + ".zip");
     }
     private void pickTree(int request) {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
@@ -4351,8 +4377,8 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
             message = mismatch.localTarget
                     ? tr(message, "Pulihkan cadangan ini lewat kartu Remote Play untuk game yang sama.",
                             "このゲームのリモートプレイのカードからバックアップを復元してください。")
-                    : tr(message, "Pilih cadangan Remote Play yang lengkap untuk akun, game, dan bahasa ini.",
-                    "このアカウント、ゲーム、言語に一致するリモートプレイの完全なバックアップを選択してください。");
+                    : tr(message, "Pilih cadangan Remote Play yang lengkap untuk akun dan game ini.",
+                    "このアカウントとゲームに一致するリモートプレイの完全なバックアップを選択してください。");
         }
         if (error instanceof GameLibrary.UnsupportedEngineException) {
             String game = ((GameLibrary.UnsupportedEngineException) error).title;
@@ -4514,7 +4540,10 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     @Override protected void onActivityResult(int request, int result, Intent intent) {
         super.onActivityResult(request, result, intent);
         if (cloudSaveUi != null && cloudSaveUi.handleActivityResult(request, result, intent)) return;
-        if (result != RESULT_OK || intent == null || intent.getData() == null) return;
+        if (result != RESULT_OK || intent == null || intent.getData() == null) {
+            if (request == EXPORT_SAVES) previousExport = null;
+            return;
+        }
         Uri uri = intent.getData();
         GameLibrary.Entry game = documentGame;
         switch (request) {
@@ -4649,7 +4678,9 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     }
 
     private void handleSaveTransferResult(int request, Uri uri, GameLibrary.Entry game) {
-        if (game == null || (game.remote && (library.pcIndex(game) < 0 || !game.language.equals(documentLanguage)
+        File previous = request == EXPORT_SAVES ? previousExport : null;
+        previousExport = null;
+        if (game == null || (game.remote && (library.pcIndex(game) < 0
                 || request == IMPORT_SAVES_TREE || bridge == null || !bridge.accountCurrent()))) {
             notifyUser(tr("Select the game again before importing or exporting.",
                     "Pilih kembali game sebelum mengimpor atau mengekspor.", "インポートまたはエクスポートの前にゲームを選び直してください。"));
@@ -4659,11 +4690,13 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         String content = game.contentId();
         boolean includeCompanions = exportIncludeCompanions;
         boolean exporting = request == EXPORT_SAVES;
+        if (previous != null && (!game.remote || !privateSaveRoot(game).equals(previous.getParentFile()))) return;
         String mode = exportModeName(includeCompanions);
         String label = exporting
                 ? tr("Exporting saves", "Mengekspor simpanan", "セーブをエクスポート中")
                 : tr("Transferring saves", "Memindahkan simpanan", "セーブを転送中");
-        runFileTask(label, () -> executeSaveTransfer(request, uri, savesDir(game, language), game, content, includeCompanions, mode),
+        runFileTask(label, () -> executeSaveTransfer(request, uri, previous == null ? savesDir(game, language) : previous,
+                        game, content, includeCompanions, mode),
                 () -> finishSaveTransfer(exporting, mode), false, exporting);
         if (exporting && progressMessage != null) {
             progressMessage.setText(mode + "\n" + tr("Preparing archive…", "Menyiapkan arsip…", "アーカイブを準備中…"));

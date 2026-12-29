@@ -298,8 +298,11 @@ bool asset_exists(const std::string& path) {
     return asset_file(std::filesystem::u8path(resolve_asset(path)));
 }
 bool read_asset(const std::string& path, std::vector<uint8_t>* bytes) {
+    return read_asset_exact(resolve_asset(path), bytes);
+}
+bool read_asset_exact(const std::string& path, std::vector<uint8_t>* bytes) {
     bytes->clear();
-    const auto resolved = fs::u8path(resolve_asset(path));
+    const auto resolved = fs::u8path(path);
     std::error_code error;
     const auto size = asset_length(resolved, error);
     if (bridge_path(resolved) && size > 128ull * 1024 * 1024) return false;

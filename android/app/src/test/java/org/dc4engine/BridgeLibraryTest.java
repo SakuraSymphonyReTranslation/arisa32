@@ -100,7 +100,7 @@ public final class BridgeLibraryTest {
             assertEquals(id, original, game.language);
             for (String language : game.languages()) {
                 game.language = language;
-                assertEquals(id, game.id + "/" + language, game.contentId());
+                assertEquals(id, game.id, game.contentId());
                 if (official && language.equals("en")) {
                     assertEquals(id, "OFFICIAL ENG", game.languageBadge());
                     assertEquals(id, "", game.overlay());

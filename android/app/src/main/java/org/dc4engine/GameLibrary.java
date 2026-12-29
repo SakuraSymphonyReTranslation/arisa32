@@ -87,7 +87,7 @@ final class GameLibrary {
         }
         String encoding() { return language.equals("en") ? enEncoding : language.equals("id") ? idEncoding : "windows-31j"; }
         String contentId() {
-            if (remote) return id + "/" + language;
+            if (remote) return id;
             return language.equals("en") ? enFingerprint : language.equals("id") ? idFingerprint : id;
         }
         @Override public boolean equals(Object o) {

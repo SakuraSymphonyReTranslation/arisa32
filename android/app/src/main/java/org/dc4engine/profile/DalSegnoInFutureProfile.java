@@ -93,7 +93,7 @@ public final class DalSegnoInFutureProfile implements GameProfile {
 
     @Override
     public File saveTarget(File dir, int slot) {
-        return slot >= 0 && slot < 97 ? NativeSaveFiles.target(dir, SAVE_PREFIX, 3, slot + 1) : null;
+        return slot >= -1 && slot < 97 ? NativeSaveFiles.target(dir, SAVE_PREFIX, 3, slot + 1) : null;
     }
 
     @Override

@@ -1,8 +1,18 @@
 **Bahasa Indonesia** | [English](https://github.com/SakuraSymphonyReTranslation/arisa32/blob/main/docs/releases/v0.8.9/en.md)
 
-# Arisa32 v0.8.9 untuk Android dengan Remote Play dan perbaikan simpanan
+# Arisa32 v0.8.9 untuk Android (revisi simpanan lintas bahasa)
 
-Kini Anda bisa memainkan game yang tersimpan di PC lewat jaringan rumah. Jika game sudah ada di HP, Anda tetap bisa bermain tanpa Bridge atau akun Google. Pembaruan ini juga memperbaiki penyimpanan di layar pilihan dan peta, serta sejumlah minigame Da Capo.
+> [!IMPORTANT]
+> **Sudah memasang v0.8.9 sebelumnya?** Unduh ulang [Arisa32-v0.8.9.apk](https://github.com/SakuraSymphonyReTranslation/arisa32/releases/download/v0.8.9/Arisa32-v0.8.9.apk) dan pasang langsung di atas APK rilis lama. **Jangan hapus aplikasi atau bersihkan datanya.** Nama versi dan `versionCode 37` tetap sama, jadi pemberitahuan pembaruan otomatis tidak muncul.
+
+## Perbaikan dalam APK pengganti
+
+- **Save dan Quick Save** memakai slot yang sama untuk satu game dan edisi, baik saat memakai patch Indonesia, patch Inggris, maupun bahasa asli. Judul di layar Save/Load mengikuti bahasa game jika terjemahan tersedia. Quick Save juga diperbaiki pada D.C. III dan Dal Segno, termasuk D.S. i.F.
+- **Simpanan Remote Play lama** digabungkan saat pertama kali Anda membuka game atau mengelola berkas simpanannya. Jika beberapa bahasa memakai nomor slot yang sama, Arisa32 memilih progres terbaru di slot itu. Salinan asli tetap tersedia lewat **Kelola → Ekspor simpanan v0.8.9**.
+- **Cloud Save** menampilkan alasan jika proses masuk ke Google gagal atau izin Drive belum diberikan, beserta kode Google jika tersedia.
+
+> [!TIP]
+> Saat tersambung ke PC, cadangkan progres lewat **Kelola → Simpanan Remote Play → Ekspor ZIP**. Pilih folder **Download** agar cadangan tetap ada jika aplikasi dihapus. **Pulihkan ZIP** menerima cadangan lama dari bahasa lain untuk akun dan game yang sama. Ekspor progres saat ini lebih dulu karena pemulihan mengganti slot yang sama beserta pratinjaunya.
 
 ## Sebelum memperbarui
 
@@ -15,7 +25,7 @@ Kini Anda bisa memainkan game yang tersimpan di PC lewat jaringan rumah. Jika ga
 2. Buka [Arisa32 Bridge](https://github.com/SakuraSymphonyReTranslation/Arisa32-Bridge) di komputer, tambahkan game, lalu masuk dengan akun Google yang sama. PC boleh memakai Ethernet dan HP memakai Wi-Fi selama keduanya bisa saling terhubung di jaringan lokal yang sama.
 3. Di HP, pilih **Tambah game → Main dari PC**. Pindai QR atau ketik 16 angka dalam empat kotak. Pilih kartu **Remote Play** dan biarkan Bridge berjalan selama bermain.
 
-Anda bisa keluar ke pustaka, membuka game lain, atau memperbarui daftar dari PC tanpa memindai ulang selama masih terhubung. Saat koneksi berakhir, kartu Remote Play hilang. Save dan Quick Save tetap di HP, terpisah dari simpanan lokal dan PC. Cadangkan lewat **Kelola → Simpanan Remote Play → Ekspor ZIP**.
+Selama tersambung, Anda bisa kembali ke pustaka dan membuka game lagi tanpa memindai ulang. Saat koneksi berakhir, kartu Remote Play hilang. Progres tetap tersimpan di ruang privat Arisa32 di HP, terpisah dari simpanan game lokal dan PC. Untuk game yang sudah ada di HP, Anda bisa bermain tanpa Bridge atau akun Google.
 
 - Pilih bahasa per game di **Kelola → Bahasa game**. Pilihan mengikuti edisi dan patch yang tersedia di PC.
 - Saat game disiapkan, bilah progres menunjukkan jumlah berkas dan folder yang diperiksa. Saat bermain, buka menu titik tiga untuk mengaktifkan atau menyembunyikan **Tampilkan ping** di kanan bawah.

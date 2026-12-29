@@ -44,6 +44,7 @@ final class BridgeLibraryChecks {
         File root = new File(activity.getFilesDir(), "games/" + game.id);
         SaveArchive.removeTree(root);
         try {
+            checkSlotLanguages(root);
             ui(() -> {
                 library.connectPc(Collections.singletonList(game));
                 layouts();
@@ -83,14 +84,17 @@ final class BridgeLibraryChecks {
                 check(dialog().getButton(AlertDialog.BUTTON_NEUTRAL).performClick(), "restore available on empty folder");
             });
             verifyPicker(Intent.ACTION_OPEN_DOCUMENT, "Choose ZIP");
-            File jp = saves("jp");
-            File id = saves("id");
-            check(jp.equals(new File(root, "saves/jp")) && id.equals(new File(root, "saves/id")), "language paths");
-            Files.createDirectories(jp.toPath());
-            File quick = new File(jp, "DC2PC00.dat");
-            Files.write(quick.toPath(), new byte[]{7});
+            File legacy = new File(root, "saves/id/DC2PC00.dat");
+            Files.createDirectories(legacy.getParentFile().toPath());
+            Files.write(legacy.toPath(), new byte[]{7});
+            File shared = saves("jp");
+            check(shared.equals(new File(root, "saves/shared")) && shared.equals(saves("id"))
+                    && shared.equals(saves("en")), "one folder across languages");
+            File quick = game.profile().resolveQuickSaveFile(shared);
+            check(Files.readAllBytes(quick.toPath())[0] == 7 && legacy.isFile(), "upgrade retains the original");
             ui(() -> {
                 check(card.performLongClick(), "long press opens Manage");
+                check(index("Export v0.8.9 saves") >= 0, "previous saves can be exported");
                 select("Remote Play saves");
             });
             verifyPicker(Intent.ACTION_CREATE_DOCUMENT, "Export ZIP");
@@ -116,11 +120,23 @@ final class BridgeLibraryChecks {
                 check(!missing.remoteLanguageChosen && missing.language.equals("jp"), "missing patch fallback");
                 check(find(card(missing, 393), "LANGUAGE") != null, "original language available without a patch");
                 library.connectPc(Collections.singletonList(next));
+                check(quick.equals(next.profile().resolveQuickSaveFile(new File(activity.privateSaveRoot(next), "shared"))),
+                        "reconnect uses the same quick save");
                 find(card, "MANAGE").performClick();
                 check(field("settingsDialog", null) == null, "stale card rejected");
             });
             remoteLanguagesAndFailures(missing);
             pingMeter();
+            ui(() -> {
+                field("uiLanguage", "id");
+                CloudSaveUi cloud = (CloudSaveUi) field("cloudSaveUi", null);
+                check(cloud.handleActivityResult(CloudSaveUi.REQUEST_PICK_ACCOUNT, Activity.RESULT_CANCELED, null),
+                        "handle an empty sign-in result");
+                check(dialog().isShowing() && find(dialog().getWindow().getDecorView(),
+                        "Proses masuk belum selesai. Pilih kembali akun Google Anda.") != null,
+                        "empty sign-in result explains how to retry");
+                dialog().dismiss();
+            });
         } finally {
             ui(() -> {
                 call("closeBridge", new Class<?>[0]);
@@ -128,6 +144,42 @@ final class BridgeLibraryChecks {
             });
             SaveArchive.removeTree(root);
         }
+    }
+
+    private void checkSlotLanguages(File root) throws Exception {
+        GameLibrary.Entry sample = GameLibrary.remote(root, "b".repeat(64), "PC game", "dc2pc",
+                java.util.Arrays.asList("id", "en"));
+        File slot = new File(root, "DC2PC02.dat");
+        byte[] data = new byte[0x2B20];
+        data[0] = 1;
+        data[4] = 'A';
+        Files.createDirectories(root.toPath());
+        Files.write(slot.toPath(), data);
+        writeTitle(sample.path, 'J');
+        writeTitle(sample.indonesian, 'I');
+        writeTitle(sample.english, 'E');
+        Field selected = Arisa32Activity.class.getDeclaredField("selected");
+        selected.setAccessible(true);
+        Object previous = selected.get(activity);
+        try {
+            selected.set(activity, sample);
+            String[] languages = {"id", "jp", "en", "id"};
+            for (int i = 0; i < languages.length; i++) {
+                sample.language = languages[i];
+                Object title = call("resolveSlotExcerpt", new Class<?>[]{File.class, int.class}, slot, 1);
+                check(String.valueOf("IJEI".charAt(i)).equals(title), "slot caption in " + languages[i]);
+            }
+            check(java.util.Arrays.equals(data, Files.readAllBytes(slot.toPath())), "language leaves save unchanged");
+        } finally {
+            selected.set(activity, previous);
+        }
+    }
+
+    private static void writeTitle(String data, char caption) throws Exception {
+        File mes = new File(data, "MES/sce_01.mes");
+        Files.createDirectories(mes.getParentFile().toPath());
+        Files.write(mes.toPath(), new byte[]{0,0,0,0,0x69,(byte)0x99, 0x42,'s','c','e','0',0,
+                0x45,(byte)caption,0, 0x35,'s','c','e','0',0, 0x2e,1,'a',0,0});
     }
 
     private static Object bridgeField(BridgeUi bridge, String name, Object value) {

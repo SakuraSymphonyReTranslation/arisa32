@@ -27,7 +27,10 @@ You'll need Android 5.0 or later (ARM64 or ARMv7) and a legal copy of a supporte
 4. Pick your game and edition, then tap **Choose folder (Document Picker / SAF)**. Open `AdvData` and grant Arisa32 access to that folder.
 5. When the game appears in your library, tap **Launch**.
 
-> **Updating an existing installation?** You can install the official release APK over release v0.8.6 or later. If you're on v0.8.5 or earlier, or switching from debug to release, [back up your saves](#back-up-and-restore-saves) outside the app folder before uninstalling the old version.
+> [!IMPORTANT]
+> **Already on v0.8.9?** Download **Arisa32-v0.8.9.apk** again from the [release page](https://github.com/SakuraSymphonyReTranslation/arisa32/releases/tag/v0.8.9) and install it over the existing app. The version name and code are unchanged, so the app won’t offer this update automatically. The replacement APK fixes saves across languages and shows a message if Google sign-in fails.
+
+You can also update release v0.8.6 through v0.8.8 directly. If you're on v0.8.5 or earlier, or switching from debug to release, [back up your saves](#back-up-and-restore-saves) outside the app folder before uninstalling the old version.
 
 ## Supported games
 
@@ -56,14 +59,14 @@ DC2PC/
 
 1. On the game card, tap **Manage → Import language pack**.
 2. Choose the language and text encoding recommended by the patch author. Select `id_data` for Indonesian or `eng_data` for English.
-3. Open **Manage → Game language** to switch languages. Each language has its own saves. If your slots look empty after switching, switch back to the previous language.
+3. Open **Manage → Game language** to switch languages. You can keep using the same slots when you switch patches or return to the original language of the same game and edition. Slot titles follow the active language when a translation is available.
 
 ## Back up and restore saves
 
 When a story choice or map appears, open the side menu and choose **Save**. On supported screens, **Load** brings back the same options. If you also play **D.C. II P.C.** on PC, use separate slots for map and alarm saves in Arisa32.
 
 - **Create a backup** with **Manage → Export saves**. Keep the ZIP outside the app folder. Include `.dat.arisa` files when available to preserve more of the scene.
-- **Restore a backup** with **Manage → Import saves** for the same game and language.
+- **Restore a backup** with **Manage → Import saves** for the same game and edition.
 - **Cloud Save** is optional. Sign in with Google to back up your progress to Google Drive. See the [privacy policy](PRIVACY.md#english).
 
 ## Play from PC
@@ -75,7 +78,11 @@ Short on phone storage? [Arisa32 Bridge](https://github.com/SakuraSymphonyReTran
 3. In Arisa32, tap **Add game → Play from PC → Scan QR**. For an empty library, start with **Select Game Folder**.
 4. Choose a **Remote Play** card. Keep the PC on and Bridge running while you play.
 
-The cards stay in your library after you exit a game as long as you're connected. Your phone keeps Remote Play saves separate from local and PC saves. Use **Manage → Remote Play saves → Export ZIP** to back them up.
+The cards stay in your library after you exit a game while connected. If you disconnect, reconnect with the same account and game to access your saves again.
+
+**Where is my progress?** Arisa32 keeps Remote Play saves and quick saves in the app’s private storage on your phone, separate from local and PC saves. All languages share the same slots. While connected, use **Manage → Remote Play saves → Export ZIP** and save the file in **Downloads** before uninstalling the app or clearing its data.
+
+If you used the same slot in several languages in the first v0.8.9 release, Arisa32 picks the newest save for each slot. Use **Manage → Export v0.8.9 saves** to retrieve the originals by language. Back up your current progress before choosing **Restore ZIP**, which replaces matching slots and their previews.
 
 [Illustrated guide to pairing, patches and connection issues](https://github.com/SakuraSymphonyReTranslation/Arisa32-Bridge/blob/main/docs/guide.en.md)
 

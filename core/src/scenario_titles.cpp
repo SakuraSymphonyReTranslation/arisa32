@@ -1,8 +1,10 @@
 #include "arisa32/scenario_titles.h"
 
+#include "arisa32/asset_input.h"
 #include "arisa32/mesfile.h"
 #include "arisa32/mesopcode.h"
 #include "arisa32/messtream.h"
+#include "arisa32/resource.h"
 
 #include <algorithm>
 #include <cctype>
@@ -87,6 +89,11 @@ std::string normalize_script_stem(std::string raw) {
 }
 
 std::filesystem::path find_mes_dir_ci(const std::filesystem::path& dir) {
+    if (bridge_path(dir)) {
+        for (const auto& candidate : {dir / "MES", dir / "AdvData" / "MES"})
+            if (bridge_directory(candidate)) return candidate;
+        return {};
+    }
     std::error_code ec;
     if (!std::filesystem::is_directory(dir, ec)) return {};
     std::filesystem::path advdata;
@@ -106,8 +113,12 @@ std::filesystem::path find_mes_dir_ci(const std::filesystem::path& dir) {
 
 void extract_from_sce_file(const std::filesystem::path& path,
                            std::map<std::string, std::string>* out) {
+    if (to_lower_ascii(path.extension().u8string()) != ".mes") return;
+    const auto stem = to_lower_ascii(path.stem().u8string());
+    if (stem.rfind("sce_", 0) != 0 || stem == "sce_end") return;
     MesFile mes;
-    if (!mes.load_file(path.string())) return;
+    std::vector<uint8_t> bytes;
+    if (!read_asset_exact(path.u8string(), &bytes) || !mes.load(bytes.data(), bytes.size())) return;
 
     std::unordered_map<std::string, std::string> label_to_caption;
     std::unordered_map<std::string, int> label_to_index;
@@ -121,7 +132,10 @@ void extract_from_sce_file(const std::filesystem::path& path,
     MesCommand raw;
     while (stream.next(&raw)) {
         const MesCommand cmd = mes_engine_command(raw);
-        switch (cmd.opcode()) {
+        // The classic D.C. II scene list pairs a list tag with a string at 0x45.
+        const auto op = raw.classic_dc2() && raw.op == 0x45 ? Opcode::CAPTION : cmd.opcode();
+        switch (op) {
+        case Opcode::LIST_TAG:
         case Opcode::JUMP:
         case Opcode::ENTRY: {
             const std::string target = to_lower_ascii(cmd.str);
@@ -181,16 +195,16 @@ void extract_from_sce_file(const std::filesystem::path& path,
 std::map<std::string, std::string> extract_overlay_scenario_titles(const std::string& overlay_dir) {
     std::map<std::string, std::string> titles;
     if (overlay_dir.empty()) return titles;
-    const auto mes_dir = find_mes_dir_ci(overlay_dir);
+    const auto mes_dir = find_mes_dir_ci(std::filesystem::u8path(overlay_dir));
     if (mes_dir.empty()) return titles;
+    if (bridge_path(mes_dir)) {
+        for (const auto& path : bridge_children(mes_dir)) extract_from_sce_file(path, &titles);
+        return titles;
+    }
 
     std::error_code ec;
     for (const auto& entry : std::filesystem::directory_iterator(mes_dir, ec)) {
         if (!entry.is_regular_file(ec)) continue;
-        const std::string ext = to_lower_ascii(entry.path().extension().string());
-        if (ext != ".mes") continue;
-        const std::string stem = to_lower_ascii(entry.path().stem().string());
-        if (stem.rfind("sce_", 0) != 0 || stem == "sce_end") continue;
         extract_from_sce_file(entry.path(), &titles);
     }
     return titles;

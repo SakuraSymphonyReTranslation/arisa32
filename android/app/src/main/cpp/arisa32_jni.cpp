@@ -660,21 +660,9 @@ void finish_restore(Engine* e, bool prepared_audio = false) {
 void sync_quick_save_availability(Engine* e) {
     if (!e || !e->scene || e->save_dir.empty()) return;
     const uint32_t ver = e->scene->save_format_version();
-    bool has_quick = !dc4::resolve_save(e->save_dir, ver, 0).empty();
     std::error_code ec;
-    for (const auto& entry : std::filesystem::directory_iterator(e->save_dir, ec)) {
-        if (has_quick) break;
-        if (!entry.is_regular_file(ec)) continue;
-        const std::string lower = dc4::save_lower(entry.path().filename().string());
-        if (lower == "dc3pp01.dat" || lower == "dc3pp01.dat.arisa" ||
-            lower == "dc3wy01.dat" || lower == "dc3wy01.dat.arisa" ||
-            lower == "dc3dd02.dat" || lower == "dc3dd02.dat.arisa" ||
-            lower == "quick.arisa") {
-            has_quick = true;
-            break;
-        }
-    }
-    e->scene->set_quick_save_available(has_quick);
+    const auto quick = dc4::resolve_save(e->save_dir, ver, 0);
+    e->scene->set_quick_save_available(std::filesystem::is_regular_file(quick, ec));
     const auto latest = dc4::latest_save(e->save_dir, ver);
     e->scene->set_latest_save_available(!latest.empty());
 }

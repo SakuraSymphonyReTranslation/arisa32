@@ -13,6 +13,7 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import com.google.android.gms.auth.api.signin.GoogleSignIn;
+import com.google.android.gms.common.api.ApiException;
 import java.io.File;
 import java.io.IOException;
 import java.text.DateFormat;
@@ -25,12 +26,12 @@ import org.dc4engine.profile.GameProfile;
 final class CloudSaveUi {
     static final int REQUEST_PICK_ACCOUNT = 27;
     static final int REQUEST_DRIVE_CONSENT = 28;
-    private static final int REQUEST_RECONNECT = 3257;
+    static final int REQUEST_RECONNECT = 3257;
+    static final int REQUEST_SIGN_IN_CONSENT = 3258;
 
-    interface Host {
+    interface Host extends CloudSignIn.Text {
         Arisa32Activity activity();
         String appLanguage();
-        String tr(String en, String id, String jp);
         void notifyUser(String message);
         void refreshLibraryIfVisible();
         File resolveSavesDir(GameLibrary.Entry game) throws IOException;
@@ -44,7 +45,8 @@ final class CloudSaveUi {
     private final Host host;
     private final CloudSyncManager manager;
     private volatile boolean syncBusy;
-    private volatile String pendingAuthEmail;
+    private String pendingAuthEmail;
+    private boolean pendingReconnect;
     private volatile Runnable pendingConsentRetry;
 
     CloudSaveUi(Host host) {
@@ -72,37 +74,65 @@ final class CloudSaveUi {
 
     boolean handleActivityResult(int request, int result, Intent data) {
         if (request == REQUEST_PICK_ACCOUNT || request == REQUEST_RECONNECT) {
-            if (result != Activity.RESULT_OK || data == null) return true;
-            var login = GoogleSignIn.getSignedInAccountFromIntent(data);
-            var signed = login.isSuccessful() ? login.getResult() : null;
-            var account = manager.drive().currentAccount();
-            if (signed != null && signed.getEmail() != null && (request == REQUEST_PICK_ACCOUNT
-                    || (account != null && account.email.equalsIgnoreCase(signed.getEmail())))) {
-                authorizeAccount(signed.getEmail());
-            } else {
-                host.notifyUser(host.tr("Check the account in Cloud Save and reconnect.",
-                        "Periksa akun di Cloud Save lalu hubungkan ulang.", "クラウドセーブのアカウントを確認して再接続してください。"));
-            }
+            handleGoogleResult(result, data, request == REQUEST_RECONNECT);
+            return true;
+        }
+        if (request == REQUEST_SIGN_IN_CONSENT) {
+            finishSignInConsent(result);
             return true;
         }
         if (request == REQUEST_DRIVE_CONSENT) {
             Runnable retry = pendingConsentRetry;
-            String email = pendingAuthEmail;
             pendingConsentRetry = null;
-            if (result != Activity.RESULT_OK) {
-                pendingAuthEmail = null;
-                host.notifyUser(host.tr("Google Drive permission cancelled.",
-                        "Izin Google Drive dibatalkan.", "Googleドライブの許可がキャンセルされました。"));
-                return true;
-            }
-            if (retry != null) {
-                retry.run();
-            } else if (email != null && !email.isEmpty()) {
-                authorizeAccount(email);
-            }
+            if (result != Activity.RESULT_OK) host.notifyUser(drivePermissionCanceled());
+            else if (retry != null) retry.run();
+            else host.notifyUser(host.tr("Reopen Cloud Save and try again.",
+                    "Buka lagi Cloud Save dan coba kembali.", "クラウドセーブを開き直して、もう一度お試しください。"));
             return true;
         }
         return false;
+    }
+
+    private String drivePermissionCanceled() {
+        return host.tr("Google Drive permission was canceled. Allow access to use Cloud Save.",
+                "Izin Google Drive dibatalkan. Izinkan akses untuk memakai Cloud Save.",
+                "Googleドライブへのアクセス許可をキャンセルしました。クラウドセーブを使うにはアクセスを許可してください。");
+    }
+
+    private void finishSignInConsent(int result) {
+        String email = pendingAuthEmail;
+        boolean reconnect = pendingReconnect;
+        pendingAuthEmail = null;
+        pendingReconnect = false;
+        if (result != Activity.RESULT_OK) {
+            showCloudPanel(reconnect, drivePermissionCanceled());
+            return;
+        }
+        if (email == null) {
+            showCloudPanel(false, host.tr("Your session ended. Sign in again to continue.",
+                    "Sesi Anda berakhir. Silakan masuk lagi.", "セッションが終了しました。もう一度ログインしてください。"));
+            return;
+        }
+        authorizeAccount(email, reconnect, false);
+    }
+
+    private void handleGoogleResult(int result, Intent data, boolean reconnect) {
+        String email = null;
+        Integer status = null;
+        var extras = data == null ? null : data.getExtras();
+        if (extras != null && !extras.isEmpty()) {
+            var login = GoogleSignIn.getSignedInAccountFromIntent(data);
+            if (login.getException() instanceof ApiException error) status = error.getStatusCode();
+            if (login.isSuccessful() && login.getResult() != null) email = login.getResult().getEmail();
+        }
+        var current = manager.drive().currentAccount();
+        String problem = CloudSignIn.problem(host, result == Activity.RESULT_OK, status, email,
+                reconnect, current == null ? null : current.email);
+        if (problem != null) {
+            showCloudPanel(reconnect, problem);
+            return;
+        }
+        authorizeAccount(email, reconnect, true);
     }
 
     void onLibraryResumed() {
@@ -185,12 +215,23 @@ final class CloudSaveUi {
     }
 
     void showCloudPanel(boolean reconnect) {
+        showCloudPanel(reconnect, null);
+    }
+
+    private void showCloudPanel(boolean reconnect, String signInProblem) {
         Arisa32Activity act = host.activity();
+        if (act.isFinishing() || act.isDestroyed()) return;
         LinearLayout body = ArisaUi.column(act);
         GoogleDriveCloudClient.AccountInfo account = manager.drive().currentAccount();
         int pending = manager.pendingCount();
 
         addSection(body, host.tr("GOOGLE ACCOUNT", "AKUN GOOGLE", "GOOGLE アカウント"));
+        if (signInProblem != null) {
+            TextView notice = ArisaUi.text(act, signInProblem, 14, ArisaUi.GOLD);
+            notice.setAccessibilityLiveRegion(TextView.ACCESSIBILITY_LIVE_REGION_POLITE);
+            body.addView(notice);
+            ArisaUi.gap(body, 8);
+        }
         if (account == null) {
             body.addView(ArisaUi.text(act, host.tr(
                     "Connect your Google account to back up saves or play from your PC. You can leave automatic sync off.",
@@ -397,51 +438,77 @@ final class CloudSaveUi {
 
     private void startGoogleSignIn(String email) {
         if (!manager.drive().isPlayServicesAvailable()) {
-            host.notifyUser(host.tr(
-                    "Google Play Services is unavailable on this device.",
-                    "Layanan Google Play tidak tersedia di perangkat ini.",
-                    "この端末では Google Play 開発者サービスを利用できません。"));
+            showCloudPanel(email != null, host.tr(
+                    "Google Play services is unavailable. Check that it’s enabled and up to date.",
+                    "Layanan Google Play tidak tersedia. Pastikan layanan ini aktif dan sudah diperbarui.",
+                    "Google Play 開発者サービスを利用できません。有効になっているか、最新版かをご確認ください。"));
             return;
         }
         try {
             var client = GoogleSignIn.getClient(host.activity(), GoogleDriveCloudClient.signInOptions(email));
             host.activity().startActivityForResult(client.getSignInIntent(),
                     email == null ? REQUEST_PICK_ACCOUNT : REQUEST_RECONNECT);
-        } catch (Exception e) {
-            host.notifyUser(host.tr("Could not open Google account picker.",
-                    "Tidak dapat membuka pemilih akun Google.", "Googleアカウント選択を開けませんでした。"));
+        } catch (RuntimeException e) {
+            showCloudPanel(email != null, host.tr("Couldn’t open the account picker. Check Google Play services.",
+                    "Pemilih akun tidak bisa dibuka. Periksa Layanan Google Play.",
+                    "アカウント選択画面を開けませんでした。Google Play 開発者サービスを確認してください。"));
         }
     }
 
-    private void authorizeAccount(String email) {
-        pendingAuthEmail = email;
+    private void authorizeAccount(String email, boolean reconnect, boolean canRequestConsent) {
         host.notifyUser(host.tr("Signing in to Google Drive…", "Masuk ke Google Drive…", "Googleドライブへログイン中…"));
         new Thread(() -> {
             try {
                 GoogleDriveCloudClient.AccountInfo account = manager.drive().authorizeAccount(email);
-                pendingAuthEmail = null;
                 host.activity().runOnUiThread(() -> {
+                    if (host.activity().isFinishing() || host.activity().isDestroyed()) return;
                     host.notifyUser(host.tr("Signed in as " + account.label(),
                             "Masuk sebagai " + account.label(), account.label() + " でログインしました"));
                     host.refreshLibraryIfVisible();
                     showCloudPanel();
                 });
             } catch (GoogleDriveCloudClient.ConsentRequiredException e) {
-                host.activity().runOnUiThread(() -> {
-                    try {
-                        host.activity().startActivityForResult(e.consentIntent, REQUEST_DRIVE_CONSENT);
-                    } catch (Exception ex) {
-                        host.notifyUser(ex.getMessage());
-                    }
-                });
-            } catch (IOException e) {
-                pendingAuthEmail = null;
-                host.activity().runOnUiThread(() -> host.notifyUser(host.tr(
-                        "Could not verify the account. Check your connection and sign in again in Cloud Save.",
-                        "Akun belum terverifikasi. Periksa koneksi lalu masuk lagi di Cloud Save.",
-                        "アカウントを確認できませんでした。通信環境を確認してクラウドセーブで再度ログインしてください。")));
+                host.activity().runOnUiThread(() -> requestSignInConsent(email, reconnect,
+                        canRequestConsent ? e.consentIntent : null));
+            } catch (IOException | SecurityException e) {
+                host.activity().runOnUiThread(() -> showCloudPanel(reconnect, driveSignInProblem(e)));
             }
         }, "arisa32-google-auth").start();
+    }
+
+    private void requestSignInConsent(String email, boolean reconnect, Intent consent) {
+        if (host.activity().isFinishing() || host.activity().isDestroyed()) return;
+        if (consent != null) {
+            pendingAuthEmail = email;
+            pendingReconnect = reconnect;
+            try {
+                host.activity().startActivityForResult(consent, REQUEST_SIGN_IN_CONSENT);
+                return;
+            } catch (RuntimeException e) {
+                pendingAuthEmail = null;
+                pendingReconnect = false;
+            }
+        }
+        showCloudPanel(reconnect, host.tr("Google Drive still needs permission. Sign in again and allow access.",
+                "Google Drive masih memerlukan izin. Masuk lagi dan izinkan akses.",
+                "Googleドライブへのアクセス許可が必要です。もう一度ログインしてアクセスを許可してください。"));
+    }
+
+    private String driveSignInProblem(Exception error) {
+        if (error instanceof GoogleDriveCloudClient.CloudHttpException http) {
+            String message = http.isBusyOrRateLimited()
+                    ? localizedError(CloudSyncManager.ErrorKind.SERVER_BUSY, http, false)
+                    : host.tr("Google Drive rejected the request. Report this code to the developer.",
+                            "Google Drive menolak permintaan. Laporkan kode ini kepada pengembang.",
+                            "Googleドライブがリクエストを拒否しました。このコードを開発者にお知らせください。");
+            return message + " (HTTP " + http.statusCode + ")";
+        }
+        if (CloudSyncManager.classifyError(error) == CloudSyncManager.ErrorKind.NETWORK_ERROR) {
+            return localizedError(CloudSyncManager.ErrorKind.NETWORK_ERROR, null, false);
+        }
+        return host.tr("Google Drive couldn’t verify this account. Sign in again and check the Drive permission.",
+                "Google Drive belum bisa memverifikasi akun ini. Masuk lagi dan periksa izin Drive.",
+                "Googleドライブでアカウントを確認できませんでした。もう一度ログインして、アクセス許可を確認してください。");
     }
 
     private void confirmDownload(GameLibrary.Entry game, File savesDir) {
@@ -1386,6 +1453,7 @@ final class CloudSaveUi {
 
     void dispose() {
         pendingAuthEmail = null;
+        pendingReconnect = false;
         pendingConsentRetry = null;
     }
 }

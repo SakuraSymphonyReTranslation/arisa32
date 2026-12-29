@@ -1,12 +1,14 @@
 #include "arisa32/asset_input.h"
 #include "arisa32/audio.h"
 #include "arisa32/resource.h"
+#include "arisa32/scenario_titles.h"
 #include "arisa32/movie.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
 #include <future>
+#include <cctype>
 #include <cstdlib>
 #include <iostream>
 
@@ -74,9 +76,87 @@ static int music_replay(const std::string& root, std::string manifest) {
     return 0;
 }
 
+static int scenario_titles(const std::string& root) {
+    using namespace dc4;
+    namespace fs = std::filesystem;
+    std::vector<std::vector<uint8_t>> files{{0, 0, 0, 0, 0x69, 0x99, 0, 0}, {0}};
+    std::string manifest = "8\tMES/main.mes\n1\tGRP/bg.crx\n";
+    auto add = [&](const std::string& name, std::vector<uint8_t> data) {
+        manifest += std::to_string(data.size()) + "\t" + name + "\n";
+        files.push_back(std::move(data));
+    };
+    auto script = [](char title) {
+        return std::vector<uint8_t>{0,0,0,0,0x69,0x99, 0x42,'s','c','e','0',0,
+            0x45,uint8_t(title),0, 0x35,'s','c','e','0',0, 0x2e,1,'a',0,0};
+    };
+    auto mount = [&] {
+        return mount_bridge(root, manifest, [&](uint32_t id, uint64_t block, uint8_t* dst, size_t n, BridgeStream) {
+            const auto offset = block * bridge_block_bytes;
+            if (id >= files.size() || offset + n > files[id].size()) return false;
+            std::copy_n(files[id].data() + offset, n, dst);
+            return true;
+        });
+    };
+    add("MES/SCE_01.MES", script('J'));
+    add("id_data/mes/sce_01.mes", script('I'));
+    add("eng_data/MeS/sce_01.mes", script('E'));
+    add("MES/sce_end.mes", script('X'));
+    add("MES/unrelated.mes", script('X'));
+    CHECK(mount());
+    CHECK(configure_resources(root, root + "/id_data"));
+    CHECK(extract_overlay_scenario_titles(root)["a"] == "J");
+    CHECK(extract_overlay_scenario_titles(root + "/id_data")["a"] == "I");
+    CHECK(extract_overlay_scenario_titles(root + "/eng_data")["a"] == "E");
+    CHECK(extract_overlay_scenario_titles(root + "/jp_data").empty());
+    unmount_bridge();
+    files[2] = script('K');
+    CHECK(mount());
+    CHECK(extract_overlay_scenario_titles(root)["a"] == "K");
+    unmount_bridge();
+    CHECK(configure_resources(""));
+
+    const char* sample = std::getenv("ARISA_TITLE_GAME");
+    if (!sample || !*sample) return 0;
+    files.resize(2);
+    manifest = "8\tMES/main.mes\n1\tGRP/bg.crx\n";
+    std::map<std::string, std::string> original;
+    bool translated = false;
+    for (const std::string pack : {"AdvData", "id_data", "eng_data", "jp_data"}) {
+        const auto dir = fs::u8path(sample) / pack;
+        if (!fs::is_directory(dir / "MES")) continue;
+        const auto local = extract_overlay_scenario_titles(dir.u8string());
+        if (local.empty()) continue;
+        if (pack == "AdvData") original = local;
+        if (pack == "id_data") {
+            translated = std::any_of(local.begin(), local.end(), [&](const auto& item) {
+                const auto base = original.find(item.first);
+                return base != original.end() && !item.second.empty() && base->second != item.second;
+            });
+        }
+        const auto prefix = pack == "AdvData" ? std::string() : pack + "/";
+        for (const auto& entry : fs::directory_iterator(dir / "MES")) {
+            auto name = entry.path().filename().u8string();
+            std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+            if (!entry.is_regular_file() || name.rfind("sce_", 0) != 0 || entry.path().extension().empty()) continue;
+            std::vector<uint8_t> data;
+            CHECK(read_asset_exact(entry.path().u8string(), &data));
+            add(prefix + "MES/" + name, std::move(data));
+        }
+        CHECK(mount());
+        CHECK(configure_resources(root, prefix.empty() ? "" : root + "/" + pack));
+        CHECK(extract_overlay_scenario_titles(prefix.empty() ? root : root + "/" + pack) == local);
+        unmount_bridge();
+        CHECK(configure_resources(""));
+        std::cout << pack << ": " << local.size() << " matching titles\n";
+    }
+    CHECK(!original.empty() && translated);
+    return 0;
+}
+
 int main() {
     using namespace dc4;
     const auto root = (std::filesystem::temp_directory_path() / "bridge-test" / "AdvData").generic_u8string();
+    CHECK(scenario_titles(root) == 0);
     const std::string manifest = "8\tMES/main.mes\n524295\tGRP/BG.CRX\n";
     int calls = 0;
     bool connected = true;

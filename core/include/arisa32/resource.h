@@ -18,6 +18,8 @@ std::string resolve_asset(const std::string& path);
 std::string resolve_original_asset(const std::string& directory, const std::string& relative);
 bool asset_exists(const std::string& path);
 bool read_asset(const std::string& path, std::vector<uint8_t>* bytes);
+// Title tables read the base and the patch separately, even with an active overlay.
+bool read_asset_exact(const std::string& path, std::vector<uint8_t>* bytes);
 bool prefers_utf8_text();
 bool decode_utf8(const std::string& bytes, std::u16string* text);
 

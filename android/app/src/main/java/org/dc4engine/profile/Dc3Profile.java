@@ -250,7 +250,7 @@ public final class Dc3Profile implements GameProfile {
 
     @Override
     public File saveTarget(File dir, int slot) {
-        return slot >= 0 && slot < edition.regularSlots
+        return slot >= -1 && slot < edition.regularSlots
                 ? NativeSaveFiles.target(dir, edition.savePrefix, edition.firstManualSlot, slot + 1) : null;
     }
 

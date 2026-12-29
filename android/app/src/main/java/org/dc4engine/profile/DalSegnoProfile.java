@@ -232,7 +232,7 @@ public final class DalSegnoProfile implements GameProfile {
 
     @Override
     public File saveTarget(File dir, int slot) {
-        return slot >= 0 && slot < 97 ? NativeSaveFiles.target(dir, getSaveFilePrefix(), 3, slot + 1) : null;
+        return slot >= -1 && slot < 97 ? NativeSaveFiles.target(dir, getSaveFilePrefix(), 3, slot + 1) : null;
     }
 
     @Override

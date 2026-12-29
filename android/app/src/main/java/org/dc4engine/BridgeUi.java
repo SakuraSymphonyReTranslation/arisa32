@@ -307,6 +307,10 @@ final class BridgeUi {
                 account.verify();
                 if (launch != ticket) return;
                 Log.i("Arisa32Bridge", "Cloud Save checked in " + (SystemClock.elapsedRealtime() - checking) + " ms");
+                stage(ticket, () -> ticket.stage(tr("Preparing saves on this phone…", "Menyiapkan simpanan di HP…",
+                        "この端末のセーブデータを準備しています…")));
+                if (!prepareSaves(ticket, game)) return;
+                if (launch != ticket) return;
                 stage(ticket, () -> ticket.stage(tr("Checking game files. Keep Bridge open on your PC.",
                         "Memeriksa berkas game. Biarkan Bridge terbuka di PC.",
                         "ゲームファイルを確認中です。PCのBridgeを終了しないでください。")));
@@ -327,6 +331,19 @@ final class BridgeUi {
         post(() -> {
             if (launch == ticket) update.run();
         });
+    }
+
+    private boolean prepareSaves(BridgePreparation ticket, GameLibrary.Entry game) {
+        try {
+            SharedSaves.prepare(host.privateSaveRoot(game), game.profile());
+            return true;
+        } catch (java.io.IOException error) {
+            stage(ticket, () -> gameUnavailable(tr(
+                    "Couldn’t prepare your saves. Check free space on your phone and try again. Your original saves are still available.",
+                    "Simpanan belum siap. Periksa ruang kosong di HP lalu coba lagi. Simpanan asli masih tersedia.",
+                    "セーブの準備ができませんでした。端末の空き容量を確認して再試行してください。元のセーブは残っています。")));
+            return false;
+        }
     }
 
     private void open(GameLibrary.Entry game, byte[] indexData) {

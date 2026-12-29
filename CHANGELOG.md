@@ -6,6 +6,9 @@
 
 ### Bahasa Indonesia
 
+- **Pembaruan v0.8.9** tetap memakai `versionCode 37`. Jika sudah memasang v0.8.9 sebelumnya, unduh ulang APK rilis dari GitHub dan pasang tanpa menghapus aplikasi. Pemberitahuan otomatis tidak muncul untuk versi yang sama.
+- **Simpanan lintas bahasa** memakai slot yang sama saat berganti patch atau kembali ke bahasa asli. Remote Play mengambil progres terbaru per slot dan menyimpan salinan lama per bahasa. Judul slot mengikuti terjemahan yang tersedia. Quick Save diperbaiki untuk D.C. III dan Dal Segno, termasuk D.S. i.F.
+- **Cloud Save** menjelaskan kegagalan masuk atau izin Google Drive dan menampilkan kode dari Google jika tersedia.
 - **Main dari PC** lewat [Arisa32 Bridge](https://github.com/SakuraSymphonyReTranslation/Arisa32-Bridge) kini tersedia sebagai pilihan. Masuk dengan akun Cloud Save yang sama, pindai QR atau ketik kode, lalu pilih game dan bahasa dari pustaka. Simpanan Remote Play tetap di HP dan bisa dicadangkan ke ZIP.
 - **Koneksi dan media** mendapat bilah progres pemeriksaan berkas, indikator ping yang bisa disembunyikan, serta pembacaan awal untuk video dan Music Replay.
 - **Save dan Load** memulihkan pilihan meski kotak dialog kosong, termasuk peta dan rute terkunci D.C.4 serta Plus Harmony. Pakai slot khusus Arisa32 untuk peta dan alarm D.C. II P.C.
@@ -13,6 +16,9 @@
 
 ### English
 
+- **Updated v0.8.9** keeps `versionCode 37`. If you installed the first v0.8.9, download the release APK again from GitHub and install it over your existing app. The update checker skips identical version numbers.
+- **Shared saves** keep the same slots when you switch patches or use the original language. Remote Play picks the newest save per slot and keeps the original files by language. Slot titles use available translations. This update also fixes Quick Save in D.C. III and Dal Segno, including D.S. i.F.
+- **Cloud Save** explains Google sign-in and Drive permission failures and shows the Google error code when available.
 - **Play from PC** is available through the optional [Arisa32 Bridge](https://github.com/SakuraSymphonyReTranslation/Arisa32-Bridge/blob/main/README.en.md). Sign in with your Cloud Save account, scan a QR code or enter a code, then choose a game and language in your library. Remote Play saves stay on your phone and support ZIP backups.
 - **Connection and media** updates include file check progress, an optional ping indicator and read-ahead buffering for movies and Music Replay.
 - **Save and Load** restore choices even when the dialogue box is empty, including maps and locked routes in D.C.4 and Plus Harmony. Use separate Arisa32 slots for D.C. II P.C. maps and alarms.

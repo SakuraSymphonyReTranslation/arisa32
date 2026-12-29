@@ -44,6 +44,7 @@ public final class UpdateDialogChecks extends Instrumentation {
     private boolean saveImportOnly;
     private boolean installerOnly;
     private String installMode;
+    private String notesTag;
 
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
@@ -61,6 +62,7 @@ public final class UpdateDialogChecks extends Instrumentation {
         saveImportOnly = arguments != null && "true".equals(arguments.getString("saveImportOnly"));
         installerOnly = arguments != null && "true".equals(arguments.getString("installerOnly"));
         installMode = arguments == null ? null : arguments.getString("installMode");
+        notesTag = arguments == null ? "v0.6.3" : arguments.getString("notesTag", "v0.6.3");
         start();
     }
 
@@ -89,6 +91,8 @@ public final class UpdateDialogChecks extends Instrumentation {
             waitForIdleSync();
             if (bridgeLibraryOnly) {
                 scenario = "Remote Play library";
+                check(!Arisa32Activity.isVersionNewer("v0.8.9", "0.8.9"), "same version requires a manual download");
+                check(Arisa32Activity.isVersionNewer("v0.9.0", "0.8.9"), "next release is offered");
                 new BridgeLibraryChecks(this, activity).run();
                 result.putString("stream", "Remote Play library, settings, save folders and ping meter passed\n");
                 finish(Activity.RESULT_OK, result);
@@ -185,10 +189,10 @@ public final class UpdateDialogChecks extends Instrumentation {
         read.setAccessible(true);
         for (String language : new String[]{"id", "en"}) {
             scenario = "published-" + language;
-            String source = (String) read.invoke(null, ReleaseNotes.url("v0.6.3", language), "text/plain");
+            String source = (String) read.invoke(null, ReleaseNotes.url(notesTag, language), "text/plain");
             ReleaseNotes.Content notes = ReleaseNotes.parse(source, "Fallback");
             String fixture;
-            try (var input = getContext().getAssets().open("v0.6.3/" + language + ".md")) {
+            try (var input = getContext().getAssets().open(notesTag + "/" + language + ".md")) {
                 fixture = new String(input.readAllBytes(), StandardCharsets.UTF_8);
             }
             ReleaseNotes.Content expected = ReleaseNotes.parse(fixture, "Fallback");
@@ -207,7 +211,7 @@ public final class UpdateDialogChecks extends Instrumentation {
     private void runCase(String language, float fontScale, int widthDp) throws Exception {
         scenario = language + "-font" + fontScale + "-width" + widthDp;
         String markdown;
-        try (var input = getContext().getAssets().open("v0.6.3/" + language + ".md")) {
+        try (var input = getContext().getAssets().open(notesTag + "/" + language + ".md")) {
             markdown = new String(input.readAllBytes(), StandardCharsets.UTF_8);
         }
         ReleaseNotes.Content notes = ReleaseNotes.parse(markdown, "Fallback");
@@ -334,10 +338,10 @@ public final class UpdateDialogChecks extends Instrumentation {
             field.setAccessible(true);
             field.set(activity, language);
             activity.getSharedPreferences("launcher", 0).edit().putString("uiLanguage", language).commit();
-            ReleaseNotes.Content notes = ReleaseNotes.parse(markdown, "Arisa32 v0.6.3");
+            ReleaseNotes.Content notes = ReleaseNotes.parse(markdown, "Arisa32 " + notesTag);
             Method method = Arisa32Activity.class.getDeclaredMethod("showUpdateDialog", String.class, String.class, String.class, AppUpdate.Asset.class, String.class);
             method.setAccessible(true);
-            dialog = (AlertDialog) method.invoke(activity, "v0.6.3", notes.title, notes.body,
+            dialog = (AlertDialog) method.invoke(activity, notesTag, notes.title, notes.body,
                     new AppUpdate.Asset("v0.6.4", null, 0, null), "https://example.org/release");
             dialog.getWindow().getDecorView().post(() -> dialog.getWindow().setLayout(
                     ArisaUi.dp(activity, widthDp), ViewGroup.LayoutParams.WRAP_CONTENT));

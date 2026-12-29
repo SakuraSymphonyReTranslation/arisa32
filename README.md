@@ -27,7 +27,10 @@ Anda perlu HP Android 5.0 atau lebih baru (ARM64 atau ARMv7) dan salinan sah gam
 4. Pilih judul dan edisi game, lalu **Pilih folder (Pengelola Berkas / SAF)**. Buka folder `AdvData` dan izinkan Arisa32 mengaksesnya.
 5. Setelah kartu game muncul di pustaka, ketuk **Jalankan**.
 
-> **Sudah pernah memasang Arisa32?** APK rilis v0.8.6 dan yang lebih baru bisa diperbarui langsung dengan APK rilis resmi. Jika masih memakai v0.8.5 atau lebih lama, atau beralih dari debug ke rilis, [cadangkan simpanan](#simpan-dan-pulihkan-progres) di luar folder aplikasi sebelum menghapus versi lama.
+> [!IMPORTANT]
+> **Sudah memakai v0.8.9?** Unduh ulang **Arisa32-v0.8.9.apk** dari [halaman rilis](https://github.com/SakuraSymphonyReTranslation/arisa32/releases/tag/v0.8.9) dan pasang langsung tanpa menghapus aplikasi. Versi dan kode tetap sama, jadi aplikasi tidak menawarkan pembaruan ini secara otomatis. APK pengganti memperbaiki simpanan lintas bahasa dan menampilkan pesan jika login Google gagal.
+
+APK rilis v0.8.6 hingga v0.8.8 juga bisa diperbarui langsung. Jika masih memakai v0.8.5 atau lebih lama, atau beralih dari debug ke rilis, [cadangkan simpanan](#simpan-dan-pulihkan-progres) di luar folder aplikasi sebelum menghapus versi lama.
 
 ## Game yang didukung
 
@@ -56,14 +59,14 @@ DC2PC/
 
 1. Di kartu game, ketuk **Kelola → Impor paket bahasa**.
 2. Pilih bahasa dan pengodean teks sesuai petunjuk pembuat patch. Pilih folder `id_data` untuk Indonesia atau `eng_data` untuk Inggris.
-3. Buka **Kelola → Bahasa game** untuk beralih bahasa. Setiap bahasa punya simpanan sendiri. Jika progres terlihat kosong setelah berganti bahasa, pilih kembali bahasa sebelumnya.
+3. Buka **Kelola → Bahasa game** untuk beralih bahasa. Untuk game dan edisi yang sama, Anda bisa melanjutkan dari slot yang sama setelah mengganti atau menonaktifkan patch. Judul slot mengikuti bahasa game jika terjemahan tersedia.
 
 ## Simpan dan pulihkan progres
 
 Saat pilihan cerita atau peta muncul, buka menu samping dan pilih **Save**. Pada layar yang didukung, **Load** membuka kembali pilihan tersebut. Untuk peta dan alarm **D.C. II P.C.**, sediakan slot khusus Arisa32 jika Anda juga bermain di PC.
 
 - **Buat cadangan** lewat **Kelola → Ekspor simpanan**. Simpan ZIP di luar folder aplikasi. Sertakan `.dat.arisa` jika tersedia agar cadangan menyimpan lebih banyak informasi adegan.
-- **Pulihkan cadangan** lewat **Kelola → Impor simpanan** pada game dan bahasa yang sama.
+- **Pulihkan cadangan** lewat **Kelola → Impor simpanan** pada game dan edisi yang sama.
 - **Cloud Save** bersifat opsional. Masuk dengan Google jika ingin mencadangkan progres ke Google Drive. Baca [kebijakan privasi](PRIVACY.md).
 
 ## Main dari PC
@@ -75,7 +78,11 @@ Jika ruang di HP terbatas, [Arisa32 Bridge](https://github.com/SakuraSymphonyReT
 3. Di Arisa32, pilih **Tambah game → Main dari PC → Pindai QR**. Jika pustaka masih kosong, mulai dari **Pilih Folder Game**.
 4. Pilih kartu **Remote Play**. Biarkan PC menyala dan Bridge berjalan selama bermain.
 
-Kartu tetap ada setelah Anda keluar dari game selama koneksi masih aktif. Simpanan Remote Play ada di HP, terpisah dari simpanan lokal dan PC. Gunakan **Kelola → Simpanan Remote Play → Ekspor ZIP** untuk mencadangkannya.
+Kartu tetap ada setelah Anda keluar dari game selama koneksi masih aktif. Jika koneksi terputus, hubungkan lagi dengan akun dan game yang sama untuk membuka simpanan Anda.
+
+**Di mana progres saya?** Arisa32 menyimpan Save dan Quick Save Remote Play di ruang privat aplikasi di HP, terpisah dari simpanan game lokal dan PC. Semua bahasa berbagi slot yang sama. Saat terhubung, pilih **Kelola → Simpanan Remote Play → Ekspor ZIP** dan simpan di folder **Download** sebelum menghapus aplikasi atau membersihkan datanya.
+
+Jika beberapa bahasa memakai nomor slot yang sama di v0.8.9 lama, Arisa32 memilih simpanan terbaru untuk tiap slot. Gunakan **Kelola → Ekspor simpanan v0.8.9** untuk mengambil salinan asli per bahasa. Cadangkan progres saat ini sebelum memilih **Pulihkan ZIP** karena slot yang sama beserta pratinjaunya akan diganti.
 
 [Panduan bergambar untuk menghubungkan PC, memilih patch, dan memeriksa koneksi](https://github.com/SakuraSymphonyReTranslation/Arisa32-Bridge/blob/main/docs/guide.md)
 

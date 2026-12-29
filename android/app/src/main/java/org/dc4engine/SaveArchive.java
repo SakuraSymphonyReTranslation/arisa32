@@ -12,9 +12,7 @@ import org.dc4engine.profile.GameProfile;
 import org.dc4engine.profile.GameProfileRegistry;
 import org.dc4engine.profile.GenericCircusProfile;
 
-/**
- * Local saves are portable. Remote Play backups belong to a specific Bridge game and language.
- */
+/** A Bridge game ID already identifies the account, profile and base game. */
 final class SaveArchive {
     interface Validator { void check(File save) throws IOException; }
     interface Progress { void update(String name, int completed, int total); }
@@ -25,7 +23,7 @@ final class SaveArchive {
         final boolean localTarget;
         RemoteBackupMismatch(boolean localTarget) {
             super(localTarget ? "Restore this backup from the Remote Play card for this game."
-                    : "Choose a complete Remote Play backup for this account, game and language.");
+                    : "Choose a complete Remote Play backup for this account and game.");
             this.localTarget = localTarget;
         }
     }
@@ -33,8 +31,24 @@ final class SaveArchive {
     static boolean hasRemoteSaves(File folder, GameProfile profile) {
         File[] files = folder.listFiles();
         if (files == null) return false;
-        for (File file : files) if (exportable(file, profile, true, true)) return true;
+        for (File file : files) if (remoteSaveFile(file, profile)) return true;
         return false;
+    }
+
+    static boolean remoteSaveFile(File file, GameProfile profile) {
+        return exportable(file, profile, true, true);
+    }
+
+    static String primaryName(String name, GameProfile profile) {
+        if (name.endsWith(".arisa.dat")) return name.substring(0, name.length() - 10) + ".dat";
+        for (String suffix : new String[]{".preview.bmp", ".preview.txt", ".png", ".txt", ".icon", ".arisa"}) {
+            if (!name.endsWith(suffix)) continue;
+            String stem = name.substring(0, name.length() - suffix.length());
+            if (stem.endsWith(".dat") || stem.endsWith(".dc4sav")) return stem;
+            if (profile.isNativeSaveFile(stem + ".dat")) return stem + ".dat";
+            if (profile.isNativeSaveFile(stem + ".dc4sav")) return stem + ".dc4sav";
+        }
+        return name;
     }
 
     private static boolean exportable(File file, GameProfile profile, boolean remote, boolean companions) {
@@ -163,7 +177,8 @@ final class SaveArchive {
             }
             checkRemoteBackup(manifest, game, content, profile.getId(), imported.count);
             boolean identified = matchesProfile(manifest, game, profile.getId());
-            return imported.result("The archive contains no valid save files.", identified);
+            return imported.result("The archive contains no valid save files.", identified,
+                    GameLibrary.isRemoteId(game) ? seen : Collections.emptySet());
         }
     }
 
@@ -175,10 +190,16 @@ final class SaveArchive {
         }
         if (manifest == null || !FORMAT.equals(manifest.getProperty("format")) || count == 0
                 || !game.equals(manifest.getProperty("game")) || !profile.equals(manifest.getProperty("profile"))
-                || content == null || !content.equals(manifest.getProperty("content"))
+                || !game.equals(content) || !matchesRemoteContent(game, manifest.getProperty("content"))
                 || !Integer.toString(count).equals(manifest.getProperty("file_count"))) {
             throw new RemoteBackupMismatch(false);
         }
+    }
+
+    private static boolean matchesRemoteContent(String game, String content) {
+        // v0.8.9 recorded the active language in the ZIP manifest.
+        return game.equals(content) || (game + "/id").equals(content)
+                || (game + "/en").equals(content) || (game + "/jp").equals(content);
     }
 
     private static Properties readManifest(InputStream input) throws IOException {
@@ -383,6 +404,25 @@ final class SaveArchive {
         InputStream open() throws IOException;
     }
 
+    static void installMissing(List<File> files, File destination, GameProfile profile) throws IOException {
+        try (SaveImport imported = new SaveImport(destination, profile)) {
+            Map<File, File> pending = new LinkedHashMap<>();
+            for (File file : files) {
+                File target = new File(destination, file.getName());
+                File staged = new File(imported.saves, file.getName());
+                try (InputStream input = new FileInputStream(file)) {
+                    imported.storeFile(file.getName(), input);
+                }
+                if (staged.length() != file.length()) throw new IOException("Incomplete save: " + file.getName());
+                // Some removable storage providers do not allow setting timestamps.
+                staged.setLastModified(file.lastModified());
+                pending.put(staged, target);
+            }
+            for (File file : pending.values()) if (file.exists()) throw new IOException("Save already exists: " + file.getName());
+            imported.install(pending, Collections.emptyList());
+        }
+    }
+
     private static final class SaveImport implements AutoCloseable {
         final File saves;
         private final File destination;
@@ -430,17 +470,21 @@ final class SaveArchive {
             try {
                 if (!accepts(name)) return;
                 try (InputStream in = source.open()) {
-                    if (in != null) storeFile(name, in);
+                    if (in == null) throw new IOException("The document provider returned no data stream.");
+                    storeFile(name, in);
                 }
+            } catch (SaveGameMismatch error) {
+                failure = error;
             } catch (IOException | SecurityException error) {
-                if (failure == null || error instanceof SaveGameMismatch) {
-                    failure = error instanceof IOException
-                            ? (IOException) error : new IOException("Cannot import save: " + name, error);
-                }
+                if (failure == null) failure = new IOException("Cannot import save: " + name, error);
             }
         }
 
         int result(String emptyMessage, boolean allowUnidentified) throws IOException {
+            return result(emptyMessage, allowUnidentified, Collections.emptySet());
+        }
+
+        int result(String emptyMessage, boolean allowUnidentified, Set<String> remoteFiles) throws IOException {
             if (failure != null && (profile != null || count == 0)) throw failure;
             if (count == 0) throw new IOException(emptyMessage);
             if (profile == null) return count;
@@ -463,22 +507,26 @@ final class SaveArchive {
                 if (target.isDirectory()) throw new IOException("Cannot replace save: " + file.getName());
                 pending.put(file, target);
             }
-            install(pending);
+            List<File> obsolete = new ArrayList<>();
+            for (Map.Entry<String, File> current : targets.entrySet()) {
+                String name = current.getKey();
+                if (remoteFiles.isEmpty() || remoteFiles.contains(name) || !current.getValue().isFile()) continue;
+                if (remoteFiles.contains(primaryName(name, profile))) obsolete.add(current.getValue());
+            }
+            install(pending, obsolete);
             return count;
         }
 
-        private void install(Map<File, File> pending) throws IOException {
+        private void install(Map<File, File> pending, List<File> obsolete) throws IOException {
             File backups = new File(saves, ".previous");
             if (!backups.mkdir()) throw new IOException("Cannot stage the existing saves.");
             List<File> changed = new ArrayList<>();
             try {
+                // A restored slot must not keep a preview or state file from another point in the story.
+                for (File file : obsolete) backup(file, backups, changed);
                 for (Map.Entry<File, File> replacement : pending.entrySet()) {
                     File target = replacement.getValue();
-                    File backup = new File(backups, target.getName());
-                    if (target.exists() && !target.renameTo(backup)) {
-                        throw new IOException("Cannot back up save: " + target.getName());
-                    }
-                    changed.add(target);
+                    backup(target, backups, changed);
                     if (!replacement.getKey().renameTo(target)) {
                         throw new IOException("Cannot replace save: " + target.getName());
                     }
@@ -495,6 +543,13 @@ final class SaveArchive {
                 if (retainStaging) throw new IOException("Could not restore all saves. Backups are in " + backups, error);
                 throw error;
             }
+        }
+
+        private static void backup(File target, File backups, List<File> changed) throws IOException {
+            if (target.exists() && !target.renameTo(new File(backups, target.getName()))) {
+                throw new IOException("Cannot back up save: " + target.getName());
+            }
+            changed.add(target);
         }
 
         @Override public void close() {
