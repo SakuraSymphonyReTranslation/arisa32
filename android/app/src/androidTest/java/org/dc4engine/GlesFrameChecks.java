@@ -190,19 +190,19 @@ final class GlesFrameChecks {
             for(int lifecycle=0;lifecycle<3;lifecycle++) {
                 try(SurfaceFrameRenderer renderer=new SurfaceFrameRenderer(view[0].getHolder(),true,overlay)) {
                     for(int mode:new int[]{0,1,2,0,2}) {
-                        check(renderer.draw(source,false,true,mode,true,false)==mode,"Window applies mode across lifecycle");
+                        check(renderer.draw(source,false,true,mode,true,false,false)==mode,"Window applies mode across lifecycle");
                         check(renderer.usesGles(),"Window uses GLES, not Canvas fallback");
                     }
                     if(lifecycle==0) {
                         checkGalleryFit(renderer, view[0], true);
                         Field field=SurfaceFrameRenderer.class.getDeclaredField("gl");field.setAccessible(true);
                         ((GlesFrameRenderer)field.get(renderer)).close();
-                        check(renderer.draw(source,false,true,2,true,false)==2 && renderer.usesGles(),"Window recovers lost EGL resources");
+                        check(renderer.draw(source,false,true,2,true,false,false)==2 && renderer.usesGles(),"Window recovers lost EGL resources");
                     }
                     Bitmap shot = null;
                     int pixel = 0;
                     for (int attempt = 0; attempt < 20; attempt++) {
-                        renderer.draw(source, false, true, FrameFilter.FXAA, true, false);
+                        renderer.draw(source, false, true, FrameFilter.FXAA, true, false, false);
                         SystemClock.sleep(100);
                         if (shot != null) shot.recycle();
                         shot = host.getUiAutomation().takeScreenshot();
@@ -232,15 +232,15 @@ final class GlesFrameChecks {
                 }
             }
             try(SurfaceFrameRenderer renderer=new SurfaceFrameRenderer(view[0].getHolder(),true,overlay)) {
-                renderer.draw(source,false,true,2,false,false);
+                renderer.draw(source,false,true,2,false,false,false);
                 Field field=SurfaceFrameRenderer.class.getDeclaredField("gl");field.setAccessible(true);
                 ((GlesFrameRenderer)field.get(renderer)).close();
                 Field recovered=SurfaceFrameRenderer.class.getDeclaredField("recovered");recovered.setAccessible(true);recovered.setBoolean(renderer,true);
-                check(renderer.draw(source,false,true,1,false,false)==1 && !renderer.usesGles(),"Repeated EGL failure falls back to Canvas");
-                check(renderer.draw(source,false,true,0,false,false)==0,"Canvas fallback remains switchable");
+                check(renderer.draw(source,false,true,1,false,false,false)==1 && !renderer.usesGles(),"Repeated EGL failure falls back to Canvas");
+                check(renderer.draw(source,false,true,0,false,false,false)==0,"Canvas fallback remains switchable");
             }
             try(SurfaceFrameRenderer renderer=new SurfaceFrameRenderer(view[0].getHolder(),false,overlay)) {
-                check(renderer.draw(source,false,true,1,false,false)==1,"Canvas fallback survives render-thread restart");
+                check(renderer.draw(source,false,true,1,false,false,false)==1,"Canvas fallback survives render-thread restart");
                 checkGalleryFit(renderer, view[0], false);
             }
         } finally {
@@ -258,7 +258,7 @@ final class GlesFrameChecks {
         Bitmap shot = Bitmap.createBitmap(80, 80, Bitmap.Config.ARGB_8888);
         cg.eraseColor(Color.YELLOW);
         try {
-            int mode = renderer.draw(cg, false, true, FrameFilter.OFF, false, true);
+            int mode = renderer.draw(cg, false, true, FrameFilter.OFF, false, true, true);
             check(mode == FrameFilter.BILINEAR && renderer.usesGles() == gles, "CG fit uses the requested backend");
             Handler main = new Handler(Looper.getMainLooper());
             for (int attempt = 0; attempt < 10; attempt++) {

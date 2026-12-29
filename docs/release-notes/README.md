@@ -6,6 +6,11 @@ Untuk catatan rilis resmi dua bahasa (**Bahasa Indonesia** dan **English**) yang
 
 | Versi | Berkas arsip | Bahasa Indonesia | English |
 | --- | --- | --- | --- |
+| v0.8.9 | [release_notes_v0.8.9.md](release_notes_v0.8.9.md) | [id.md](../releases/v0.8.9/id.md) | [en.md](../releases/v0.8.9/en.md) |
+| v0.8.8 | [GitHub](https://github.com/SakuraSymphonyReTranslation/arisa32/releases/tag/v0.8.8) | [id.md](../releases/v0.8.8/id.md) | [en.md](../releases/v0.8.8/en.md) |
+| v0.8.7 | [GitHub](https://github.com/SakuraSymphonyReTranslation/arisa32/releases/tag/v0.8.7) | [id.md](../releases/v0.8.7/id.md) | [en.md](../releases/v0.8.7/en.md) |
+| v0.8.6 | [GitHub](https://github.com/SakuraSymphonyReTranslation/arisa32/releases/tag/v0.8.6) | [id.md](../releases/v0.8.6/id.md) | [en.md](../releases/v0.8.6/en.md) |
+| v0.8.5 | [release_notes_v0.8.5.md](release_notes_v0.8.5.md) | [id.md](../releases/v0.8.5/id.md) | [en.md](../releases/v0.8.5/en.md) |
 | v0.8.4 | [release_notes_v0.8.4.md](release_notes_v0.8.4.md) | [id.md](../releases/v0.8.4/id.md) | [en.md](../releases/v0.8.4/en.md) |
 | v0.8.3 | [release_notes_v0.8.3.md](release_notes_v0.8.3.md) | [id.md](../releases/v0.8.3/id.md) | [en.md](../releases/v0.8.3/en.md) |
 | v0.8.2 | [release_notes_v0.8.2.md](release_notes_v0.8.2.md) | [id.md](../releases/v0.8.2/id.md) | [en.md](../releases/v0.8.2/en.md) |

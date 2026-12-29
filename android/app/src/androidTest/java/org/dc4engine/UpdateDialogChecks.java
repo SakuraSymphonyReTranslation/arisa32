@@ -40,6 +40,7 @@ public final class UpdateDialogChecks extends Instrumentation {
     private boolean galleryOnly;
     private boolean cursorOnly;
     private boolean gameDataOnly;
+    private boolean bridgeLibraryOnly;
     private boolean saveImportOnly;
     private boolean installerOnly;
     private String installMode;
@@ -56,6 +57,7 @@ public final class UpdateDialogChecks extends Instrumentation {
         galleryOnly = arguments != null && "true".equals(arguments.getString("galleryOnly"));
         cursorOnly = arguments != null && "true".equals(arguments.getString("cursorOnly"));
         gameDataOnly = arguments != null && "true".equals(arguments.getString("gameDataOnly"));
+        bridgeLibraryOnly = arguments != null && "true".equals(arguments.getString("bridgeLibraryOnly"));
         saveImportOnly = arguments != null && "true".equals(arguments.getString("saveImportOnly"));
         installerOnly = arguments != null && "true".equals(arguments.getString("installerOnly"));
         installMode = arguments == null ? null : arguments.getString("installMode");
@@ -75,7 +77,7 @@ public final class UpdateDialogChecks extends Instrumentation {
             }
             getTargetContext().getSharedPreferences("launcher", 0).edit().putBoolean("autoCheckUpdate", false).commit();
             if (installerOnly) UpdateInstallChecks.prepare(this);
-            if (graphicsOnly || navigationOnly || screenOnly || galleryOnly || cursorOnly || gameDataOnly || fontOnly || saveImportOnly) getTargetContext().getSharedPreferences("launcher", 0).edit()
+            if (graphicsOnly || navigationOnly || screenOnly || galleryOnly || cursorOnly || gameDataOnly || bridgeLibraryOnly || fontOnly || saveImportOnly) getTargetContext().getSharedPreferences("launcher", 0).edit()
                     .remove(FrameFilter.PREFERENCE).putBoolean("retainSession", false)
                     .remove("pausedGame").remove("pausedLanguage").commit();
             IntentFilter storagePrompt = new IntentFilter(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
@@ -85,6 +87,13 @@ public final class UpdateDialogChecks extends Instrumentation {
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             activity = (Arisa32Activity) startActivitySync(launch);
             waitForIdleSync();
+            if (bridgeLibraryOnly) {
+                scenario = "Remote Play library";
+                new BridgeLibraryChecks(this, activity).run();
+                result.putString("stream", "Remote Play library, settings, save folders and ping meter passed\n");
+                finish(Activity.RESULT_OK, result);
+                return;
+            }
             if (fontOnly) {
                 int count = new FontSelectionChecks(this, activity).run();
                 result.putString("stream", "Font selection checks passed: " + count + "\n");
@@ -355,7 +364,7 @@ public final class UpdateDialogChecks extends Instrumentation {
         }
     }
 
-    private void runUi(Runnable action) {
+    void runUi(Runnable action) {
         Throwable[] failure = {null};
         runOnMainSync(() -> {
             try {

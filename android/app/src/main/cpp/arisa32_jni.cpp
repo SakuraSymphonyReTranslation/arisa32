@@ -777,8 +777,10 @@ bool play_menu_music(Engine* e, std::string asset, bool loop, bool restart) {
     int first = 0, last = 0;
     if(e->menu.scene_ui_script() != "start.mes") dc4::bgm_loop_for(asset,&first,&last);
     e->audio.set_group_volume(dc4::AudioGroup::Bgm,100);
-    const bool ok = e->audio.play_bgm_file(dc4::resolve_asset(e->data_dir + "/" + asset),
-        size_t(std::max(0,first)),size_t(std::max(0,last)),loop);
+    const auto path = dc4::resolve_asset(e->data_dir + "/" + asset);
+    const dc4::AudioPlayback options{loop, size_t(std::max(0,first)), size_t(std::max(0,last))};
+    const bool ok = restart && e->menu.page() == dc4ui::SystemMenuPage::Music
+        ? e->audio.play_replay_file(path, options, false) : e->audio.play_file(0, path, options);
     if (ok) e->current_bgm = normalized;
     else e->current_bgm.clear();
     return ok;
@@ -820,8 +822,7 @@ void return_to_title_now(Engine* e, bool dcpc_title_exit = false) {
         }
         for (const char* cand : kOpeningCandidates) {
             std::string p = e->data_dir + "/MES/" + cand;
-            FILE* test = fopen(dc4::resolve_asset(p).c_str(), "rb");
-            if (test) { fclose(test); opening_script = cand; break; }
+            if (dc4::asset_exists(p)) { opening_script = cand; break; }
         }
         if (opening_script.empty()) opening_script = "start.mes";
         if (dc4::is_dalsegno_version(e->scene->save_format_version()) ||
@@ -930,6 +931,7 @@ void finish_scenario_menu(Engine* e, dc4ui::SystemMenuPage page) {
 void menu_page_changed(Engine* e, dc4ui::SystemMenuPage before) {
     using P = dc4ui::SystemMenuPage;
     if (e->menu.page() == before) return;
+    if (before == P::Music && e->menu.page() != P::Config) e->audio.cancel_replay();
     if (e->menu.page() == P::Music) {
         e->audio.stop_bgm();
         e->menu_music = false;
@@ -1536,9 +1538,7 @@ Java_org_dc4engine_Dc4Activity_dc4Init(JNIEnv* env, jobject thiz, jstring data_d
     for (const char* cand : kOpeningCandidates) {
         if (!opening_script.empty()) break;
         std::string p = e->data_dir + "/MES/" + cand;
-        FILE* test = fopen(dc4::resolve_asset(p).c_str(), "rb");
-        if (test) {
-            fclose(test);
+        if (dc4::asset_exists(p)) {
             opening_script = cand;
             break;
         }
@@ -2420,7 +2420,7 @@ Java_org_dc4engine_Dc4Activity_dc4SlotsOpen(JNIEnv* env, jobject, jboolean loadi
     e->save_screen.set_special_slots(e->quick_slot,e->latest_slot,e->auto_slot);
     const bool can_save = (!dc4::is_dalsegno_version(e->scene->save_format_version()) &&
                            !dc4::is_dc3_version(e->scene->save_format_version())) ||
-                          !e->scene->current_line().empty();
+                          !e->scene->current_line().empty() || e->scene->waiting_for_choice();
     e->save_screen.set_navigation(can_save,true,true);
     if (e->menu_open) { e->menu_return = true; e->return_page = e->menu.page(); }
     e->menu_open = false;
@@ -2800,6 +2800,11 @@ JNIEXPORT jstring JNICALL
 Java_org_dc4engine_Arisa32Activity_dc4OpenMenu(JNIEnv* env, jobject thiz, jstring name) {
     return Java_org_dc4engine_Dc4Activity_dc4OpenMenu(env, thiz, name);
 }
+JNIEXPORT jboolean JNICALL
+Java_org_dc4engine_Arisa32Activity_dc4ReplayFailed(JNIEnv*, jobject) {
+    return g_engine && g_engine->audio.take_replay_failure();
+}
+
 JNIEXPORT jboolean JNICALL
 Java_org_dc4engine_Arisa32Activity_dc4MenuActive(JNIEnv* env, jobject thiz) {
     return Java_org_dc4engine_Dc4Activity_dc4MenuActive(env, thiz);

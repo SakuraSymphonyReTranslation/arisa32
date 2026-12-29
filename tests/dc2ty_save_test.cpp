@@ -75,6 +75,38 @@ void restore(dc4scene::SceneRunner& scene,const std::vector<uint8_t>& bytes) {
 void next(dc4scene::SceneRunner& scene,const char* line) {
     CHECK(scene.advance_to_next_text());CHECK(scene.current_line()==line);scene.update(1000);
 }
+void choice_without_dialogue(const fs::path& root) {
+    for (int version : {0x9969,0x5F69,0x9C69,0x3B69}) {
+        const auto data = root / std::to_string(version);
+        Script s;
+        s.code[1] = uint8_t(version >> 8);
+        s.marker(4);
+        s.pair(8,1);
+        s.str(0x44,"left"); s.str(0x4D,"LEFT");
+        s.str(0x44,"right"); s.str(0x4D,"RIGHT");
+        s.pair(9);
+        s.str(0x35,"left"); s.str(0x4C,"LEFTBRANCH");
+        s.str(0x35,"right"); s.str(0x4C,"RIGHTBRANCH");
+        const auto main = data/"MES/main.mes";
+        write(main,s.bytes());
+        if (version == 0x3B69) write(data/"MES/title_01.mes",s.bytes());
+        dc4scene::SceneRunner scene(data.string());
+        CHECK(scene.load_script(main.string()));
+        scene.advance_to_next_text();
+        CHECK(scene.waiting_for_choice() && scene.current_line().empty());
+        const auto slot = dc4::save_target(data/"saves",version,1);
+        CHECK(scene.save_state(slot.string()));
+        const auto bytes = read(slot);
+        CHECK(bytes.size() > 0x820 && get32(bytes,0x818)==0 && get32(bytes,0x81C)==9);
+        CHECK(fs::exists(slot.string()+".arisa"));
+        dc4scene::SceneRunner loaded(data.string());
+        CHECK(loaded.load_state(slot.string()));
+        CHECK(loaded.waiting_for_choice() && loaded.current_line().empty());
+        CHECK(loaded.choices().size()==2 && loaded.choices()[1].text=="RIGHT");
+        CHECK(loaded.choose(1));
+        next(loaded,"RIGHTBRANCH");
+    }
+}
 void synthetic(const fs::path& root) {
     image(root/"GRP/bg/room.CRX",64,36,{30,50,80});
     image(root/"GRP/bst/body.CRX",32,24,{190,20,30});
@@ -172,6 +204,50 @@ void synthetic(const fs::path& root) {
     restore(imported,foreign);CHECK(imported.current_line()=="SECOND");
     CHECK(get32(native(imported),0x810)==translated.labels[2]);
 }
+void original_choice(const fs::path& data, const fs::path& root) {
+    const auto ui = (data / "MES/start.mes").string();
+    const auto init = [&](dc4scene::SceneRunner& scene) {
+        scene.set_animation_enabled(false);
+        scene.set_use_system_menu(false);
+        CHECK(scene.load_sheets(ui));
+        CHECK(scene.load_ui_script(ui));
+    };
+    dc4scene::SceneRunner scene(data.string());
+    init(scene);
+    CHECK(scene.load_script((data / "MES/ty_myu02_a1_myu.mes").string()));
+    for (int step = 0; step < 300 && !scene.waiting_for_choice() && !scene.scene_ended(); ++step) {
+        if (!scene.pending_movie().empty()) scene.finish_movie();
+        else if (scene.waiting_for_time()) scene.finish_script_wait();
+        else scene.advance_to_next_text();
+        scene.update(5000);
+    }
+    // Positions in the original Japanese script, after the wait and each branch's first line.
+    constexpr std::array<uint32_t, 3> branches{11465, 12247, 13470};
+    CHECK(scene.waiting_for_choice() && scene.script_position() == 11412);
+    CHECK(scene.choices().size() == branches.size());
+    scene.draw(-1);
+    const auto frame = scene.frame();
+    const auto slot = dc4::save_target(root / "myu", scene.save_format_version(), 1);
+    CHECK(slot.filename() == "dc2ty02.dat");
+    CHECK(scene.set_sidebar_visible(true));
+    CHECK(scene.save_state(slot.string()));
+    for (size_t i = 0; i < branches.size(); ++i) {
+        dc4scene::SceneRunner loaded(data.string());
+        init(loaded);
+        CHECK(loaded.load_state(slot.string()));
+        CHECK(loaded.waiting_for_choice() && loaded.script_position() == scene.script_position());
+        CHECK(loaded.current_line() == scene.current_line() && loaded.choices().size() == branches.size());
+        CHECK(loaded.choices().at(i).label == scene.choices().at(i).label);
+        CHECK(loaded.choices().at(i).text == scene.choices().at(i).text);
+        loaded.draw(-1);
+        CHECK(loaded.frame() == frame);
+        const int row = loaded.choice_at(640, (120 + 56 * int(i)) * 6 / 5);
+        CHECK(row == int(i));
+        CHECK(loaded.choose(row));
+        CHECK(loaded.advance_to_next_text());
+        CHECK(loaded.script_position() == branches[i]);
+    }
+}
 void originals(const fs::path& data,const fs::path& output) {
     for(const auto filename:{"dc2ty00.dat","dc2ty01.dat","dc2ty02.dat"}) {
         dc4scene::SceneRunner scene(data.string());const auto original=read(data/"Savegame"/filename);
@@ -205,9 +281,13 @@ void originals(const fs::path& data,const fs::path& output) {
 int main(int argc,char** argv) {
     const auto root=fs::temp_directory_path()/("arisa32-dc2ty-save-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     try {
+        choice_without_dialogue(root);
         synthetic(root);
         const char* data=argc>1?argv[1]:std::getenv("DC2TY_DATA");
-        if(data&&*data)originals(data,argc>2?fs::path(argv[2]):fs::path{});
+        if (data && *data) {
+            originals(data,argc>2?fs::path(argv[2]):fs::path{});
+            original_choice(data, root);
+        }
     } catch(const std::exception& error) {std::cerr<<error.what()<<'\n';++failures;}
     fs::remove_all(root);std::cout<<"DC2TY save failures: "<<failures<<'\n';return failures?1:0;
 }

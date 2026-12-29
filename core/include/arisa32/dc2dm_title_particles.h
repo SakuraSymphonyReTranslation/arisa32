@@ -1,6 +1,7 @@
 #pragma once
 #include "arisa32/crx.h"
 #include "arisa32/resource.h"
+#include "arisa32/asset_input.h"
 #include <fstream>
 #include <iterator>
 #include <string>
@@ -8,7 +9,7 @@
 
 namespace dc4ui {
 inline std::vector<uint8_t> load_circle_particle_sheet(const std::string& data, const char* name) {
-    std::ifstream file(dc4::resolve_asset(data + "/GRP/SYSTEM/" + name), std::ios::binary);
+    dc4::AssetInput file(dc4::resolve_asset(data + "/GRP/SYSTEM/" + name), std::ios::binary);
     if (!file) return {};
     const std::vector<uint8_t> bytes{std::istreambuf_iterator<char>(file), {}};
     std::vector<uint8_t> rgba;

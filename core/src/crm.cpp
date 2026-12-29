@@ -30,15 +30,7 @@ std::string base_name(const std::string& p) {
 }
 
 bool read_file(const std::string& path, std::vector<uint8_t>* out) {
-    FILE* f = fopen(resolve_asset(path).c_str(), "rb");
-    if (!f) return false;
-    fseek(f, 0, SEEK_END);
-    long sz = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    out->assign(size_t(sz > 0 ? sz : 0), 0);
-    bool ok = sz <= 0 || fread(out->data(), 1, out->size(), f) == out->size();
-    fclose(f);
-    return ok;
+    return read_asset(path, out);
 }
 
 }  // namespace

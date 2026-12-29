@@ -1,5 +1,6 @@
 #include "arisa32/scene.h"
 #include "arisa32/resource.h"
+#include "arisa32/asset_input.h"
 #include "arisa32/bgm.h"
 #include "arisa32/mem_safe.h"
 #include "arisa32/save_paths.h"
@@ -196,6 +197,47 @@ constexpr size_t kDcpcNameSize = 128;
 constexpr int kDcpcStorySheets[] = {1, 2, 3};
 
 enum class DcpcStop : int32_t { Checkpoint = -1, Dialogue = 7, Choice = 9 };
+
+struct StoryButtonLayout {
+    uint32_t start = 0, resume = 0;
+    int checkpoint = -1;
+    std::array<std::string, 3> sheets;
+};
+
+// Only the story maps and alarm selectors use this form of input. Title,
+// configuration and gallery menus also wait on 0x0A and must stay transient.
+std::optional<StoryButtonLayout> story_button_layout(const dc4::MesFile& mes, const std::string& script,
+                                                     uint32_t pc, int native_checkpoint = -1) {
+    const bool dcpc = mes.dialect == dc4::MesDialect::DCPC;
+    if (!dcpc && !mes.dc2pc_story_controls) return {};
+    const auto name = dc4::save_lower(script);
+    if (dcpc) {
+        const bool map = name.size() == 12 && name.rfind("map", 0) == 0 && parse_mmdd_at(name, 3).first &&
+                         (name[7] == 'b' || name[7] == 'c');
+        const bool alarm = parse_mmdd_at(name, 0).first && name.compare(4, 3, "d_f") == 0;
+        if (!map && !alarm) return {};
+    } else if (name != "kimo_kko.mes" && name != "kimo_nnk.mes" && name.rfind("meza_", 0) != 0) return {};
+
+    dc4::MesStream scan(mes);
+    dc4::MesCommand c;
+    StoryButtonLayout layout;
+    int marker = -1;
+    while (scan.next(&c)) {
+        if (native_checkpoint < 0 && scan.pos() > pc) break;
+        if (c.op == 0x04) marker = c.p1 | (c.p2 << 8);
+        if (dcpc && c.op == 0x1B) layout.checkpoint = marker;
+        if (!dcpc && c.op >= 0x31 && c.op <= 0x33) layout.sheets[c.op - 0x31] = c.str;
+        if (c.op == 0x17 && marker >= 0) layout.start = c.pos;
+        if (c.op != 0x0A || !layout.start) continue;
+        const bool match = native_checkpoint < 0 ? scan.pos() == pc : native_checkpoint == layout.checkpoint;
+        if (match && c.p1 == 0 && (!dcpc || layout.checkpoint >= 0)) {
+            layout.resume = scan.pos();
+            return layout;
+        }
+        layout.start = 0;
+    }
+    return {};
+}
 
 struct DcpcResume {
     uint32_t native_pc = 0;
@@ -516,7 +558,7 @@ bool unpack_pc_companion(const std::vector<uint8_t>& native, const std::vector<u
 }
 
 bool read_bytes(const std::string& path, std::vector<uint8_t>* bytes) {
-    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    dc4::AssetInput file(path, std::ios::binary | std::ios::ate);
     if (!file) return false;
     const auto size = file.tellg();
     if (size < 8 || size > std::streamoff(kMaxSave + 64)) return false;
@@ -630,6 +672,12 @@ dc4::SceneAudioSnapshot read_audio(Reader& in) {
 }
 } // namespace
 
+bool SceneRunner::story_button_wait() const {
+    return dc2pc_button_wait_ && !dc2pc_scene_buttons_.empty() && script_wait_pending_ &&
+        script_wait_ms_ == -1 && !dc2pc_transition_active_ && !scene_end_ && save_load_allowed() &&
+        story_button_layout(mes_, script_name_, vm_.pos()).has_value();
+}
+
 bool SceneRunner::capture_state(std::vector<uint8_t>* bytes, std::string* capture_error) {
     return capture_state(bytes, capture_error, -1);
 }
@@ -637,7 +685,7 @@ bool SceneRunner::capture_state(std::vector<uint8_t>* bytes, std::string* captur
 bool SceneRunner::capture_state(std::vector<uint8_t>* bytes, std::string* capture_error, int dcpc_save_icon) {
     try {
         if (!bytes) throw std::runtime_error("missing snapshot destination");
-        if (!pending_movie_.empty() || script_wait_pending_ || !screen_effect_.empty())
+        if (!pending_movie_.empty() || (script_wait_pending_ && !story_button_wait()) || !screen_effect_.empty())
             throw std::runtime_error("wait for the current movie or timed sequence to finish before saving");
         flush_dalsegno_camera();
         dc4::MesVmSnapshot snapshot;
@@ -855,11 +903,12 @@ bool SceneRunner::capture_dcpc_pc_save(std::vector<uint8_t>* destination, std::s
                                        int icon, const dc4::MesCommand* autosave) {
     try {
         if (!destination) throw std::runtime_error("missing native save destination");
-        const auto stop = autosave ? DcpcStop::Checkpoint :
+        const auto buttons = story_button_wait() ? story_button_layout(mes_, script_name_, vm_.pos()) : std::nullopt;
+        const auto stop = autosave || buttons ? DcpcStop::Checkpoint :
             vm_.waiting_for_choice() ? DcpcStop::Choice : DcpcStop::Dialogue;
-        if (!autosave && !vm_.waiting_for_choice() && current_line_.empty())
+        if (stop == DcpcStop::Dialogue && current_line_.empty())
             throw std::runtime_error("save at a D.C.P.C. dialogue or choice");
-        int label = dcpc_checkpoint_;
+        int label = buttons ? buttons->checkpoint : dcpc_checkpoint_;
         if (label < 0) {
             dc4::MesStream scan(mes_);
             dc4::MesCommand command;
@@ -867,7 +916,8 @@ bool SceneRunner::capture_dcpc_pc_save(std::vector<uint8_t>* destination, std::s
                 if (command.op == 3 || command.op == 4)
                     label = command.p1 | (command.p2 << 8);
         }
-        if (dcpc_resume(mes_, label, stop).vm_pc != vm_.pos())
+        const auto position = dcpc_resume(mes_, label, stop).vm_pc;
+        if (buttons ? position > buttons->start : position != vm_.pos())
             throw std::runtime_error("the current position has no D.C.P.C. save checkpoint");
         dc4::MesFile original;
         if (!original.load_file(dc4::resolve_original_asset(data_, "MES/" + script_name_)) ||
@@ -1133,19 +1183,22 @@ bool SceneRunner::capture_pc_save(std::vector<uint8_t>* destination, std::string
         const bool dm = mes_.version == 0x9D72 || pp;
         if (!classic && !dm && mes_.version != 0xAAB6 && mes_.version != 0xABB6)
             throw std::runtime_error("native saves are not supported for this game format");
-        if ((!dm && current_line_.empty()) || scene_end_ || comu_visible_ || !pending_movie_.empty() || script_wait_pending_)
+        if (scene_end_ || comu_visible_ || !pending_movie_.empty() || script_wait_pending_)
             throw std::runtime_error("save at a dialogue or choice after the current sequence finishes");
+        const bool choice = vm_.waiting_for_choice();
         std::vector<dc4::MesCommand> commands;
         dc4::MesStream stream(mes_); dc4::MesCommand c;
         size_t target = size_t(-1);
         while (stream.next(&c)) {
             if (c.pos >= vm_.pos()) break;
-            if (c.op == 3 || ((dm || vm_.waiting_for_choice()) && c.op == 4)) target = commands.size();
+            if (c.op == 3 || ((dm || choice) && c.op == 4)) target = commands.size();
             commands.push_back(c);
         }
         const uint8_t auto_op = pp ? 0x1A : 0x19;
         const bool automatic = dm && commands.size() >= 2 && commands[commands.size() - 2].op == auto_op;
-        if(current_line_.empty() && !automatic)throw std::runtime_error("save at a dialogue or choice");
+        // A map transition can clear the message window before the choice opens.
+        if (current_line_.empty() && !choice && !automatic)
+            throw std::runtime_error("save at a dialogue or choice");
         if (target == size_t(-1)) throw std::runtime_error("no native scenario checkpoint at this position");
         const auto& marker = commands[target];
         const uint16_t id = uint16_t(marker.p1 | uint16_t(marker.p2) << 8);
@@ -1169,7 +1222,7 @@ bool SceneRunner::capture_pc_save(std::vector<uint8_t>* destination, std::string
         if (ty || pp) {
             pc_stream.seek(table_pc);
             bool found_wait = false;
-            const uint8_t wait_op = automatic ? auto_op : vm_.waiting_for_choice() ? 9 : 7;
+            const uint8_t wait_op = automatic ? auto_op : choice ? 9 : 7;
             while (pc_stream.next(&c)) {
                 if (c.op == 3 || c.op == 4) break;
                 if (c.op == wait_op) {
@@ -1233,7 +1286,7 @@ bool SceneRunner::capture_pc_save(std::vector<uint8_t>* destination, std::string
             std::vector<uint16_t> history;
             for (const auto& raw : commands) if(raw.op==3) history.push_back(uint16_t(raw.p1 | uint16_t(raw.p2)<<8));
             if(history.size()>1000) history.erase(history.begin(),history.end()-1000);
-            if(history.empty()) throw std::runtime_error("native dialogue history is unavailable");
+            if (history.empty() && !choice) throw std::runtime_error("native dialogue history is unavailable");
             u32(0x818,uint32_t(history.size()));
             for(size_t i=0;i<history.size();++i) u16(0x820+i*2,history[i]);
             if(layers_.count(1)) name(0x84,128,layers_.at(1).name);
@@ -2196,6 +2249,9 @@ bool SceneRunner::save_state(const std::string& filename, int dcpc_save_icon) {
                     throw std::runtime_error("slot saved, but latest-copy save failed: " + std::string(failure.what()));
                 }
             }
+        } else if (extension == ".dat" && mes_.dc2pc_story_controls && dc2pc_button_wait_) {
+            // The DC2PC native writer only knows dialogue (7) and text choices (9).
+            atomic_write(target, snapshot);
         } else if (extension == ".dat" && dc4::is_dalsegno_if_version(mes_.version)) {
             atomic_write(target, snapshot);
             if (dc4::save_slot_number(target.filename().string(), mes_.version) > 0) {
@@ -2874,10 +2930,13 @@ struct StateRestore {
     }
 
     static void validate_camera_and_vm(const Header& h, SceneRunner& candidate) {
-        const double max_x = candidate.is_dc4_or_dc4ph_ ? 1279 : 1151;
-        const double max_y = candidate.is_dc4_or_dc4ph_ ? 719 : 647;
+        auto bounds = candidate.camera_bounds();
+        if (candidate.is_dc4_or_dc4ph_) {
+            bounds.max_x = kScreenW - 1;
+            bounds.max_y = kScreenH - 1;
+        }
         if (h.transition < 0 || h.transition > 255 || h.camera_scale < 1 || h.camera_scale > 655.35 ||
-            h.camera_x < -127 || h.camera_x > max_x || h.camera_y < -71 || h.camera_y > max_y)
+            !bounds.contains(h.camera_x, h.camera_y))
             throw std::runtime_error("invalid saved camera or transition");
         std::string error;
         if (!candidate.vm_.restore_snapshot(h.vm, &error)) throw std::runtime_error(error);
@@ -3104,7 +3163,7 @@ struct StateRestore {
             if (!refs[i].empty()) candidate.load_slot(31 + i, refs[i]);
     }
 
-    static void read_camera_motion(Reader& in, uint32_t version, uint16_t& camera_duration,
+    static void read_camera_motion(Reader& in, uint32_t version, SceneRunner::CameraBounds bounds, uint16_t& camera_duration,
                                    std::vector<SceneRunner::CameraMotion>& camera_motion) {
         if (version < 2) return;
         const auto duration = in.u32();
@@ -3112,7 +3171,6 @@ struct StateRestore {
         camera_duration = uint16_t(duration);
         const auto count = in.count(10); // native queue limit
         auto valid_scale = [](float scale) { return scale >= 1 && scale <= 655.35f; };
-        auto valid_pivot = [](float x, float y) { return x >= -127 && x <= 1151 && y >= -71 && y <= 647; };
         for (uint32_t i = 0; i < count; ++i) {
             SceneRunner::CameraMotion motion;
             motion.from_scale = float(in.number()); motion.to_scale = float(in.number());
@@ -3120,7 +3178,7 @@ struct StateRestore {
             motion.to_x = float(in.number()); motion.to_y = float(in.number());
             motion.elapsed_ms = in.number(); motion.duration_ms = in.number();
             if (!valid_scale(motion.from_scale) || !valid_scale(motion.to_scale) ||
-                !valid_pivot(motion.from_x, motion.from_y) || !valid_pivot(motion.to_x, motion.to_y) ||
+                !bounds.contains(motion.from_x, motion.from_y) || !bounds.contains(motion.to_x, motion.to_y) ||
                 motion.duration_ms <= 0 || motion.duration_ms > 65535.0 * 200 ||
                 motion.elapsed_ms < 0 || motion.elapsed_ms >= motion.duration_ms ||
                 (i && motion.elapsed_ms != 0))
@@ -3461,6 +3519,40 @@ struct StateRestore {
         }
     }
 
+    static void restore_story_buttons(SceneRunner& candidate, Header& h, int native_checkpoint = -1) {
+        if (h.ended || h.vm.waiting_for_choice || !h.line.empty()) return;
+        const auto layout = story_button_layout(candidate.mes_, h.script, h.vm.pc, native_checkpoint);
+        if (!layout) return;
+        for (size_t i = 0; i < layout->sheets.size(); ++i) {
+            const auto& name = layout->sheets[i];
+            if (name.empty()) continue;
+            const int slot = 6 + int(i);
+            candidate.load_sheet(slot, name);
+            if (!candidate.sheets_.count(slot)) throw std::runtime_error("missing story button sheet: " + name);
+        }
+
+        // Evaluate conditional buttons in the temporary VM. Commit uses the saved
+        // variables, so rebuilding a map cannot increment a route counter twice.
+        const bool dcpc = candidate.mes_.dialect == dc4::MesDialect::DCPC;
+        auto saved_chips = std::move(candidate.scene_chips_);
+        candidate.vm_.seek_to_pc(layout->start);
+        dc4::MesCommand raw;
+        for (size_t i = 0; i < 4096 && candidate.vm_.next(&raw); ++i) {
+            if (raw.pos < layout->start || candidate.vm_.pos() > layout->resume) break;
+            if (raw.op == 0x0A) {
+                if (candidate.vm_.pos() != layout->resume || candidate.dc2pc_scene_buttons_.empty()) break;
+                if (dcpc) candidate.scene_chips_ = std::move(saved_chips);
+                candidate.dc2pc_button_wait_ = true;
+                h.vm.pc = layout->resume;
+                return;
+            }
+            if (raw.op == (dcpc ? 0x3C : 0x3B)) candidate.dc2pc_back_label_ = raw.str;
+            else if (dcpc && raw.op == 0x3E) candidate.dispatch_dcpc_command(dc4::mes_engine_command(raw));
+            else candidate.dispatch_ui_chip_command(dc4::mes_engine_command(raw));
+        }
+        throw std::runtime_error("saved story buttons are unavailable");
+    }
+
     static void commit_dcpc_scene(SceneRunner& owner, SceneRunner& candidate, Header& h) {
         owner.dcpc_settings_initialized_ = true;
         if (h.version < kDcpcStorySnapshotVersion) return;
@@ -3546,6 +3638,13 @@ struct StateRestore {
         if (owner.mes_.dialect == dc4::MesDialect::DCPC) {
             commit_dcpc_scene(owner, candidate, h);
         }
+        if (candidate.dc2pc_button_wait_) {
+            owner.dc2pc_scene_buttons_ = std::move(candidate.dc2pc_scene_buttons_);
+            owner.dc2pc_back_label_ = std::move(candidate.dc2pc_back_label_);
+            owner.dc2pc_button_wait_ = owner.script_wait_pending_ = true;
+            owner.script_wait_skippable_ = false;
+            owner.script_wait_ms_ = -1;
+        }
         if (dc4::is_dc1_dialect(owner.mes_.dialect)) {
             owner.merge_dcpc_gallery_progress();
             const auto background = owner.layers_.find(1);
@@ -3565,7 +3664,7 @@ struct StateRestore {
         owner.fairy_lights_ = std::move(candidate.fairy_lights_); owner.fairy_light_sheet_ = std::move(candidate.fairy_light_sheet_);
         owner.effect_random_state_ = candidate.effect_random_state_;
         if (candidate.sheets_.count(28)) owner.sheets_[28] = std::move(candidate.sheets_[28]);
-        if (h.version == 12) {
+        if (h.version == 12 || (candidate.dc2pc_button_wait_ && owner.mes_.dc2pc_story_controls)) {
             for (int slot = 6; slot <= 10; ++slot) {
                 owner.sheets_.erase(slot);
                 if (candidate.sheets_.count(slot)) owner.sheets_[slot] = std::move(candidate.sheets_[slot]);
@@ -3685,6 +3784,8 @@ bool SceneRunner::restore_dcpc_pc_save(const std::vector<uint8_t>& bytes, std::s
             if (valid_saved_chip(chip)) candidate.scene_chips_.push_back(chip);
         }
         candidate.set_dcpc_petals(integer(kDcpcNativePetals), integer(kDcpcNativePetalDensity));
+        if (stop == DcpcStop::Checkpoint && candidate.sheets_.count(1))
+            StateRestore::restore_story_buttons(candidate, h, candidate.dcpc_checkpoint_);
         auto audio = scene_audio_.capture_snapshot();
         audio.bgm_id = integer(kDcpcNativeBgm);
         audio.bgm_mode = 1;
@@ -4301,7 +4402,7 @@ bool SceneRunner::restore_state(const std::vector<uint8_t>& bytes, std::string* 
         const auto audio = read_audio(in);
         uint16_t camera_duration = 5;
         std::vector<CameraMotion> camera_motion;
-        StateRestore::read_camera_motion(in, version, camera_duration, camera_motion);
+        StateRestore::read_camera_motion(in, version, candidate.camera_bounds(), camera_duration, camera_motion);
         StateRestore::read_classic_expressions(in, version, candidate);
 
         bool restored_comu_visible = false;
@@ -4324,6 +4425,7 @@ bool SceneRunner::restore_state(const std::vector<uint8_t>& bytes, std::string* 
         StateRestore::read_dalsegno_motions(in, version, candidate);
         StateRestore::read_dcpc_state(in, h, candidate);
         if (in.at != payload.size()) throw std::runtime_error("unexpected trailing save data");
+        StateRestore::restore_story_buttons(candidate, h);
 
         std::string error;
         if (!scene_audio_.restore_snapshot(audio, false, &error)) throw std::runtime_error(error);

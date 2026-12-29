@@ -533,11 +533,11 @@ void MesVm::write_variable(uint16_t bank, uint16_t index, int32_t value) {
         if (index >= size) return;
         variables_[{bank, index}] = dc2pc && bank < 10 ? std::clamp(value,0,255) : uint8_t(value);
         if (dc2pc) return;
-        if (!dc2dm && !is_dc3pp_version(mes_->version) && bank == 100 && index == 49)
+        if (!dc2dm && !dc3pp && bank == 100 && index == 49)
             write_variable(99, 11, value);
         if (is_ds && bank == 3 && index == 41)
             write_variable(94, uint16_t(read_variable(100, 55)), value);
-        if (is_dc3pp_version(mes_->version) && bank == 100 && index >= 60 && index <= 68 &&
+        if (dc3pp && bank == 100 && index >= 60 && index <= 68 &&
             dalsegno_audio_observer_)
             dalsegno_audio_observer_(bank, index);
         return;

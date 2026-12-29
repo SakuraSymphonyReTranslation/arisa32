@@ -1,5 +1,6 @@
 #include "arisa32/log_screen.h"
 #include "arisa32/resource.h"
+#include "arisa32/asset_input.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -22,7 +23,7 @@ bool read_crx(const std::string& data_dir, const char* rel, dc4scene::Image* out
     const std::string dir = data_dir + "/GRP" + subdir;
     const std::string resolved = dc4::find_file_ci(dir, rel);
     std::vector<uint8_t> buf;
-    std::ifstream in(dc4::resolve_asset(resolved.empty() ? dir + "/" + rel : dir + "/" + resolved),
+    dc4::AssetInput in(dc4::resolve_asset(resolved.empty() ? dir + "/" + rel : dir + "/" + resolved),
                      std::ios::binary);
     if (!in) return false;
     buf.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());

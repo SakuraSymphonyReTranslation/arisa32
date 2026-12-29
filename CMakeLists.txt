@@ -49,6 +49,7 @@ add_library(arisa32_core STATIC
     core/src/save_screen.cpp
     core/src/scenario_titles.cpp
     core/src/resource.cpp
+    core/src/asset_input.cpp
     core/src/system_menu.cpp
     core/src/movie.cpp
     core/src/movie_resource.cpp
@@ -112,11 +113,15 @@ target_include_directories(arisa32_core PRIVATE third_party/miniaudio third_part
 
 include(CTest)
 if(BUILD_TESTING)
-    foreach(minigame_test dc2dm_suit_test dc2dm_reversi_test dc2dm_minigame_test dc2dm_minigame_script_test dc1_shoot_minigame_test dcsv_pinball_minigame_test)
+    add_executable(bridge_asset_test tests/bridge_asset_test.cpp)
+    target_link_libraries(bridge_asset_test PRIVATE arisa32_core)
+    add_test(NAME bridge_asset_test COMMAND bridge_asset_test)
+    foreach(minigame_test dc2dm_suit_test dc2dm_reversi_test dc2dm_minigame_test dc2dm_minigame_script_test dc1_shoot_minigame_test dcsv_pinball_minigame_test dc1_minigame_music_test)
         add_executable(${minigame_test} tests/${minigame_test}.cpp)
         target_link_libraries(${minigame_test} PRIVATE arisa32_core)
         add_test(NAME ${minigame_test} COMMAND ${minigame_test})
     endforeach()
+    set_tests_properties(dc1_minigame_music_test PROPERTIES SKIP_RETURN_CODE 77)
     add_executable(dc4_sprite_motion_test tests/dc4_sprite_motion_test.cpp)
     target_link_libraries(dc4_sprite_motion_test PRIVATE arisa32_core)
     add_test(NAME dc4_sprite_motion_test COMMAND dc4_sprite_motion_test)

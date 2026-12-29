@@ -13,15 +13,38 @@ import org.dc4engine.profile.GameProfileRegistry;
 import org.dc4engine.profile.GenericCircusProfile;
 
 /**
- * Universal save archiving and directory import/export for Arisa32.
- * Supports both Arisa32 portable saves (.dc4sav) and Circus PC saves (.dat)
- * without proprietary machine/game locks so saves can be freely shared.
+ * Local saves are portable. Remote Play backups belong to a specific Bridge game and language.
  */
 final class SaveArchive {
     interface Validator { void check(File save) throws IOException; }
     interface Progress { void update(String name, int completed, int total); }
     private static final long MAX_FILE = 64L * 1024 * 1024; // 64 MiB per save file
     private static final String FORMAT = "arisa32-saves-1";
+
+    static final class RemoteBackupMismatch extends IOException {
+        final boolean localTarget;
+        RemoteBackupMismatch(boolean localTarget) {
+            super(localTarget ? "Restore this backup from the Remote Play card for this game."
+                    : "Choose a complete Remote Play backup for this account, game and language.");
+            this.localTarget = localTarget;
+        }
+    }
+
+    static boolean hasRemoteSaves(File folder, GameProfile profile) {
+        File[] files = folder.listFiles();
+        if (files == null) return false;
+        for (File file : files) if (exportable(file, profile, true, true)) return true;
+        return false;
+    }
+
+    private static boolean exportable(File file, GameProfile profile, boolean remote, boolean companions) {
+        String name = file.getName();
+        if (!file.isFile() || !isSaveFile(name) || (remote && file.length() == 0)) return false;
+        if (profile != null && DalSegnoProfile.isFamily(profile.getId()) && !isDalSegnoSave(name, profile)) return false;
+        if (companions) return true;
+        String lower = name.toLowerCase(Locale.ROOT);
+        return !lower.endsWith(".dat.arisa") && !lower.endsWith(".arisa.dat");
+    }
 
     static boolean isSaveFile(String name) {
         if (name == null || name.isEmpty() || name.contains("..") || name.indexOf('/') >= 0 || name.indexOf('\\') >= 0 || name.indexOf('\0') >= 0) return false;
@@ -49,16 +72,13 @@ final class SaveArchive {
     static void write(OutputStream output, File saves, String game, String content,
                       boolean includeCompanions, Progress progress, GameProfile profile) throws IOException {
         boolean dalSegno = profile != null && DalSegnoProfile.isFamily(profile.getId());
+        boolean remote = GameLibrary.isRemoteId(game);
         recover(saves);
         File[] available = saves != null ? saves.listFiles() : null;
         List<File> files = new ArrayList<>();
         if (available != null) {
             for (File file : available) {
-                if (!file.isFile() || !isSaveFile(file.getName())) continue;
-                if (dalSegno && !isDalSegnoSave(file.getName(), profile)) continue;
-                String lower = file.getName().toLowerCase(Locale.ROOT);
-                if (!includeCompanions && (lower.endsWith(".dat.arisa") || lower.endsWith(".arisa.dat"))) continue;
-                files.add(file);
+                if (exportable(file, profile, remote, includeCompanions)) files.add(file);
             }
         }
         if (files.isEmpty()) throw new IOException("There are no saves in " + (saves != null ? saves.getName() : "") + " to export.");
@@ -69,6 +89,7 @@ final class SaveArchive {
             manifest.setProperty("format", FORMAT);
             if (game != null) manifest.setProperty("game", game);
             if (content != null) manifest.setProperty("content", content);
+            if (remote) manifest.setProperty("file_count", Integer.toString(files.size()));
             if (profile != null && !GenericCircusProfile.ID.equals(profile.getId())) {
                 manifest.setProperty("profile", profile.getId());
             }
@@ -140,8 +161,23 @@ final class SaveArchive {
                 }
                 zip.closeEntry();
             }
+            checkRemoteBackup(manifest, game, content, profile.getId(), imported.count);
             boolean identified = matchesProfile(manifest, game, profile.getId());
             return imported.result("The archive contains no valid save files.", identified);
+        }
+    }
+
+    private static void checkRemoteBackup(Properties manifest, String game, String content, String profile,
+                                          int count) throws RemoteBackupMismatch {
+        if (!GameLibrary.isRemoteId(game)) {
+            if (manifest != null && GameLibrary.isRemoteId(manifest.getProperty("game"))) throw new RemoteBackupMismatch(true);
+            return;
+        }
+        if (manifest == null || !FORMAT.equals(manifest.getProperty("format")) || count == 0
+                || !game.equals(manifest.getProperty("game")) || !profile.equals(manifest.getProperty("profile"))
+                || content == null || !content.equals(manifest.getProperty("content"))
+                || !Integer.toString(count).equals(manifest.getProperty("file_count"))) {
+            throw new RemoteBackupMismatch(false);
         }
     }
 

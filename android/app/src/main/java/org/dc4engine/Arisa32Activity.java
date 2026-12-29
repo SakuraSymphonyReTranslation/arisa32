@@ -114,6 +114,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     private static native void dc4SetDiagLogPath(String path);
     private native boolean dc4Init(String dataDir);
     private native void dc4Quit();
+    private native boolean dc4ReplayFailed();
     private static native String dc4MigrateDcpcSaves(String dataDir, String saveDir, String internalDir);
     private native void dc4Configure(String saveDir, String overlayDir, String textEncoding, String fontPath, String language);
     private native void dc4ConfigureDisplay(int fontSize, int visualEffectLevel);
@@ -178,6 +179,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     private TextView bubble;
     private TextView backSidemenu;
     private Button galleryBack;
+    private BridgePingMeter pingMeter;
     private volatile boolean galleryPreviewActive;
     private FloatingNavigation navigation;
     private FrameLayout movieContainer;
@@ -242,6 +244,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                     FrameLayout.LayoutParams.MATCH_PARENT,
                     FrameLayout.LayoutParams.MATCH_PARENT));
             movieContainer.bringToFront();
+            if (pingMeter != null) pingMeter.bringToFront();
 
             movieContainer.setOnTouchListener((v, event) -> {
                 if (event.getAction() == MotionEvent.ACTION_UP) {
@@ -402,6 +405,9 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
 
     private GameLibrary library;
     private GameLibrary.Entry selected;
+    private BridgeUi bridge;
+    private TextView pcStatus;
+    private AlertDialog remoteSettings;
     private SharedPreferences preferences;
     private String uiLanguage = "en";
     private volatile boolean ioBusy;
@@ -436,7 +442,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     }
 
     private static boolean usesDcpcSaveData(GameLibrary.Entry game) {
-        return DcPlusCommunicationProfile.isFamily(game.profile().getId());
+        return !game.remote && DcPlusCommunicationProfile.isFamily(game.profile().getId());
     }
 
     private static File gamePath(GameLibrary.Entry game) {
@@ -464,9 +470,14 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         return gamePath;
     }
 
+    private File privateSaves(GameLibrary.Entry game, String language) {
+        return new File(getFilesDir(), "games/" + game.id + "/saves/" + (language != null ? language : "jp"));
+    }
+
     private File savesDir(GameLibrary.Entry game, String language) throws IOException {
         if (game == null) return new File(getFilesDir(), "saves");
-        File internalDir = new File(getFilesDir(), "games/" + game.id + "/saves/" + (language != null ? language : "jp"));
+        File internalDir = privateSaves(game, language);
+        if (game.remote) return internalDir;
         File gamePath = gamePath(game);
         if (usesDcpcSaveData(game)) {
             File target = GameSaveDirectory.dcpcSaveDirectory(gamePath);
@@ -556,7 +567,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
             }
         } catch (Exception ignored) {}
     }
-    private String tr(String en, String id, String jp) { return uiLanguage.equals("id") ? id : uiLanguage.equals("jp") ? jp : en; }
+    String tr(String en, String id, String jp) { return uiLanguage.equals("id") ? id : uiLanguage.equals("jp") ? jp : en; }
     private String displayTitle(GameLibrary.Entry game) {
         if (game == null) return "Game";
         String localized = GameTitle.localizedDisplayName(game.title, game.profile().getId(), uiLanguage);
@@ -734,7 +745,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
             @Override public String appLanguage() { return uiLanguage; }
             @Override public String tr(String en, String id, String jp) { return Arisa32Activity.this.tr(en, id, jp); }
             @Override public void notifyUser(String message) { Arisa32Activity.this.notifyUser(message); }
-            @Override public void refreshLibraryIfVisible() { if (inLibrary) showLibrary(); }
+            @Override public void refreshLibraryIfVisible() { refreshRemoteLibrary(); }
             @Override public File resolveSavesDir(GameLibrary.Entry game) throws IOException {
                 return savesDir(game, game.language);
             }
@@ -879,7 +890,12 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
             if (cursorOverlay != null) cursorOverlay.setViewport(inputViewport(r-l, b-t));
         });
         addSettingsBubble();
-        if (!isDalSegno()) {
+        if (selected.remote && bridge != null) {
+            pingMeter = new BridgePingMeter(this, bridge.ping());
+            gameLayout.addView(pingMeter);
+            galleryBack.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> clampBubble());
+        }
+        if (!isDalSegno() || selected.remote) {
             showLaunchOverlay(null);
         }
         setContentView(gameLayout);
@@ -919,7 +935,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
 
     private void setFullscreen(GameLibrary.Entry game, boolean enabled) {
         game.fullscreen = enabled;
-        persistLibrary();
+        persistGameSettings(game);
         if (!inLibrary && selected == game) applyFullscreen();
     }
 
@@ -952,7 +968,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
 
     private void setCursorEnabled(GameLibrary.Entry game, boolean enabled) {
         game.cursorEnabled = enabled;
-        persistLibrary();
+        persistGameSettings(game);
         if (!inLibrary && selected == game && cursorOverlay != null) {
             activePointerId = -1;
             touches.offer(new Touch(MotionEvent.ACTION_CANCEL, -1, -1));
@@ -1242,11 +1258,19 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
             if (!initialized) {
                 initializationFailed = true;
                 Log.e(TAG, "dc4Init failed: " + dataDir);
+                if (selected.remote) {
+                    if (bridge != null) bridge.returnGame();
+                    showLaunchOverlay(tr("Could not start the game. Check the game profile and AdvData folder in Bridge.",
+                            "Game gagal dimulai. Periksa profil game dan folder AdvData di Bridge.",
+                            "ゲームを起動できません。BridgeでゲームのプロファイルとAdvDataフォルダーを確認してください。"));
+                    return;
+                }
                 showLaunchOverlay(tr("The game could not start. Check that the complete AdvData folder is available, then add it again.",
                         "Game tidak dapat dimulai. Pastikan folder AdvData lengkap tersedia, lalu tambahkan kembali.",
                         "ゲームを起動できません。完全な AdvData フォルダーを確認し、再追加してください。"));
                 return;
             }
+            if (selected.remote && bridge != null) bridge.logLaunchTime("Remote game initialized");
         }
         notifyUser(dc4SetPaused(false, pauseCheckpoint));
         if (restorePausedSession) {
@@ -1263,6 +1287,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         cursorMovieFrame = false;
         updateCursorActivity();
         firstFramePending = launchOverlay != null;
+        updatePingMeter();
         final View pendingOverlay = launchOverlay;
         final boolean dalSegno = isDalSegno();
         final boolean dcpc = isDcpc();
@@ -1300,6 +1325,11 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                         }
                         Touch touch;
                         while ((touch = touches.poll()) != null) dispatchTouch(touch);
+                        if (selected.remote && dc4ReplayFailed()) {
+                            notifyUser(tr("Couldn’t load this track from your PC. Try selecting it again.",
+                                    "Lagu dari PC gagal dimuat. Coba pilih lagi.",
+                                    "PCから曲を読み込めませんでした。もう一度選択してください。"));
+                        }
                         pollPersonalName();
                         Bitmap displayBitmap = frame;
                         boolean stillGallery = false;
@@ -1384,6 +1414,8 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                             runOnUiThread(() -> {
                                 if (launchOverlay == pendingOverlay && !initializationFailed) {
                                     gameLayout.removeView(launchOverlay); launchOverlay = null;
+                                    if (pingMeter != null && bridge != null) bridge.logLaunchTime("First remote frame rendered");
+                                    updatePingMeter();
                                     updateCursorActivity();
                                 }
                             });
@@ -1404,7 +1436,10 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                 renderer.close();
                 updateGalleryBack(false);
                 runOnUiThread(() -> {
-                    if (cursorOverlay == renderingCursor) updateCursorActivity();
+                    if (cursorOverlay == renderingCursor) {
+                        updateCursorActivity();
+                        updatePingMeter();
+                    }
                 });
             }
         }, "dc4-render");
@@ -1425,6 +1460,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
 
     private void stopRendering(boolean saveCheckpoint) {
         running = false;
+        updatePingMeter();
         updateCursorActivity();
         Thread thread = renderThread;
         if (thread != null) {
@@ -2405,10 +2441,6 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         LinearLayout card = ArisaUi.column(this); card.setBackground(ArisaUi.surface(this, ArisaUi.PANEL, 10));
         card.setPadding(dp(18), dp(16), dp(18), dp(16)); return card;
     }
-    private void spaced(LinearLayout row, View child, float weight) {
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2, weight);
-        if (row.getChildCount() > 0) p.leftMargin = dp(8); row.addView(child, p);
-    }
     private void section(LinearLayout body, String label) {
         ArisaUi.gap(body, 14); body.addView(ArisaUi.eyebrow(this, label)); ArisaUi.gap(body, 6);
     }
@@ -2435,6 +2467,8 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     private void showLibrary() {
         if (destroyed || library == null) return;
         inLibrary = true;
+        if (library.pcConnected() && (bridge == null || !bridge.accountCurrent())) closeBridge();
+        List<GameLibrary.Entry> visible = library.visibleEntries();
         applyFullscreen();
         FrameLayout root = ArisaUi.backdrop(this);
         LinearLayout shell = ArisaUi.column(this); shell.setPadding(dp(24), dp(14), dp(24), dp(12));
@@ -2468,7 +2502,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         headerActions.setOrientation(LinearLayout.HORIZONTAL);
         headerActions.setGravity(Gravity.CENTER_VERTICAL);
         Button cloudBtn = cloudSaveUi != null ? cloudSaveUi.createLibraryButton() : null;
-        Button addBtn = !library.entries.isEmpty()
+        Button addBtn = !visible.isEmpty()
                 ? button(tr("+ Add game", "+ Tambah game", "＋ 追加"), this::chooseAddMethod) : null;
         if (cloudBtn != null) headerActions.addView(cloudBtn);
         if (addBtn != null) {
@@ -2507,7 +2541,26 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
             }
         });
         ArisaUi.gap(body, 14);
-        if (library.entries.isEmpty()) {
+        pcStatus = null;
+        if (library.pcConnected()) {
+            ArisaUi.LibraryRow connection = new ArisaUi.LibraryRow(this, 8);
+            pcStatus = text("", 14, ArisaUi.CYAN);
+            updatePcStatus(bridge);
+            connection.add(pcStatus, true);
+            connection.add(button(tr("Disconnect PC", "Putuskan koneksi", "PCとの接続を切る"), () -> {
+                closeBridge();
+                showLibrary();
+            }), false);
+            body.addView(connection);
+            ArisaUi.gap(body, 10);
+            if (!library.hasPcGames()) {
+                body.addView(text(tr("To share a game, select Manage games in Bridge on your PC.",
+                        "Untuk membagikan game, pilih Kelola game di Bridge pada PC.",
+                        "PCのBridgeで「Manage games」を選んでゲームを追加してください。"), 14, MUTED));
+                ArisaUi.gap(body, 10);
+            }
+        }
+        if (visible.isEmpty() && !library.pcConnected()) {
             LinearLayout empty = panel();
             empty.addView(ArisaUi.eyebrow(this, tr("NO GAMES FOUND", "DATA GAME BELUM ADA", "ゲームデータが見つかりません")));
             ArisaUi.gap(empty, 8);
@@ -2520,39 +2573,49 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
             empty.addView(primary(tr("+ Select Game Folder", "+ Pilih Folder Game", "＋ ゲームフォルダーを選択"), this::chooseAddMethod));
             body.addView(empty);
         }
-        for (GameLibrary.Entry game : library.entries) {
-            LinearLayout card = panel();
-            LinearLayout meta = new LinearLayout(this); meta.setGravity(Gravity.CENTER_VERTICAL);
-            meta.addView(ArisaUi.eyebrow(this, "ADV32 · CIRCUS"), new LinearLayout.LayoutParams(0, -2, 1));
-            String badgeText;
-            if (GameLibrary.isNativeEnglish(game)) {
-                badgeText = game.language.equals("id") ? "ID PATCH" : "OFFICIAL ENG";
-            } else {
-                badgeText = game.language.equals("jp") ? "JP (ORIGINAL)" : game.language.equals("en") ? "EN PATCH" : "ID PATCH";
-            }
-            meta.addView(ArisaUi.badge(this, badgeText)); card.addView(meta);
-            ArisaUi.gap(card, 8);
-            TextView name = text(displayTitle(game), 20, TEXT); name.setTypeface(Typeface.create("sans-serif-bold", 0));
-            name.setMaxLines(2); name.setEllipsize(android.text.TextUtils.TruncateAt.END); card.addView(name);
-            ArisaUi.gap(card, 4);
-            card.addView(text(game.path, 11, MUTED));
-            ArisaUi.gap(card, 14);
-            LinearLayout actions = new LinearLayout(this);
-            actions.setOrientation(LinearLayout.HORIZONTAL);
-            spaced(actions, primary(tr("LAUNCH", "JALANKAN", "起動"), () -> launchGame(game)), 1.2f);
-            spaced(actions, button(tr("MANAGE", "KELOLA", "管理"), () -> showGameSettings(game)), 1.0f);
-            spaced(actions, danger(tr("REMOVE", "HAPUS", "削除"), () -> removeGame(game)), 1.0f);
-            card.addView(actions);
-            card.setOnLongClickListener(v -> {
-                showGameSettings(game);
-                return true;
-            });
-            body.addView(card);
+        for (GameLibrary.Entry game : visible) {
+            body.addView(libraryCard(game));
             ArisaUi.gap(body, 10);
         }
         ArisaUi.gap(shell, 6);
         TextView footer = text("Arisa32 · adv32 Runtime v" + BuildConfig.VERSION_NAME + " (CIRCUS Engine)", 11, MUTED); shell.addView(footer);
         setContentView(root); root.requestApplyInsets();
+    }
+    private LinearLayout libraryCard(GameLibrary.Entry game) {
+        LinearLayout card = panel();
+        ArisaUi.LibraryRow meta = new ArisaUi.LibraryRow(this, 6);
+        meta.add(ArisaUi.eyebrow(this, "ADV32 · CIRCUS"), true);
+        ArisaUi.LibraryRow tags = new ArisaUi.LibraryRow(this, 6);
+        if (game.remote) tags.add(ArisaUi.goldBadge(this, "Remote Play"), false);
+        tags.add(ArisaUi.badge(this, game.languageBadge()), false);
+        meta.add(tags, false);
+        card.addView(meta);
+        ArisaUi.gap(card, 8);
+        TextView name = text(displayTitle(game), 20, TEXT);
+        name.setTypeface(Typeface.create("sans-serif-bold", 0));
+        name.setMaxLines(2);
+        name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        card.addView(name);
+        if (!game.remote) {
+            ArisaUi.gap(card, 4);
+            card.addView(text(game.path, 11, MUTED));
+        }
+        ArisaUi.gap(card, 14);
+        ArisaUi.LibraryRow actions = new ArisaUi.LibraryRow(this, 8);
+        String play = tr("LAUNCH", "JALANKAN", "起動");
+        actions.add(primary(play, () -> {
+            if (game.remote) selectRemote(game, true);
+            else launchGame(game);
+        }), true);
+        actions.add(button(tr("MANAGE", "KELOLA", "管理"), () -> showGameSettings(game)), true);
+        if (!game.remote) {
+            actions.add(danger(tr("REMOVE", "HAPUS", "削除"), () -> removeGame(game)), true);
+        } else {
+            actions.add(button(tr("LANGUAGE", "BAHASA", "言語"), () -> selectRemote(game, false)), true);
+        }
+        card.setOnLongClickListener(v -> { showGameSettings(game); return true; });
+        card.addView(actions);
+        return card;
     }
     private void showAppSettings() {
         LinearLayout body = ArisaUi.column(this);
@@ -2727,7 +2790,13 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         });
     }
 
-    private String contentName(String code) {
+    String contentName(GameLibrary.Entry game, String code) {
+        if (code.equals("jp") && !game.japanese.isEmpty()) return tr("Japanese (patch)", "Jepang (patch)", "日本語（パッチ）");
+        if (code.equals("en") && GameLibrary.isNativeEnglish(game)) return tr("English (official)", "Inggris (resmi)", "英語（公式）");
+        return contentName(code);
+    }
+
+    String contentName(String code) {
         return code.equals("en") ? "English" : code.equals("id") ? "Bahasa Indonesia" : tr("Original (Japanese)", "Asli (Jepang)", "オリジナル（日本語）");
     }
     private void chooseUiLanguage() {
@@ -2750,6 +2819,11 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                 "追加するゲームを選択、外部ストレージを参照、または検索："), 13, MUTED));
         ArisaUi.gap(body, 14);
 
+        setting(body, tr("Play from PC", "Main dari PC", "PCからプレイ"),
+                library.pcConnected() ? tr("View PC games in your library", "Lihat game PC di Daftar Game", "ゲーム一覧でPCのゲームを表示")
+                : cloudSaveUi.manager().drive().isSignedIn()
+                        ? tr("Scan a QR code or enter a code with your Cloud Save account", "Pindai QR atau ketik kode dengan akun Cloud Save", "クラウドセーブのアカウントでQR読み取りまたはコード入力")
+                        : tr("Connect your Google account in Cloud Save first", "Hubungkan akun Google di Cloud Save dulu", "先にクラウドセーブでGoogleアカウントを接続してください"), this::showBridge);
         section(body, tr("EXTERNAL STORAGE & TOOLS", "PENYIMPANAN EKSTERNAL & ALAT", "外部ストレージ・ツール"));
         setting(body, tr("External Storage (MicroSD / USB OTG)", "Penyimpanan Eksternal (MicroSD / USB OTG)", "外部ストレージ（MicroSD / USB OTG）"),
                 tr("Directly browse, scan, or link games from MicroSD & USB OTG drives",
@@ -3087,10 +3161,105 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     private void persistLibrary() {
         try { library.save(); } catch (IOException error) { notifyUser(error.getMessage()); }
     }
+    private void persistGameSettings(GameLibrary.Entry game) {
+        if (!game.remote) persistLibrary();
+        else if (library.pcIndex(game) >= 0) BridgePreferences.save(this, game);
+    }
+    void showBridge() {
+        if (destroyed || !inLibrary || ioBusy || initialized || renderThread != null) return;
+        if (library.pcConnected()) {
+            if (bridge != null) bridge.checkConnection();
+            showLibrary();
+            return;
+        }
+        closeBridge();
+        bridge = new BridgeUi(this, cloudSaveUi);
+        bridge.show();
+    }
+    boolean canRefreshPcGames(BridgeUi source) {
+        return !destroyed && bridge == source && inLibrary && !ioBusy && library.pcConnected()
+                && (remoteSettings == null || !remoteSettings.isShowing())
+                && (settingsDialog == null || !settingsDialog.isShowing())
+                && (documentGame == null || !documentGame.remote);
+    }
+    void updatePcStatus(BridgeUi source) {
+        if (destroyed || bridge != source || pcStatus == null || !inLibrary) return;
+        boolean waiting = source != null && source.reconnecting();
+        pcStatus.setText(waiting ? tr("Reconnecting to PC…", "Menghubungkan ulang ke PC…", "PCに再接続しています…")
+                : tr("PC connected", "PC terhubung", "PCに接続中"));
+        pcStatus.setTextColor(waiting ? ArisaUi.GOLD : ArisaUi.CYAN);
+    }
+    void bridgeConnected(BridgeUi source, List<GameLibrary.Entry> games) {
+        if (destroyed || bridge != source) { source.close(); return; }
+        for (GameLibrary.Entry game : games) BridgePreferences.restore(this, game);
+        library.connectPc(games);
+        Log.i("Arisa32Bridge", "Connected to PC, remote games=" + games.size());
+        refreshRemoteLibrary();
+    }
+    void refreshRemoteLibrary() {
+        if (destroyed || library == null) return;
+        if (library.pcConnected() && bridge != null && !bridge.accountCurrent()) {
+            bridgeDisconnected(bridge, true);
+            return;
+        }
+        if (inLibrary) showLibrary();
+    }
+    private void selectRemote(GameLibrary.Entry game, boolean play) {
+        if (bridge == null || !inLibrary || ioBusy || destroyed) return;
+        bridge.select(game, library.pcIndex(game), play);
+    }
+    void launchRemote(GameLibrary.Entry game) {
+        if (bridge == null || library.pcIndex(game) < 0) return;
+        if (destroyed || !inLibrary || ioBusy || initialized || renderThread != null) {
+            bridge.returnGame();
+            return;
+        }
+        launchGame(game);
+    }
+    private void closeBridge() {
+        if (remoteSettings != null) remoteSettings.dismiss();
+        remoteSettings = null;
+        if (documentGame != null && documentGame.remote) documentGame = null;
+        if (bridge != null) bridge.close();
+        bridge = null;
+        if (library != null && library.pcConnected()) {
+            library.disconnectPc();
+            Log.i("Arisa32Bridge", "PC disconnected, remote games removed");
+        }
+    }
+    private void stopRemoteGame() {
+        if (!inLibrary && selected != null && selected.remote) {
+            if (settingsDialog != null) settingsDialog.dismiss();
+            if (moviePlaying) stopMovie();
+            leaveGame(false);
+        }
+    }
+    void bridgeReadFailed(BridgeUi source) {
+        if (destroyed || source != bridge || inLibrary || selected == null || !selected.remote) return;
+        stopRemoteGame();
+        showLibrary();
+        notifyUser(tr("Couldn’t read game data from your PC. Try again from your library. Your saves are on this phone.",
+                "Data game dari PC gagal dibaca. Coba lagi dari Daftar Game. Simpanan tetap di HP.",
+                "PCからゲームデータを読み込めませんでした。ゲーム一覧から再試行してください。セーブはこの端末に残ります。"));
+    }
+    void bridgeDisconnected(BridgeUi source, boolean accountChanged) {
+        if (destroyed || source != bridge) return;
+        stopRemoteGame();
+        closeBridge();
+        if (inLibrary) showLibrary();
+        if (accountChanged) {
+            notifyUser(tr("PC disconnected. Check your Cloud Save account.", "Koneksi PC diputus. Periksa akun Cloud Save Anda.",
+                    "PCとの接続を切りました。クラウドセーブのアカウントを確認してください。"));
+            return;
+        }
+        notifyUser(tr("Connection lost. Reconnect through Add game. Your saves are on this phone.",
+                "Koneksi terputus. Hubungkan lagi lewat Tambah game. Simpanan tetap di HP.",
+                "接続が切れました。ゲーム追加から再接続してください。セーブはこの端末に残ります。"));
+    }
     private void launchGame(GameLibrary.Entry game) {
         if (ioBusy) return;
         File root = new File(game.path);
-        if (probeDir(root) == null) {
+        if (!game.remote && probeDir(root) == null) {
             if (rejectKirikiriFolder(root)) return;
             String dataError = GameLibrary.baseDataError(root);
             settingsDialog = dialog().setTitle(dataError != null
@@ -3101,7 +3270,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                     .setPositiveButton(tr("Add folder", "Tambah folder", "フォルダーを追加"), (d,w) -> chooseAddMethod())
                     .setNegativeButton(tr("Cancel", "Batal", "キャンセル"), null).show(); return;
         }
-        if (!game.overlay().isEmpty() && !new File(game.overlay(), "MES").isDirectory()) {
+        if (!game.remote && !game.overlay().isEmpty() && !new File(game.overlay(), "MES").isDirectory()) {
             notifyUser(tr("The selected language pack is unavailable.", "Paket bahasa yang dipilih tidak tersedia.", "選択された翻訳パックを読み取れません。")); return;
         }
         if (initialized || renderThread != null) leaveGame(false);
@@ -3117,7 +3286,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
             lastLineSerial = -1; wasEnded = wasRevealed = choiceNotified = false; pickerLatestFile = pickerLatestCopy = null;
             createGameSurface();
         };
-        if (cloudSaveUi != null) cloudSaveUi.checkBeforeLaunch(game, proceed);
+        if (!game.remote && cloudSaveUi != null) cloudSaveUi.checkBeforeLaunch(game, proceed);
         else proceed.run();
     }
     private void leaveGame(boolean show) {
@@ -3125,19 +3294,25 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         final File closingSaves = activeSaveDir;
         quitAfterMenuVoice = false;
         if (navigation != null) { navigation.dispose(); navigation = null; }
+        if (bridge != null && closingGame != null && closingGame.remote) bridge.endPlayback();
         stopRendering(!isDcpc());
         restorePausedSession = false;
         preferences.edit().remove("pausedGame").remove("pausedLanguage").apply();
         if (pauseCheckpoint != null) new File(pauseCheckpoint).delete();
         if (initialized) dc4Quit();
+        if (closingGame != null && closingGame.remote) {
+            if (bridge != null) bridge.returnGame();
+            selected = null;
+        }
         activeSaveDir = null;
         initialized = false; initializationFailed = false;
         autoMode = skipMode = backlogOpen = slotMenuOpen = false;
         surfaceReady = false; inLibrary = true; launchOverlay = null;
+        pingMeter = null;
         if (surface != null) { surface.setVisibility(View.GONE); surface = null; }
         if (gameLayout != null) { gameLayout.removeAllViews(); gameLayout = null; }
         if (show) showLibrary();
-        if (show && cloudSaveUi != null && closingGame != null && closingSaves != null) {
+        if (show && cloudSaveUi != null && closingGame != null && !closingGame.remote && closingSaves != null) {
             cloudSaveUi.onGameClosed(closingGame, closingSaves);
         }
     }
@@ -3238,6 +3413,10 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                 params.rightMargin = right; params.bottomMargin = bottom;
                 galleryBack.setLayoutParams(params);
             }
+            if (pingMeter != null) {
+                int gap = galleryPreviewActive ? Math.max(dp(48), galleryBack.getHeight()) + dp(8) : 0;
+                pingMeter.position(right, bottom + gap);
+            }
         }
         float navWidth = dp(backSidemenu == null ? 48 : 64);
         float minX = safeLeft + dp(4);
@@ -3278,6 +3457,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
             if (button != null && button == galleryBack) {
                 if (navigation != null) navigation.setGalleryPreviewActive(galleryPreviewActive);
                 else button.setVisibility(View.GONE);
+                if (pingMeter != null) clampBubble();
                 if (cursorOverlay != null && surface != null)
                     cursorOverlay.setViewport(inputViewport(surface.getWidth(), surface.getHeight()));
             }
@@ -3322,6 +3502,28 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                             .setNegativeButton(tr("Cancel", "Batal", "キャンセル"), null).show();
                 });
     }
+    private void updatePingMeter() {
+        if (pingMeter == null) return;
+        pingMeter.setActive(running && resumed && !inLibrary && launchOverlay == null
+                && selected != null && selected.remote && preferences.getBoolean(BridgePingMeter.PREFERENCE, true));
+    }
+
+    private void addPingSetting(LinearLayout body) {
+        String title = tr("Show ping", "Tampilkan ping", "Pingを表示");
+        boolean enabled = preferences.getBoolean(BridgePingMeter.PREFERENCE, true);
+        setting(body, title, fullscreenName(enabled) + " · " + tr("Round-trip time to your PC (ms)",
+                "Waktu bolak-balik ke PC (ms)", "PCとの往復時間（ミリ秒）"), () -> {
+            settingsDialog = dialog().setTitle(title)
+                    .setSingleChoiceItems(new String[]{fullscreenName(true), fullscreenName(false)},
+                            enabled ? 0 : 1, (d, which) -> {
+                                preferences.edit().putBoolean(BridgePingMeter.PREFERENCE, which == 0).apply();
+                                updatePingMeter();
+                                d.dismiss();
+                            })
+                    .setNegativeButton(tr("Cancel", "Batal", "キャンセル"), null).show();
+        });
+    }
+
     private void showExtras(boolean sidebarVisible) {
         LinearLayout body = ArisaUi.column(this);
         section(body, tr("NOW PLAYING", "SEDANG DIMAINKAN", "プレイ中"));
@@ -3338,7 +3540,9 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                             notifyUser(tr("Sidebar unavailable", "Sidebar belum tersedia", "サイドバーを表示できません"));
                     }));
         }
-        setting(body, tr("Manage game", "Kelola game", "ゲーム管理"), displayTitle(selected) + " · " + contentName(selected.language), () -> showGameSettings(selected));
+        if (!selected.remote) {
+            setting(body, tr("Manage game", "Kelola game", "ゲーム管理"), displayTitle(selected) + " · " + contentName(selected.language), () -> showGameSettings(selected));
+        } else addPingSetting(body);
         setting(body, screenModeTitle(), screenModeName(selected.stretchToScreen), () -> chooseScreenMode(selected));
         setting(body, fullscreenTitle(), fullscreenName(selected.fullscreen), () -> chooseFullscreen(selected));
         setting(body, cursorTitle(), fullscreenName(selected.cursorEnabled) + ". " + cursorHelp(),
@@ -3400,21 +3604,32 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         }
     }
     private void showGameSettings(GameLibrary.Entry game) {
+        if (game.remote && (ioBusy || !inLibrary || library.pcIndex(game) < 0)) return;
         String profileId = game.profile().getId();
         ArrayList<String> labels = new ArrayList<>();
         ArrayList<Runnable> actions = new ArrayList<>();
         addManageItem(labels, actions,
-                tr("Game language: ", "Bahasa game: ", "ゲーム言語：") + contentName(game.language),
-                () -> chooseContent(game));
-        addManageItem(labels, actions,
-                tr("Import language pack", "Impor paket bahasa", "翻訳パックを追加"),
-                () -> chooseOverlayLanguage(game));
+                tr("Game language: ", "Bahasa game: ", "ゲーム言語：") + contentName(game, game.language),
+                () -> {
+                    if (game.remote) selectRemote(game, false);
+                    else chooseContent(game);
+                });
+        if (game.remote) {
+            addManageItem(labels, actions, tr("Remote Play saves", "Simpanan Remote Play", "リモートプレイのセーブ"),
+                    () -> showRemoteSaves(game));
+        } else {
+            addManageItem(labels, actions,
+                    tr("Import language pack", "Impor paket bahasa", "翻訳パックを追加"),
+                    () -> chooseOverlayLanguage(game));
+        }
         addManageItem(labels, actions,
                 tr("Choose dialogue font", "Pilih font dialog", "台詞フォントを選択"),
                 () -> chooseFont(game));
-        addManageItem(labels, actions,
-                tr("Import font (.ttf / .otf / .ttc)", "Impor font (.ttf / .otf / .ttc)", "フォントを追加（.ttf / .otf / .ttc）"),
-                () -> { documentGame = game; pickDocument(PICK_FONT, "*/*", null); });
+        if (!game.remote) {
+            addManageItem(labels, actions,
+                    tr("Import font (.ttf / .otf / .ttc)", "Impor font (.ttf / .otf / .ttc)", "フォントを追加（.ttf / .otf / .ttc）"),
+                    () -> { documentGame = game; pickDocument(PICK_FONT, "*/*", null); });
+        }
         if (supportsDialogueFontSize(game)) {
             addManageItem(labels, actions,
                     tr("Dialogue font size: ", "Ukuran font dialog: ", "台詞フォントサイズ：") + game.fontSize,
@@ -3434,6 +3649,28 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         addManageItem(labels, actions,
                 cursorTitle() + ": " + fullscreenName(game.cursorEnabled),
                 () -> chooseCursorMode(game));
+        if (!game.remote) addLocalGameActions(game, labels, actions);
+
+        settingsDialog = dialog().setTitle(displayTitle(game))
+                .setItems(labels.toArray(new String[0]), (d, which) -> {
+                    if (which < 0 || which >= actions.size()) return;
+                    if (game.remote && library.pcIndex(game) < 0) return;
+                    actions.get(which).run();
+                    if (game.remote && settingsDialog != d) trackRemoteSettings(settingsDialog);
+                }).show();
+        if (game.remote) trackRemoteSettings(settingsDialog);
+    }
+
+    private void trackRemoteSettings(AlertDialog current) {
+        if (current == null || !current.isShowing()) return;
+        remoteSettings = current;
+        current.setOnDismissListener(d -> {
+            if (remoteSettings == current) remoteSettings = null;
+            if (settingsDialog == current) settingsDialog = null;
+        });
+    }
+
+    private void addLocalGameActions(GameLibrary.Entry game, ArrayList<String> labels, ArrayList<Runnable> actions) {
         if (cloudSaveUi != null) {
             addManageItem(labels, actions,
                     tr("Cloud Save (Google Drive)", "Cloud Save (Google Drive)", "クラウドセーブ（Googleドライブ）"),
@@ -3451,11 +3688,6 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         addManageItem(labels, actions,
                 tr("Remove from library", "Hapus dari koleksi", "ライブラリから削除"),
                 () -> removeGame(game));
-
-        settingsDialog = dialog().setTitle(displayTitle(game))
-                .setItems(labels.toArray(new String[0]), (d, which) -> {
-                    if (which >= 0 && which < actions.size()) actions.get(which).run();
-                }).show();
     }
 
     private static void addManageItem(ArrayList<String> labels, ArrayList<Runnable> actions,
@@ -3541,12 +3773,12 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                 .setMessage(tr(
                         "Cleanly delete all local save files across all " + gameCount
                                 + " game(s) and internal save folders on this device?\n\n"
-                                + "Game data (AdvData), your library list, and Google Drive Cloud Saves will NOT be deleted.",
+                                + "This keeps your games, library list, Remote Play saves and Google Drive backups.",
                         "Hapus bersih seluruh berkas save lokal dari semua " + gameCount
                                 + " game serta folder save internal di HP ini?\n\n"
-                                + "Data game (AdvData), daftar koleksi, dan Cloud Save di Google Drive TIDAK ikut terhapus.",
+                                + "Data game, daftar koleksi, simpanan Remote Play, dan cadangan di Google Drive tetap ada.",
                         "端末内にある全 " + gameCount + " タイトルと内部セーブフォルダのローカルセーブをすべて削除しますか？\n\n"
-                                + "ゲーム本体（AdvData）、ライブラリ一覧、Googleドライブのクラウドセーブは保持されます。"))
+                                + "ゲーム本体、ライブラリ一覧、リモートプレイのセーブ、Googleドライブのバックアップは残ります。"))
                 .setPositiveButton(tr("Delete All", "Hapus Semua", "すべて削除"), (d, w) -> runDeleteAllLocalSaves())
                 .setNegativeButton(tr("Cancel", "Batal", "キャンセル"), null)
                 .show();
@@ -3569,13 +3801,13 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     }
 
     private int deleteLocalSavesForGame(GameLibrary.Entry game) {
-        if (game == null) return 0;
+        if (game == null || game.remote) return 0;
         GameProfile profile = game.profile();
         HashSet<String> cleanedDirs = new HashSet<>();
         int deleted = 0;
         String[] langs = {"jp", "en", "id"};
         for (String lang : langs) {
-            File internalDir = new File(getFilesDir(), "games/" + game.id + "/saves/" + lang);
+            File internalDir = privateSaves(game, lang);
             deleted += cleanSaveDirOnce(internalDir, profile, cleanedDirs);
             try {
                 File activeDir = savesDir(game, lang);
@@ -3616,7 +3848,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         if (gameFolders != null) {
             HashSet<String> seen = new HashSet<>();
             for (File folder : gameFolders) {
-                if (!folder.isDirectory()) continue;
+                if (!folder.isDirectory() || GameLibrary.isRemoteId(folder.getName())) continue;
                 File savesRoot = new File(folder, "saves");
                 File[] langDirs = savesRoot.isDirectory() ? savesRoot.listFiles() : null;
                 if (langDirs != null) {
@@ -3717,7 +3949,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                         tr("Stretch (fill screen)", "Stretch (penuhi layar)", "Stretch（画面全体に拡大）")},
                         game.stretchToScreen ? 1 : 0, (d, which) -> {
                     game.stretchToScreen = which == 1;
-                    persistLibrary();
+                    persistGameSettings(game);
                     if (selected == game) {
                         stretchToScreen = game.stretchToScreen;
                         updateViewport();
@@ -3774,7 +4006,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         settingsDialog = dialog().setTitle(tr("Dialogue font size", "Ukuran font dialog", "台詞フォントサイズ"))
                 .setSingleChoiceItems(new String[]{"18", "19", "20", "21", "22"}, game.fontSize - 18, (d, which) -> {
                     game.fontSize = 18 + which;
-                    persistLibrary();
+                    persistGameSettings(game);
                     if (liveApply) {
                         final int size = game.fontSize;
                         final int level = game.visualEffectLevel;
@@ -3816,7 +4048,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                     final int level = levels[which];
                     game.visualEffectLevel = level;
                     game.visualEffectsEnabled = level > 0;
-                    persistLibrary();
+                    persistGameSettings(game);
                     if (!inLibrary && selected == game) {
                         menuCommands.add(() -> dc4ConfigureDisplay(game.fontSize, level));
                     }
@@ -3825,15 +4057,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                 }).setNegativeButton(tr("Cancel", "Batal", "キャンセル"), null).show();
     }
     private void chooseContent(GameLibrary.Entry game) {
-        ArrayList<String> codes = new ArrayList<>();
-        if (GameLibrary.isNativeEnglish(game)) {
-            codes.add("en");
-            if (!game.indonesian.isEmpty()) codes.add("id");
-        } else {
-            codes.add("jp");
-            if (!game.english.isEmpty()) codes.add("en");
-            if (!game.indonesian.isEmpty()) codes.add("id");
-        }
+        List<String> codes = game.languages();
         String[] labels = new String[codes.size()]; for (int i=0;i<labels.length;i++) labels[i] = contentName(codes.get(i));
         settingsDialog = dialog().setTitle(tr("Game content language", "Bahasa konten game", "ゲーム内容の言語"))
                 .setMessage(tr("Import a translation pack to add English or Indonesian. Changing the language returns to the library; save first. Save/Load titles automatically follow the selected language.",
@@ -3848,6 +4072,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                 }).setNegativeButton(tr("Cancel", "Batal", "キャンセル"), null).show();
     }
     private void chooseOverlayLanguage(GameLibrary.Entry game) {
+        if (game.remote) return;
         if (!inLibrary) {
             settingsDialog = dialog().setTitle(tr("Import language pack", "Impor paket bahasa", "翻訳パックを追加"))
                     .setMessage(tr("Importing a pack returns to the library. Save your progress before continuing.",
@@ -3871,7 +4096,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         File nativeFont = profile.resolveDefaultFont(data);
         String defaultValue = nativeFont != null ? nativeFont.getAbsolutePath() : "";
         File root = new File(getFilesDir(), "fonts");
-        File[] files = root.listFiles();
+        File[] files = game.remote ? null : root.listFiles();
         ArrayList<String> fontValues = new ArrayList<>();
         ArrayList<String> labels = new ArrayList<>();
         labels.add(nativeFont != null ? tr("M+ 1c Heavy (Game default)", "M+ 1c Heavy (Bawaan game)", "M+ 1c Heavy（標準フォント）") :
@@ -3913,13 +4138,13 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                     } else {
                         game.font = fontValues.get(which - 2);
                     }
-                    persistLibrary();
+                    persistGameSettings(game);
                     d.dismiss();
                     notifyUser(tr("Font saved. Reopen the game to apply it.", "Font tersimpan. Buka ulang game untuk menerapkannya.", "フォントを保存しました。ゲームを再起動すると適用されます。"));
                 }).setNegativeButton(tr("Cancel", "Batal", "キャンセル"), null).show();
     }
     private void removeGame(GameLibrary.Entry game) {
-        if (game == null) return;
+        if (game == null || game.remote) return;
         File importRoot = importBase();
         boolean isImported = false;
         try {
@@ -3992,7 +4217,40 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         showLibrary();
         notifyUser(tr("Removed from library.", "Dihapus dari koleksi.", "ライブラリから削除しました。"));
     }
+    private void showRemoteSaves(GameLibrary.Entry game) {
+        String title = tr("Remote Play saves", "Simpanan Remote Play", "リモートプレイのセーブ");
+        boolean available = SaveArchive.hasRemoteSaves(privateSaves(game, game.language), game.profile());
+        String message = tr(
+                "Saves and quick saves stay on this phone, separate from local games and PC saves. Reconnect with the same account, game and language to continue.",
+                "Save dan Quick Save tetap di HP ini, terpisah dari game lokal dan save PC. Sambungkan kembali dengan akun, game, dan bahasa yang sama untuk melanjutkan.",
+                "セーブとクイックセーブは、端末内のゲームやPCのセーブと分けてこの端末に保存されます。同じアカウント、ゲーム、言語で再接続すると続きから遊べます。");
+        if (!available) message += "\n\n" + tr("No saves to export yet. Save in the game or restore a ZIP backup.",
+                "Belum ada simpanan untuk diekspor. Simpan progres di dalam game atau pulihkan cadangan ZIP.",
+                "保存できるデータがありません。ゲーム内でセーブするか、ZIPから復元してください。");
+        AlertDialog.Builder menu = dialog().setTitle(title + " · " + contentName(game, game.language)).setMessage(message)
+                .setNeutralButton(tr("Restore ZIP", "Pulihkan ZIP", "ZIPから復元"), (d, w) -> confirmRemoteRestore(game))
+                .setNegativeButton(android.R.string.cancel, null);
+        if (available) menu.setPositiveButton(tr("Export ZIP", "Ekspor ZIP", "ZIPに保存"), (d, w) -> pickSaveExport(game, true));
+        settingsDialog = menu.show();
+    }
+
+    private void confirmRemoteRestore(GameLibrary.Entry game) {
+        if (library.pcIndex(game) < 0) return;
+        settingsDialog = dialog().setTitle(displayTitle(game) + " · " + contentName(game, game.language))
+                .setMessage(tr("Choose a Remote Play backup for this account, game and language. Restoring replaces files with matching names on this phone. Export a backup first to keep your current progress.",
+                        "Pilih cadangan Remote Play untuk akun, game, dan bahasa ini. Pemulihan menimpa berkas bernama sama di HP. Ekspor cadangan dulu untuk menyimpan progres saat ini.",
+                        "同じアカウント、ゲーム、言語のリモートプレイ用バックアップを選択してください。この端末の同名ファイルを上書きします。現在の進行状況を残すには先にエクスポートしてください。"))
+                .setPositiveButton(tr("Choose ZIP", "Pilih ZIP", "ZIPを選択"), (d, w) -> {
+                    if (library.pcIndex(game) < 0) return;
+                    documentGame = game;
+                    documentLanguage = game.language;
+                    pickDocument(IMPORT_SAVES, "application/zip", null);
+                }).setNegativeButton(android.R.string.cancel, null).show();
+        trackRemoteSettings(settingsDialog);
+    }
+
     private void confirmImport(GameLibrary.Entry game) {
+        if (game.remote) { confirmRemoteRestore(game); return; }
         String[] options = new String[]{
             tr("Choose Folder / Directory (Folder Picker)", "Pilih Folder / Direktori (Folder Picker)", "フォルダーを選択（SAF）"),
             tr("Choose ZIP Archive (.zip)", "Pilih Berkas Arsip ZIP (.zip)", "ZIPアーカイブを選択 (.zip)")
@@ -4043,15 +4301,20 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         ArisaUi.LimitedScroll scroll = new ArisaUi.LimitedScroll(this); scroll.addView(body);
         settingsDialog = dialog().setTitle(tr("Export saves", "Ekspor simpanan", "セーブをエクスポート"))
                 .setView(scroll)
-                .setPositiveButton(tr("Export", "Ekspor", "エクスポート"), (d, w) -> {
-                    documentGame = game; documentLanguage = game.language;
-                    exportIncludeCompanions = options.getCheckedRadioButtonId() == full.getId();
-                    String safeTitle = (game.title != null && !game.title.isEmpty())
-                            ? game.title.replaceAll("[^a-zA-Z0-9_.-]", "_") : "Arisa32";
-                    String mode = exportIncludeCompanions ? "with_arisa" : "without_arisa";
-                    pickDocument(EXPORT_SAVES, "application/zip", safeTitle + "_" + game.language + "_saves_" + mode + ".zip");
-                })
+                .setPositiveButton(tr("Export", "Ekspor", "エクスポート"),
+                        (d, w) -> pickSaveExport(game, options.getCheckedRadioButtonId() == full.getId()))
                 .setNegativeButton(tr("Cancel", "Batal", "キャンセル"), null).show();
+    }
+    private void pickSaveExport(GameLibrary.Entry game, boolean includeCompanions) {
+        if (game.remote && library.pcIndex(game) < 0) return;
+        documentGame = game;
+        documentLanguage = game.language;
+        exportIncludeCompanions = includeCompanions;
+        String safeTitle = (game.title != null && !game.title.isEmpty())
+                ? game.title.replaceAll("[^a-zA-Z0-9_.-]", "_") : "Arisa32";
+        String mode = includeCompanions ? "with_arisa" : "without_arisa";
+        if (game.remote) mode = "remote_play";
+        pickDocument(EXPORT_SAVES, "application/zip", safeTitle + "_" + game.language + "_saves_" + mode + ".zip");
     }
     private void pickTree(int request) {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
@@ -4084,6 +4347,13 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     private void showFileError(Exception error) {
         String title = tr("Operation failed", "Operasi gagal", "操作に失敗しました");
         String message = error.getMessage() == null ? error.toString() : error.getMessage();
+        if (error instanceof SaveArchive.RemoteBackupMismatch mismatch) {
+            message = mismatch.localTarget
+                    ? tr(message, "Pulihkan cadangan ini lewat kartu Remote Play untuk game yang sama.",
+                            "このゲームのリモートプレイのカードからバックアップを復元してください。")
+                    : tr(message, "Pilih cadangan Remote Play yang lengkap untuk akun, game, dan bahasa ini.",
+                    "このアカウント、ゲーム、言語に一致するリモートプレイの完全なバックアップを選択してください。");
+        }
         if (error instanceof GameLibrary.UnsupportedEngineException) {
             String game = ((GameLibrary.UnsupportedEngineException) error).title;
             title = tr("Unsupported game engine", "Engine game tidak didukung", "非対応のゲームエンジン");
@@ -4287,6 +4557,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     }
 
     private void handleGameFolderResult(Uri uri, boolean isOverlay, GameLibrary.Entry game) {
+        if (isOverlay && game != null && game.remote) return;
         String overlay = isOverlay ? pendingOverlayLanguage : null;
         if (overlay != null && game == null) {
             notifyUser("Select the game again before importing a pack.");
@@ -4369,7 +4640,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     }
 
     private void handleFontResult(Uri uri, GameLibrary.Entry game) {
-        if (game == null) {
+        if (game == null || game.remote) {
             notifyUser("Select the game again before importing or exporting.");
             return;
         }
@@ -4378,8 +4649,10 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     }
 
     private void handleSaveTransferResult(int request, Uri uri, GameLibrary.Entry game) {
-        if (game == null) {
-            notifyUser("Select the game again before importing or exporting.");
+        if (game == null || (game.remote && (library.pcIndex(game) < 0 || !game.language.equals(documentLanguage)
+                || request == IMPORT_SAVES_TREE || bridge == null || !bridge.accountCurrent()))) {
+            notifyUser(tr("Select the game again before importing or exporting.",
+                    "Pilih kembali game sebelum mengimpor atau mengekspor.", "インポートまたはエクスポートの前にゲームを選び直してください。"));
             return;
         }
         String language = documentLanguage;
@@ -4495,6 +4768,10 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         cursorWindowFocused = hasWindowFocus();
         applyFullscreen();
         if (updateUi != null) updateUi.resume();
+        if (library != null && library.pcConnected() && bridge != null && !bridge.accountCurrent()) {
+            bridgeDisconnected(bridge, true);
+        }
+        if (bridge != null && library != null && library.pcConnected()) bridge.checkConnection();
         if (inLibrary && cloudSaveUi != null) cloudSaveUi.onLibraryResumed();
         if (navigation != null) navigation.setActive(hasWindowFocus());
         if (moviePlaying) {
@@ -4547,7 +4824,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
             }
         }
         stopRendering();
-        if (retainSession && initialized && dc4SaveLoadAllowed() && !inLibrary && selected != null && pauseCheckpoint != null
+        if (retainSession && initialized && dc4SaveLoadAllowed() && !inLibrary && selected != null && !selected.remote && pauseCheckpoint != null
                 && new File(pauseCheckpoint).isFile()) {
             preferences.edit().putString("pausedGame", selected.id)
                     .putString("pausedLanguage", selected.language).commit();
@@ -4571,9 +4848,11 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         if (cloudSaveUi != null) cloudSaveUi.dispose();
         if (updateOffer != null) updateOffer.dismiss();
         if (navigation != null) navigation.dispose();
+        if (bridge != null) bridge.endPlayback();
         stopRendering();
         stopMovie();
         if (initialized) dc4Quit();
+        closeBridge();
         initialized = false;
         destroyed = true;
         if (importCancelled != null) importCancelled.set(true);

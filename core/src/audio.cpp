@@ -1,4 +1,5 @@
 #include "arisa32/audio.h"
+#include "arisa32/asset_input.h"
 #include "arisa32/xpcm.h"
 #include "arisa32/resource.h"
 #include "circus_vq.h"
@@ -156,6 +157,15 @@ bool AudioEngine::init() {
     return true;
 }
 void AudioEngine::shutdown() {
+    if (replay_worker_.joinable()) {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            replay_shutdown_ = true;
+            cancel_replay_locked();
+        }
+        replay_changed_.notify_one();
+        replay_worker_.join();
+    }
     if (device_) {
         auto* device = static_cast<ma_device*>(device_);
         ma_device_uninit(device);
@@ -169,8 +179,103 @@ void AudioEngine::data_callback(ma_device* device, void* out, const void*, unsig
     static_cast<AudioEngine*>(device->pUserData)->render_pcm(static_cast<int16_t*>(out), frames);
 }
 
+struct AudioEngine::ReplayRequest {
+    AssetInput input;
+    size_t bytes;
+    AudioPlayback options;
+    double position = 0;
+    bool fraction = false;
+    ReplayRequest(const std::filesystem::path& path, size_t size, AudioPlayback playback)
+        : input(path, std::ios::binary, AssetInput::Use::MusicReplay), bytes(size), options(playback) {}
+};
+
+bool AudioEngine::play_replay_file(const std::string& path, const AudioPlayback& options, bool fade_previous) {
+    const auto resolved = std::filesystem::u8path(resolve_asset(path));
+    if (!bridge_path(resolved)) {
+        if (fade_previous) fade_out_bgm();
+        return play_file(0, path, options);
+    }
+    // Resolve the patch and capture its mount on the engine thread.
+    std::error_code error;
+    const auto size = asset_length(resolved, error);
+    if (error || !size || size > 128ull * 1024 * 1024) { cancel_replay(); return false; }
+    auto next = std::make_shared<ReplayRequest>(resolved, size_t(size), options);
+    if (!next->input) { cancel_replay(); return false; }
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!replay_worker_.joinable()) {
+            replay_shutdown_ = false;
+            replay_worker_ = std::thread(&AudioEngine::load_replays, this);
+        }
+        replay_failure_ = false;
+        replay_ = std::move(next);
+    }
+    replay_changed_.notify_one();
+    return true;
+}
+
+void AudioEngine::load_replays() {
+    for (;;) {
+        std::shared_ptr<ReplayRequest> job;
+        {
+            std::unique_lock<std::mutex> lock(mutex_);
+            replay_changed_.wait(lock, [this] { return replay_shutdown_ || replay_; });
+            if (replay_shutdown_) return;
+            job = replay_;
+        }
+        std::vector<uint8_t> bytes(job->bytes);
+        size_t offset = 0;
+        while (offset < job->bytes) {
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (job != replay_) break;
+            }
+            size_t count = std::min(bridge_block_bytes, job->bytes - offset);
+            if (!job->input.read(reinterpret_cast<char*>(bytes.data() + offset), count)) break;
+            offset += count;
+        }
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (replay_ != job) continue;
+        }
+        std::vector<int16_t> pcm;
+        uint32_t rate;
+        uint16_t channels;
+        if (offset == job->bytes && decode_xpcm_pcm(bytes.data(), bytes.size(), &pcm, &rate, &channels) &&
+            publish_pcm(0, std::move(pcm), rate, channels, job->options, job.get())) continue;
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (job == replay_) {
+            replay_.reset();
+            replay_failure_ = true;
+        }
+    }
+}
+
+void AudioEngine::cancel_replay_locked() {
+    replay_.reset();
+    replay_failure_ = false;
+}
+void AudioEngine::cancel_replay() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    cancel_replay_locked();
+}
+bool AudioEngine::replay_pending() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return bool(replay_);
+}
+bool AudioEngine::take_replay_failure() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    bool failed = replay_failure_;
+    replay_failure_ = false;
+    return failed;
+}
+
 bool AudioEngine::play_pcm(int channel, std::vector<int16_t> pcm, uint32_t rate,
                            uint16_t channels, const AudioPlayback& options) {
+    return publish_pcm(channel, std::move(pcm), rate, channels, options, nullptr);
+}
+bool AudioEngine::publish_pcm(int channel, std::vector<int16_t> pcm, uint32_t rate,
+                              uint16_t channels, const AudioPlayback& options, const ReplayRequest* replay) {
     if (!valid_channel(channel) || !rate || (channels != 1 && channels != 2) ||
         pcm.empty() || pcm.size() % channels) return false;
     if (channels == 1) {
@@ -192,6 +297,21 @@ bool AudioEngine::play_pcm(int channel, std::vector<int16_t> pcm, uint32_t rate,
         // Allocate/decode before the callback lock; destroy old PCM after it.
         // The callback never clears or resizes PCM vectors.
         std::lock_guard<std::mutex> lock(mutex_);
+        if (replay && replay_.get() != replay) return false;
+        if (replay) {
+            double pos = replay->position * (replay->fraction ? double(replacement.end) : 1.0);
+            if (pos < replacement.end) replacement.position = pos;
+            else if (replacement.loop) replacement.position = double(replacement.loop_start);
+            else if (pos == replacement.end) replacement.playing = false;
+            if (channels_[0].playing && replacement.playing) {
+                std::swap(channels_[0], channels_[1]);
+                crossfade_ = kCrossfade;
+            }
+        }
+        if (!channel) {
+            cancel_replay_locked();
+            if (!replay && crossfade_) { channels_[1].playing = false; crossfade_ = 0; }
+        }
         replacement.volume = group_volume_[group_for(channel)];
         replacement.pan = group_pan_[group_for(channel)];
         std::swap(channels_[channel], replacement);
@@ -217,6 +337,8 @@ bool AudioEngine::play_bgm_file(const std::string& path, size_t start, size_t en
 void AudioEngine::stop_bgm() { stop_group(AudioGroup::Bgm); }
 void AudioEngine::fade_out_bgm(uint32_t fade_ms) {
     std::lock_guard<std::mutex> lock(mutex_);
+    cancel_replay_locked();
+    crossfade_ = 0;
     if (!channels_[0].playing) return;
     std::swap(channels_[0], channels_[1]);
     channels_[0].playing = false;
@@ -238,11 +360,12 @@ int AudioEngine::free_channel(AudioGroup group) const {
 bool AudioEngine::channel_playing(int channel) const {
     if (!valid_channel(channel)) return false;
     std::lock_guard<std::mutex> lock(mutex_);
-    return channels_[channel].playing;
+    return (channel == 0 && replay_) || channels_[channel].playing;
 }
 bool AudioEngine::group_playing(AudioGroup group) const {
     if (!valid_group(group)) return false;
     std::lock_guard<std::mutex> lock(mutex_);
+    if (group == AudioGroup::Bgm && replay_) return true;
     for (int i = 0; i < 12; ++i)
         if (group_for(i) == int(group) && channels_[i].playing) return true;
     return false;
@@ -250,11 +373,17 @@ bool AudioEngine::group_playing(AudioGroup group) const {
 double AudioEngine::channel_position(int channel) const {
     if (!valid_channel(channel)) return -1;
     std::lock_guard<std::mutex> lock(mutex_);
+    if (channel == 0 && replay_) return replay_->fraction ? 0 : replay_->position;
     return channels_[channel].position;
 }
 bool AudioEngine::seek_channel(int channel, double source_frame) {
     if (!valid_channel(channel) || !std::isfinite(source_frame) || source_frame < 0) return false;
     std::lock_guard<std::mutex> lock(mutex_);
+    if (!channel && replay_) {
+        replay_->position = source_frame;
+        replay_->fraction = false;
+        return true;
+    }
     Channel& sound = channels_[channel];
     if (sound.pcm.empty() || source_frame > double(sound.end) ||
         (sound.loop && source_frame == double(sound.end))) return false;
@@ -265,6 +394,11 @@ bool AudioEngine::seek_channel(int channel, double source_frame) {
 bool AudioEngine::seek_channel_fraction(int channel, double fraction) {
     if (!valid_channel(channel) || !std::isfinite(fraction) || fraction < 0 || fraction > 1) return false;
     std::lock_guard<std::mutex> lock(mutex_);
+    if (!channel && replay_) {
+        replay_->position = fraction;
+        replay_->fraction = true;
+        return true;
+    }
     auto& sound = channels_[channel];
     if (sound.pcm.empty()) return false;
     sound.position = fraction * sound.end;
@@ -292,6 +426,7 @@ bool AudioEngine::seek_channel_seconds(int channel, double seconds) {
 double AudioEngine::channel_fraction(int channel) const {
     if (!valid_channel(channel)) return 0;
     std::lock_guard<std::mutex> lock(mutex_);
+    if (!channel && replay_) return replay_->fraction ? replay_->position : 0;
     const auto& sound = channels_[channel];
     return sound.end ? sound.position / double(sound.end) : 0;
 }
@@ -359,6 +494,8 @@ bool AudioEngine::restore_channels(std::vector<AudioPreparedChannel> prepared,
     }
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        cancel_replay_locked();
+        crossfade_ = 0;
         channels_.swap(replacement.channels_);
         group_volume_.swap(replacement.group_volume_);
         group_pan_.swap(replacement.group_pan_);
@@ -369,6 +506,9 @@ bool AudioEngine::restore_channels(std::vector<AudioPreparedChannel> prepared,
 void AudioEngine::adopt_channels_from(AudioEngine& source) {
     if (&source == this) return;
     std::scoped_lock lock(mutex_, source.mutex_);
+    cancel_replay_locked();
+    source.cancel_replay_locked();
+    std::swap(crossfade_, source.crossfade_);
     channels_.swap(source.channels_);
     // Channel volume is a user control, not part of the saved playback state.
     for (size_t i = 0; i < channels_.size(); ++i)
@@ -377,6 +517,10 @@ void AudioEngine::adopt_channels_from(AudioEngine& source) {
     group_pan_.swap(source.group_pan_);
 }
 void AudioEngine::stop_channel_locked(int channel, uint32_t fade_ms) {
+    if (!channel) {
+        cancel_replay_locked();
+        if (crossfade_) { channels_[1].playing = false; crossfade_ = 0; }
+    }
     Channel& sound = channels_[channel];
     if (!fade_ms) sound.playing = false;
     else if (sound.playing) {
@@ -398,6 +542,8 @@ void AudioEngine::stop_group(AudioGroup group, uint32_t fade_ms) {
 }
 void AudioEngine::stop_all() {
     std::lock_guard<std::mutex> lock(mutex_);
+    cancel_replay_locked();
+    crossfade_ = 0;
     for (Channel& sound : channels_) sound.playing = false;
 }
 void AudioEngine::set_group_volume(AudioGroup group, int percent, uint32_t fade_ms) {
@@ -543,7 +689,13 @@ void AudioEngine::render_pcm(int16_t* stereo, size_t frames) {
             double fraction = sound.position - double(at);
             double volume = gain(sound.volume.value) * master_percent_ * user_percent_[group_for(int(channel))] / 10000.0;
             volume *= sound.user_percent / 100.0;
-            if (channel < 2) volume *= duck_gain_;
+            if (channel < 2) {
+                volume *= duck_gain_;
+                if (crossfade_) {
+                    const double tail = double(crossfade_) / kCrossfade;
+                    volume *= channel == 1 ? tail : 1.0 - tail;
+                }
+            }
             double pan = sound.pan.value / 100.0;
             double l = sound.pcm[at * 2] * (1 - fraction) + sound.pcm[next * 2] * fraction;
             double r = sound.pcm[at * 2 + 1] * (1 - fraction) + sound.pcm[next * 2 + 1] * fraction;
@@ -562,6 +714,7 @@ void AudioEngine::render_pcm(int16_t* stereo, size_t frames) {
         }
         stereo[2 * frame] = int16_t(std::clamp(std::lround(left), -32768L, 32767L));
         stereo[2 * frame + 1] = int16_t(std::clamp(std::lround(right), -32768L, 32767L));
+        if (crossfade_ && !--crossfade_) channels_[1].playing = false;
         for (Ramp& pan : group_pan_) pan.advance();
         for (Ramp& volume : group_volume_) volume.advance();
     }

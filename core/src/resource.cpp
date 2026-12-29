@@ -1,4 +1,5 @@
 #include "arisa32/resource.h"
+#include "arisa32/asset_input.h"
 #include "arisa32/mesopcode.h"
 #include <algorithm>
 #include <cstdint>
@@ -29,6 +30,12 @@ fs::path absolute_path(std::string path) {
     return (error ? fs::u8path(path) : absolute).lexically_normal();
 }
 fs::path case_path(fs::path root, const fs::path& relative) {
+    if (bridge_path(root)) {
+        if (relative.has_root_path()) return {};
+        for (const auto& part : relative) if (part == "..") return {};
+        const auto target = (root / relative).lexically_normal();
+        return asset_file(target) || bridge_directory(target) ? target : fs::path();
+    }
     std::error_code error;
     for (const auto& part : relative) {
         if (part == ".") continue;
@@ -47,7 +54,7 @@ fs::path case_path(fs::path root, const fs::path& relative) {
     return root;
 }
 uint32_t modern_mes_version(const fs::path& file) {
-    std::ifstream in(file, std::ios::binary | std::ios::ate);
+    AssetInput in(file, std::ios::binary | std::ios::ate);
     if (!in || in.tellg() < 7) return 0;
     const auto size = in.tellg();
     in.seekg(0);
@@ -66,6 +73,8 @@ bool dalsegno_overlay_matches(const fs::path& overlay, uint32_t version) {
     if (!version || overlay.empty()) return true;
     const auto mes = case_path(overlay, "MES");
     if (mes.empty()) return true;
+    // Bridge checks the pack while indexing. resolve_asset checks each requested MES again.
+    if (bridge_path(mes)) return bridge_directory(mes);
     std::error_code error;
     for (fs::recursive_directory_iterator it(mes, error), end; !error && it != end; it.increment(error)) {
         const auto& path = it->path();
@@ -218,7 +227,9 @@ bool configure_resources(const std::string& base, const std::string& overlay,
     init_builtin_ui_translations();
     if (!overlay_root.empty()) {
         std::string ov = folded(overlay);
-        if (ov.find("indonesian") != std::string::npos || ov.find("id_data") != std::string::npos ||
+        if (folded(overlay_root.filename().u8string()) == "jp_data") {
+            current_language = Language::Japanese;
+        } else if (ov.find("indonesian") != std::string::npos || ov.find("id_data") != std::string::npos ||
             ov.find("/id") != std::string::npos || ov.find("\\id") != std::string::npos) {
             current_language = Language::Indonesian;
         } else if (ov.find("english") != std::string::npos || ov.find("eng_data") != std::string::npos ||
@@ -263,8 +274,7 @@ std::string resolve_asset(const std::string& requested) {
             }
             if (!skip_overlay) {
                 const auto translated = case_path(overlay_root, relative);
-                std::error_code error;
-                if (!translated.empty() && fs::is_regular_file(translated, error) &&
+                if (!translated.empty() && asset_file(translated) &&
                     (category != "mes" || !overlay_dalsegno_version ||
                      modern_mes_version(translated) == overlay_dalsegno_version)) {
                     const auto text = translated.u8string();
@@ -280,22 +290,21 @@ std::string resolve_asset(const std::string& requested) {
         if (!found.empty()) result = found;
     }
     const auto text = result.u8string();
-    std::error_code error;
-    if (fs::is_regular_file(result, error)) resolutions[requested] = text;
+    if (asset_file(result)) resolutions[requested] = text;
     return text;
 }
 
 bool asset_exists(const std::string& path) {
-    std::error_code error;
-    return std::filesystem::is_regular_file(std::filesystem::u8path(resolve_asset(path)), error);
+    return asset_file(std::filesystem::u8path(resolve_asset(path)));
 }
 bool read_asset(const std::string& path, std::vector<uint8_t>* bytes) {
     bytes->clear();
     const auto resolved = fs::u8path(resolve_asset(path));
     std::error_code error;
-    const auto size = fs::file_size(resolved, error);
+    const auto size = asset_length(resolved, error);
+    if (bridge_path(resolved) && size > 128ull * 1024 * 1024) return false;
     if (error || size > bytes->max_size() || size > uintmax_t(std::numeric_limits<std::streamsize>::max())) return false;
-    std::ifstream in(resolved, std::ios::binary);
+    AssetInput in(resolved);
     if (!in) return false;
     bytes->resize(static_cast<size_t>(size));
     if (size == 0 || in.read(reinterpret_cast<char*>(bytes->data()), static_cast<std::streamsize>(size))) return true;
@@ -445,7 +454,7 @@ bool is_dc4_or_dc4ph_game(const std::string& data_dir) {
         "/MES/dc4_sen20181213b.mes", "/mes/dc4_sen20181213b.mes",
         "/MES/dc4_asu20190506c.mes", "/mes/dc4_asu20190506c.mes"
     }) {
-        if (fs::exists(fs::u8path(data_dir + cand), ec)) return true;
+        if (asset_file(fs::u8path(data_dir + cand))) return true;
     }
     fs::path parent = fs::u8path(data_dir).parent_path();
     if (fs::exists(parent / "DC4PHDL.exe", ec) ||
@@ -460,14 +469,12 @@ bool is_dc2pc_game(const std::string& data_dir) {
     if (data_dir.empty()) return false;
     const auto mes = case_path(absolute_path(data_dir), "MES");
     if (mes.empty()) return false;
-    std::error_code ec;
     // Aisia and Erika have dedicated endings in Plus Communication.
-    return fs::is_regular_file(case_path(mes, "ed_ais.mes"), ec) &&
-           fs::is_regular_file(case_path(mes, "ed_erk.mes"), ec);
+    return asset_file(case_path(mes, "ed_ais.mes")) && asset_file(case_path(mes, "ed_erk.mes"));
 }
 
 static bool has_classic_mes_version(const fs::path& script, uint16_t expected) {
-    std::ifstream in(script, std::ios::binary | std::ios::ate);
+    AssetInput in(script, std::ios::binary | std::ios::ate);
     if (!in || in.tellg() < 8) return false;
     const auto size = in.tellg();
     in.seekg(0);
@@ -514,9 +521,7 @@ bool is_dc2fl_game(const std::string& data_dir) {
     if (data_dir.empty()) return false;
     const auto mes = case_path(absolute_path(data_dir), "MES");
     if (mes.empty()) return false;
-    std::error_code ec;
-    if (!fs::is_regular_file(case_path(mes, "sce_sel.mes"), ec) ||
-        !fs::is_regular_file(case_path(mes, "sce_sel01.mes"), ec))
+    if (!asset_file(case_path(mes, "sce_sel.mes")) || !asset_file(case_path(mes, "sce_sel01.mes")))
         return false;
     return has_classic_mes_version(case_path(mes, "main.mes"), 0x9C69);
 }
@@ -525,11 +530,9 @@ bool is_dc2sc_game(const std::string& data_dir) {
     if (data_dir.empty()) return false;
     const auto mes = case_path(absolute_path(data_dir), "MES");
     if (mes.empty()) return false;
-    std::error_code ec;
-    if (!fs::is_regular_file(case_path(mes, "story_select.mes"), ec) ||
-        !fs::is_regular_file(case_path(mes, "scr_bgm.mes"), ec))
+    if (!asset_file(case_path(mes, "story_select.mes")) || !asset_file(case_path(mes, "scr_bgm.mes")))
         return false;
-    std::ifstream in(case_path(mes, "title_01.mes"), std::ios::binary | std::ios::ate);
+    AssetInput in(case_path(mes, "title_01.mes"), std::ios::binary | std::ios::ate);
     if (!in || in.tellg() < 8) return false;
     const auto size = in.tellg();
     in.seekg(0);
@@ -545,21 +548,31 @@ bool is_dc2sc_game(const std::string& data_dir) {
            version[0] == 0x69 && version[1] == 0x3B;
 }
 
-static bool has_dalsegno_in_future_files(const fs::path& root, const fs::path& mes) {
-    const auto has_dsif_file = [](const fs::path& dir, const char* expected_ext) {
-        std::error_code ec;
-        for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
-            const auto name = folded(it->path().filename().u8string());
-            if (name.rfind("dsif", 0) != 0 && name.rfind("ds_if", 0) != 0) continue;
-            const auto ext = folded(it->path().extension().u8string());
-            std::error_code status_error;
-            if (ext == expected_ext && it->is_regular_file(status_error)) return true;
+static bool has_prefixed_file(const fs::path& dir, const char* prefix, const char* expected_ext) {
+    if (bridge_path(dir)) {
+        for (const auto& item : bridge_children(dir)) {
+            if (item.filename().u8string().rfind(prefix, 0) == 0 && item.extension() == expected_ext) return true;
         }
         return false;
+    }
+    std::error_code ec;
+    const size_t prefix_len = std::strlen(prefix);
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        const auto name = folded(it->path().filename().u8string());
+        if (name.size() < prefix_len || name.compare(0, prefix_len, prefix) != 0) continue;
+        const auto ext = folded(it->path().extension().u8string());
+        std::error_code status_error;
+        if (ext == expected_ext && it->is_regular_file(status_error)) return true;
+    }
+    return false;
+}
+
+static bool has_dalsegno_in_future_files(const fs::path& root, const fs::path& mes) {
+    const auto has_dsif_file = [](const fs::path& dir, const char* ext) {
+        return has_prefixed_file(dir, "dsif", ext) || has_prefixed_file(dir, "ds_if", ext);
     };
     if (has_dsif_file(mes, ".mes") || has_dsif_file(root, ".exe")) return true;
-    if (folded(root.filename().u8string()) == "advdata" && has_dsif_file(root.parent_path(), ".exe")) return true;
-    return false;
+    return folded(root.filename().u8string()) == "advdata" && has_dsif_file(root.parent_path(), ".exe");
 }
 
 uint32_t dalsegno_game_version(const std::string& data_dir) {
@@ -583,19 +596,6 @@ bool is_dalsegno_in_future_game(const std::string& data_dir) {
 
 bool is_dalsegno_game(const std::string& data_dir) {
     return is_dalsegno_base_version(dalsegno_game_version(data_dir));
-}
-
-static bool has_prefixed_file(const fs::path& dir, const char* prefix, const char* expected_ext) {
-    std::error_code ec;
-    const size_t prefix_len = std::strlen(prefix);
-    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
-        const auto name = folded(it->path().filename().u8string());
-        if (name.size() < prefix_len || name.compare(0, prefix_len, prefix) != 0) continue;
-        const auto ext = folded(it->path().extension().u8string());
-        std::error_code status_error;
-        if (ext == expected_ext && it->is_regular_file(status_error)) return true;
-    }
-    return false;
 }
 
 uint32_t dc3_game_version(const std::string& data_dir) {

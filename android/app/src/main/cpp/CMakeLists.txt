@@ -41,6 +41,8 @@ set(DC4_CORE_SRC
     ${DC4_CORE}/src/save_screen.cpp
     ${DC4_CORE}/src/scenario_titles.cpp
     ${DC4_CORE}/src/resource.cpp
+    ${DC4_CORE}/src/asset_input.cpp
+    bridge_jni.cpp
     ${DC4_CORE}/src/system_menu.cpp
     ${DC4_CORE}/src/movie_ffmpeg.cpp
     ${DC4_CORE}/src/movie_resource.cpp

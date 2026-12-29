@@ -2,6 +2,7 @@
 #include "arisa32/movie.h"
 #include "arisa32/audio.h"
 #include "arisa32/resource.h"
+#include "arisa32/asset_input.h"
 #include "movie_audio_queue.h"
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -46,6 +47,36 @@ std::string ff_error(int code) {
 }
 struct MoviePlayer::Impl {
     AVFormatContext* format = nullptr;
+    AVIOContext* io = nullptr;
+    std::unique_ptr<AssetInput> input;
+    int64_t input_size = 0;
+    static int read_packet(void* opaque, uint8_t* dst, int count) {
+        auto& stream = *static_cast<Impl*>(opaque)->input;
+        stream.read(reinterpret_cast<char*>(dst), count);
+        return stream.gcount() ? int(stream.gcount()) : AVERROR_EOF;
+    }
+    static int64_t seek_packet(void* opaque, int64_t offset, int whence) {
+        auto* self = static_cast<Impl*>(opaque);
+        whence &= ~AVSEEK_FORCE;
+        if (whence == AVSEEK_SIZE) return self->input_size;
+        if (whence != SEEK_SET && whence != SEEK_CUR && whence != SEEK_END) return AVERROR(EINVAL);
+        auto& stream = *self->input;
+        stream.clear();
+        stream.seekg(offset, whence == SEEK_SET ? std::ios::beg : whence == SEEK_CUR ? std::ios::cur : std::ios::end);
+        return stream ? int64_t(stream.tellg()) : AVERROR(EIO);
+    }
+    bool attach_bridge(const std::string& path, int64_t length) {
+        input = std::make_unique<AssetInput>(path, std::ios::binary, AssetInput::Use::Movie);
+        if (!*input) return false;
+        input_size = length;
+        auto* buffer = static_cast<uint8_t*>(av_malloc(65536));
+        if (!buffer) return false;
+        io = avio_alloc_context(buffer, 65536, 0, this, read_packet, nullptr, seek_packet);
+        if (!io) { av_free(buffer); return false; }
+        format->pb = io;
+        format->flags |= AVFMT_FLAG_CUSTOM_IO;
+        return true;
+    }
     AVCodecContext* video = nullptr;
     AVCodecContext* sound = nullptr;
     AVPacket* packet = nullptr;
@@ -90,6 +121,7 @@ struct MoviePlayer::Impl {
         avcodec_free_context(&video);
         avcodec_free_context(&sound);
         avformat_close_input(&format);
+        if (io) { av_freep(&io->buffer); avio_context_free(&io); }
     }
     bool fail(const std::string& reason) { failure = reason; done = true; return false; }
     bool open_codec(int index, AVCodecContext** context) {
@@ -383,15 +415,16 @@ bool MoviePlayer::open_file_backend(const std::string& path, AudioEngine* audio,
         return false;
     };
     std::error_code ec;
-    const auto length = std::filesystem::file_size(path, ec);
+    const auto length = asset_length(path, ec);
     if (ec || length < 32 || length > 2048ull * 1024 * 1024)
         return fail("movie is missing, empty, or too large");
     impl_->format = avformat_alloc_context();
     if (!impl_->format) return fail("cannot allocate movie demuxer");
+    if (bridge_path(path) && !impl_->attach_bridge(path, int64_t(length))) return fail("cannot read bridge movie");
     impl_->format->probesize = 2 * 1024 * 1024;
     impl_->format->max_analyze_duration = 5 * AV_TIME_BASE;
     AVDictionary* options = nullptr;
-    av_dict_set(&options, "protocol_whitelist", "file", 0);
+    av_dict_set(&options, "protocol_whitelist", impl_->io ? "" : "file", 0);
     av_dict_set(&options, "format_whitelist", "asf,mpeg,mpegts,mpegvideo,mov,avi,matroska,webm,ogg", 0);
     int result = avformat_open_input(&impl_->format, path.c_str(), nullptr, &options);
     av_dict_free(&options);
@@ -454,10 +487,9 @@ bool MoviePlayer::open(const std::string& data_dir, const std::string& name, Aud
         return false;
     }
     if (!p.has_extension()) relative += ".mpg";
-    std::error_code ec;
     for (const auto& directory : {data_dir + "/MOVIE/", data_dir + "/movie/", data_dir + "/AdvData/MOVIE/", data_dir + "/"}) {
         const auto path = resolve_asset(directory + relative);
-        if (std::filesystem::is_regular_file(path, ec)) return open_file(path, audio, error);
+        if (asset_file(path)) return open_file(path, audio, error);
     }
     if (error) *error = "movie resource not found: " + name;
     return false;

@@ -1,5 +1,6 @@
 #include "arisa32/scene.h"
 #include "arisa32/resource.h"
+#include "arisa32/asset_input.h"
 
 #include <algorithm>
 #include <array>
@@ -34,7 +35,7 @@ uint32_t u32(const uint8_t* bytes) {
            uint32_t(bytes[2]) << 16 | uint32_t(bytes[3]) << 24;
 }
 
-bool read_at(std::ifstream& file, uint32_t offset, uint8_t* bytes, size_t count) {
+bool read_at(std::istream& file, uint32_t offset, uint8_t* bytes, size_t count) {
     file.seekg(offset);
     return bool(file.read(reinterpret_cast<char*>(bytes), std::streamsize(count)));
 }
@@ -76,8 +77,8 @@ bool SceneRunner::EndingArchive::open(const std::string& name, size_t max_entrie
     path = dc4::resolve_asset(name);
     entries.clear();
     std::error_code ec;
-    const auto length = std::filesystem::file_size(path, ec);
-    std::ifstream file(path, std::ios::binary);
+    const auto length = dc4::asset_length(path, ec);
+    dc4::AssetInput file(path, std::ios::binary);
     const auto fail = [&] {
         *error = "missing or invalid DC2DM ending archive: " + name;
         entries.clear();
@@ -103,7 +104,7 @@ bool SceneRunner::EndingArchive::open(const std::string& name, size_t max_entrie
 bool SceneRunner::EndingArchive::decode(size_t index, Image* image, std::string* error) const {
     if (index >= entries.size()) return false;
     const auto [offset, size] = entries[index];
-    std::ifstream file(path, std::ios::binary);
+    dc4::AssetInput file(path, std::ios::binary);
     std::vector<uint8_t> bytes(size);
     dc4::CrxInfo info;
     if (!read_at(file, offset, bytes.data(), size)) {
@@ -131,7 +132,7 @@ bool SceneRunner::start_dc2dm_ending() {
         return false;
     }
     const auto photo_path = dc4::resolve_asset(data_ + "/GRP/ED/PHOTO.CRX");
-    std::ifstream photo(photo_path, std::ios::binary | std::ios::ate);
+    dc4::AssetInput photo(photo_path, std::ios::binary | std::ios::ate);
     const auto photo_size = photo.tellg();
     if (!photo || photo_size < 20 || photo_size > 4 * 1024 * 1024) {
         last_error_ = "missing or invalid DC2DM ending photo overlay";

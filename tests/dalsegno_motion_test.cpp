@@ -1,6 +1,7 @@
 #include "arisa32/scene.h"
 #include "arisa32/crx.h"
 #include "arisa32/resource.h"
+#include "arisa32/save_paths.h"
 
 #include <chrono>
 #include <cmath>
@@ -506,6 +507,10 @@ void dsif_effects_and_motion(const fs::path& root) {
     scene.update(2000);
     const float mid_scale = scene.camera_scale();
     CHECK(mid_scale > 1.41f && mid_scale < 1.95f);
+    std::vector<uint8_t> zoom_state;
+    CHECK(scene.capture_state(&zoom_state));
+    CHECK(scene.restore_state(zoom_state));
+    CHECK(scene.animating() && near(scene.camera_scale(), mid_scale));
     CHECK(scene.advance_to_next_text() && scene.current_line() == "SLOW2");
     CHECK(scene.animating() && near(scene.camera_scale(), mid_scale));
     scene.finish_animations(true);
@@ -547,10 +552,14 @@ void dalsegno_and_dsif_choices(const fs::path& root) {
         write(path, out);
     };
 
-    auto run_choice_case = [&](const fs::path& dir, bool dsif, int choice_count) {
+    auto run_choice_case = [&](const fs::path& dir, uint32_t version, int choice_count) {
+        const bool dsif = dc4::is_dalsegno_if_version(version);
         write_meswin(dir / "GRP/SYSTEM/MESWIN.CRX");
         image(dir / "GRP/BG/bg0.CRX", 1280, 720, [](int) { return 20; });
-        std::vector<uint8_t> bytes{0,0,0,0, uint8_t(dsif ? 0xA1 : 0x9A), uint8_t(dsif ? 0xA1 : 0x9F), 0};
+        const std::vector<uint8_t> header{0,0,0,0, uint8_t(version), uint8_t(version >> 8), 0};
+        Script scenario;
+        auto& bytes = scenario.bytes;
+        bytes = header;
         std::vector<uint32_t> labels;
         auto add_str = [&](int op, const std::string& s) {
             bytes.push_back(uint8_t(op));
@@ -577,9 +586,19 @@ void dalsegno_and_dsif_choices(const fs::path& root) {
         const int text_op = dsif ? 0x63 : 0x61;
         const int deflabel_op = dsif ? 0x45 : 0x43;
         const int show_op = dsif ? 0x0A : 0x09;
+        Script menu;
+        menu.bytes = header;
+        menu.words(dsif ? 0x70 : 0x6D, 0, 0, 0, 652);
+        menu.words(dsif ? 0x69 : 0x66, 10, 0, 247, 47);
+        menu.bytes.insert(menu.bytes.end(), {uint8_t(dsif ? 0x4E : 0x4C), 's','a','v','e',0,0});
+        write(dir / "MES/start.mes", menu.bytes);
         add_pstr(sheet_op, dsif ? 29 : 26, "SYSTEM\\MESWIN");
         add_pstr(slot_op, 1, "BG\\bg0");
         add_str(bg_op, "BG\\bg0");
+        // fd_ne1308d.mes pans down by 400 before the choice, reaching the DSIF limit of 360.
+        if (dsif) scenario.words(0x93, 0, 110, uint16_t(-300), 400);
+        bytes.insert(bytes.end(), {3,0,0});
+        labels.push_back(uint32_t(bytes.size() - 4));
         bytes.insert(bytes.end(), {uint8_t(clear_op), 1, 0});
         for (int i = 0; i < choice_count; ++i) {
             add_str(choice_op, "lbl" + std::to_string(i));
@@ -601,14 +620,27 @@ void dalsegno_and_dsif_choices(const fs::path& root) {
         for (int i = 0; i < 4; ++i) bytes[i] = uint8_t(labels.size() >> (i * 8));
         bytes.insert(bytes.begin() + 4, table.begin(), table.end());
         write(dir / "MES/main.mes", bytes);
-        write(dir / (dsif ? "MES/fd_cm1221a.mes" : "MES/DS_1129B_CM.mes"),
-              {0,0,0,0, uint8_t(dsif ? 0xA1 : 0x9A), uint8_t(dsif ? 0xA1 : 0x9F), 0, 0});
+        write(dir / (dsif ? "MES/fd_cm1221a.mes" : "MES/DS_1129B_CM.mes"), bytes);
 
         const int expected_top = choice_count >= 5 ? 64 : 108;
+        const auto slot = dc4::save_target(dir / "saves", version, 1);
+        dc4scene::SceneRunner original(dir.string());
+        CHECK(original.load_script((dir / "MES/main.mes").string()));
+        CHECK(!original.advance_to_next_text() && original.waiting_for_choice());
+        if (dsif) CHECK(near(original.camera_scale(), 1.1));
+        CHECK(original.current_line().empty() && !original.dalsegno_menu_active());
+        CHECK(original.set_sidebar_visible(true));
+        const auto action = original.hit_test(100, 20);
+        CHECK(action && *action == ":ds");
+        CHECK(original.save_state(slot.string()));
         for (int target = 0; target < choice_count; ++target) {
             dc4scene::SceneRunner scene(dir.string());
-            CHECK(scene.load_script((dir / "MES/main.mes").string()));
-            CHECK(!scene.advance_to_next_text() && scene.waiting_for_choice());
+            const bool restored = scene.load_state(slot.string());
+            CHECK(restored);
+            if (!restored) return;
+            CHECK(near(scene.camera_scale(), original.camera_scale()));
+            CHECK(scene.current_line().empty() && scene.waiting_for_choice());
+            CHECK(scene.script_position() == original.script_position());
             CHECK(int(scene.choices().size()) == choice_count);
             CHECK(scene.choice_at(351, expected_top + 10) == -1);
             CHECK(scene.choice_at(928, expected_top + 10) == -1);
@@ -630,8 +662,9 @@ void dalsegno_and_dsif_choices(const fs::path& root) {
         }
     };
 
-    run_choice_case(root / "dsif_choices", true, 5);
-    run_choice_case(root / "ds_choices", false, 4);
+    run_choice_case(root / "dsif_choices", dc4::kDalSegnoInFutureMesVersion, 5);
+    run_choice_case(root / "ds_choices", dc4::kDalSegnoMesVersion, 4);
+    run_choice_case(root / "dst_choices", dc4::kDalSegnoAllAgeMesVersion, 4);
 
     // DSIF Scenario Replay exit loads sce_end.mes (which has NO 'menu' label and transfers to SCE_HM:menu).
     const auto rdir = root / "dsif_replay_end";

@@ -7,7 +7,8 @@ import android.content.SharedPreferences;
 import com.google.android.gms.auth.GoogleAuthException;
 import com.google.android.gms.auth.GoogleAuthUtil;
 import com.google.android.gms.auth.UserRecoverableAuthException;
-import com.google.android.gms.common.AccountPicker;
+import com.google.android.gms.auth.api.signin.GoogleSignInOptions;
+import com.google.android.gms.common.api.Scope;
 import com.google.android.gms.common.ConnectionResult;
 import com.google.android.gms.common.GoogleApiAvailability;
 import java.io.*;
@@ -21,12 +22,7 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-/**
- * Native Android Google Drive v3 REST client targeting the private appDataFolder scope
- * (https://www.googleapis.com/auth/drive.appdata). Uses Android's built-in Google
- * Account Picker + GoogleAuthUtil so users sign in with one tap using existing accounts
- * on their phone — no manual OAuth Client ID setup required in the app.
- */
+/** Google Drive backups stay in the app's private appDataFolder. */
 final class GoogleDriveCloudClient {
     static final String SCOPE_APPDATA = "https://www.googleapis.com/auth/drive.appdata";
     private static final String OAUTH_SCOPE = "oauth2:" + SCOPE_APPDATA;
@@ -132,13 +128,11 @@ final class GoogleDriveCloudClient {
                 == ConnectionResult.SUCCESS;
     }
 
-    /** Creates Android's native Google account picker showing existing accounts on the device. */
-    Intent createAccountPickerIntent() {
-        AccountPicker.AccountChooserOptions options = new AccountPicker.AccountChooserOptions.Builder()
-                .setAllowableAccountsTypes(Collections.singletonList("com.google"))
-                .setAlwaysShowAccountPicker(true)
-                .build();
-        return AccountPicker.newChooseAccountIntent(options);
+    static GoogleSignInOptions signInOptions(String email) {
+        var builder = new GoogleSignInOptions.Builder().requestEmail().requestIdToken(BridgeCode.WEB_CLIENT)
+                .requestScopes(new Scope(SCOPE_APPDATA));
+        if (email != null) builder.setAccountName(email);
+        return builder.build();
     }
 
     boolean isSignedIn() {
@@ -162,24 +156,40 @@ final class GoogleDriveCloudClient {
         }
     }
 
-    /** Authorizes the chosen Google account on the device and stores its profile info. */
     AccountInfo authorizeAccount(String email) throws IOException {
         if (email == null || email.trim().isEmpty()) {
             throw new IOException("No Google account selected.");
         }
-        String cleanEmail = email.trim();
-        String token = fetchTokenForEmail(cleanEmail);
-        prefs.edit()
-                .putString("account_email", cleanEmail)
-                .putString("cached_token", token)
-                .apply();
+        AccountInfo account = readDriveAccount(email.trim());
+        prefs.edit().putString("account_id", account.accountId)
+                .putString("account_email", account.email)
+                .putString("account_name", account.displayName)
+                .remove("cached_token").apply();
+        return account;
+    }
+
+    static final class AccountRequiredException extends IOException {
+        AccountRequiredException() { super("Reconnect your Google account in Cloud Save."); }
+    }
+
+    boolean isCurrent(AccountInfo expected) {
+        AccountInfo current = currentAccount();
+        return expected != null && current != null && current.accountId.equals(expected.accountId)
+                && current.email.equalsIgnoreCase(expected.email);
+    }
+
+    void verifyForBridge(AccountInfo expected) throws IOException {
+        if (!isCurrent(expected)) throw new AccountRequiredException();
+        AccountInfo verified;
         try {
-            return fetchAndStoreAccountInfo(token, cleanEmail);
-        } catch (IOException e) {
-            // Even if Drive /about fails transiently, keep valid signed-in email if token succeeded.
-            prefs.edit().putString("account_id", cleanEmail).apply();
+            verified = readDriveAccount(expected.email);
+        } catch (ConsentRequiredException | UnauthorizedException e) {
+            throw new AccountRequiredException();
+        } catch (CloudHttpException e) {
+            if (e.statusCode == 403 && !e.isBusyOrRateLimited()) throw new AccountRequiredException();
             throw e;
         }
+        if (!isCurrent(verified) || !isCurrent(expected)) throw new AccountRequiredException();
     }
 
     private String fetchTokenForEmail(String email) throws IOException {
@@ -194,7 +204,7 @@ final class GoogleDriveCloudClient {
             if (intent != null) throw new ConsentRequiredException(intent, e);
             throw new IOException("Google Drive permission was denied.", e);
         } catch (GoogleAuthException e) {
-            throw new IOException("Google Sign-In failed: " + e.getMessage(), e);
+            throw new AccountRequiredException();
         }
     }
 
@@ -213,20 +223,22 @@ final class GoogleDriveCloudClient {
         return requireAccessToken();
     }
 
-    private AccountInfo fetchAndStoreAccountInfo(String token, String fallbackEmail) throws IOException {
-        JSONObject json = getJsonWithRetry(
-                DRIVE_API + "/about?fields=user(emailAddress,displayName,permissionId)", token);
+    private AccountInfo readDriveAccount(String selectedEmail) throws IOException {
+        String url = DRIVE_API + "/about?fields=user(emailAddress,displayName,permissionId)";
+        String token = fetchTokenForEmail(selectedEmail);
+        JSONObject json;
+        try {
+            json = getJsonOnce(url, token);
+        } catch (UnauthorizedException e) {
+            // The previous account stays active until Drive confirms the new one.
+            try { GoogleAuthUtil.clearToken(appContext, token); } catch (Exception ignored) { }
+            json = getJsonOnce(url, fetchTokenForEmail(selectedEmail));
+        }
         JSONObject user = json.optJSONObject("user");
         String id = user != null ? user.optString("permissionId", "") : "";
         String email = user != null ? user.optString("emailAddress", "") : "";
         String name = user != null ? user.optString("displayName", "") : "";
-        if (email.isEmpty()) email = fallbackEmail;
-        if (id.isEmpty()) id = email;
-        prefs.edit()
-                .putString("account_id", id)
-                .putString("account_email", email)
-                .putString("account_name", name)
-                .apply();
+        if (id.isEmpty() || !selectedEmail.equalsIgnoreCase(email)) throw new AccountRequiredException();
         return new AccountInfo(id, email, name);
     }
 

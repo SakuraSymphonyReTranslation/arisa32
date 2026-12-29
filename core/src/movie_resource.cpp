@@ -1,4 +1,5 @@
 #include "arisa32/movie.h"
+#include "arisa32/asset_input.h"
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
@@ -17,6 +18,7 @@ const std::vector<std::string> extensions = {
 fs::path child(const fs::path& directory, const std::string& name) {
     std::error_code ec;
     const auto direct = directory / fs::u8path(name);
+    if (bridge_path(direct)) return bridge_directory(direct) || asset_file(direct) ? direct : fs::path();
     if (fs::exists(direct, ec)) return direct;
     ec.clear();
     for (fs::directory_iterator it(directory, ec), end; !ec && it != end; it.increment(ec))
@@ -66,7 +68,7 @@ std::string resolve_movie_file(const std::string& data_dir, const std::string& o
     std::vector<fs::path> directories;
     auto add = [&](const fs::path& directory) {
         std::error_code ec;
-        if (!directory.empty() && fs::is_directory(directory, ec) &&
+        if (!directory.empty() && (bridge_directory(directory) || fs::is_directory(directory, ec)) &&
             std::find(directories.begin(), directories.end(), directory) == directories.end()) directories.push_back(directory);
     };
     auto add_content = [&](const fs::path& directory) {
@@ -74,7 +76,8 @@ std::string resolve_movie_file(const std::string& data_dir, const std::string& o
         add(child(directory, "Movie")); add(child(directory, "Movies")); add(directory);
     };
     // Explicit imported content wins, then the selected language's sibling data.
-    if (!overlay.empty() && lower(language) != "jp") add_content(fs::u8path(overlay));
+    if (!overlay.empty() && (lower(language) != "jp" || lower(fs::u8path(overlay).filename().u8string()) == "jp_data"))
+        add_content(fs::u8path(overlay));
     if (lower(language) == "id") { add_content(child(root, "id_Data")); add_content(child(root, "id")); }
     if (lower(language) == "en") { add_content(child(root, "eng_Data")); add_content(child(root, "en_Data")); add_content(child(root, "en")); }
     // Some patches ship loose movies under patch/, others overwrite Movie/.
@@ -90,20 +93,24 @@ std::string resolve_movie_file(const std::string& data_dir, const std::string& o
             for (const auto& name : names) {
                 if (mpg_only && lower(fs::u8path(name).extension().u8string()) != ".mpg") continue;
                 const auto file = child(directory, name);
-                if (!file.empty() && fs::is_regular_file(file, ec) && fs::file_size(file, ec) > 0) return file.u8string();
+                if (!file.empty() && asset_file(file) && asset_length(file, ec) > 0) return file.u8string();
             }
             if (!opening(stem)) continue;
             std::vector<fs::path> matches;
+            auto files = bridge_children(directory);
             ec.clear();
-            for (fs::directory_iterator it(directory, ec), end; !ec && it != end; it.increment(ec)) {
-                if (!it->is_regular_file(ec)) continue;
-                const auto file_stem = it->path().stem().u8string();
-                const auto file_ext = lower(it->path().extension().u8string());
+            if (!bridge_path(directory)) {
+                for (fs::directory_iterator it(directory, ec), end; !ec && it != end; it.increment(ec))
+                    if (it->is_regular_file(ec)) files.push_back(it->path());
+            }
+            for (const auto& file : files) {
+                const auto file_stem = file.stem().u8string();
+                const auto file_ext = lower(file.extension().u8string());
                 if (mpg_only && file_ext != ".mpg") continue;
                 const char requested = opening_number(stem);
                 if (opening(file_stem) && (!requested || requested == opening_number(file_stem)) &&
-                    std::find(extensions.begin(), extensions.end(), file_ext) != extensions.end() && it->file_size(ec) > 0)
-                    matches.push_back(it->path());
+                    std::find(extensions.begin(), extensions.end(), file_ext) != extensions.end() && asset_length(file, ec) > 0)
+                    matches.push_back(file);
             }
             std::sort(matches.begin(), matches.end(), [](const fs::path& a, const fs::path& b) {
                 const auto ai = std::find(extensions.begin(), extensions.end(), lower(a.extension().u8string()));

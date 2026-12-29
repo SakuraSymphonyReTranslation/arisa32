@@ -22,6 +22,7 @@ public final class Arisa32Activity {
     private native String dc4SlotsOpen(boolean loading, boolean latest, boolean quick);
     private native String dc4SetPaused(boolean paused, String checkpoint);
     private native boolean dc4SetSidebarVisible(boolean visible);
+    private native void dc4CloseSidebarImmediately();
     private native boolean dc4SidebarVisible();
     private native String dc4BackOrSidemenu(boolean slots, boolean backlog);
     private native String dc4RequestConfirm(String action);
@@ -125,7 +126,8 @@ public final class Arisa32Activity {
             }
             if (dm) {
                 check(dc4Touch(0,1150,535).isEmpty(),"sidebar button down");
-                check(dc4Touch(1,1150,535).equals(disabled ? "" : ":option"),"sidebar button policy");
+                // Settings remain accessible during replay. The save sidebar is gated separately.
+                check(dc4Touch(1,1150,535).equals(":option"),"settings button policy");
                 check(dc4SetSidebarVisible(true) != disabled,"direct sidebar policy");
                 check(dc4SidebarVisible() != disabled,"sidebar visibility policy");
                 dc4SetSidebarVisible(false);
@@ -185,6 +187,138 @@ public final class Arisa32Activity {
 
     private static void words(ByteArrayOutputStream out, int op, int a, int b, int c, int d) {
         out.write(op); word(out,a); word(out,b); word(out,c); word(out,d);
+    }
+
+    private void verifyEmptyChoiceSlot(File root, int version) throws Exception {
+        ByteArrayOutputStream main = script(version);
+        main.write(new byte[]{4,0,0,9,1,0});
+        for (String label : new String[]{"left","right"}) {
+            string(main,0x5c,label);
+            main.write(0x6c);
+            for (char c : label.toCharArray()) main.write(c-0x20);
+            main.write(0);
+        }
+        main.write(new byte[]{10,0,0});
+        for (String label : new String[]{"left","right"}) {
+            string(main,0x4b,label);
+            text(main,label,version);
+            main.write(0);
+        }
+        write(new File(root,"MES/main.mes"),main.toByteArray());
+        write(new File(root,"MES/DC4_KYO20190204A1.MES"),main.toByteArray());
+        File saves = new File(root,"saves"); saves.mkdirs();
+        File slot = new File(saves,version==0xaab6 ? "DC403.dat" : "DC4PHDL03.dat");
+        dc4Configure(saves.getAbsolutePath(),"","windows-31j","","en");
+        check(dc4Init(root.getAbsolutePath()),"choice fixture initialization");
+        try {
+            check(dc4CurrentLine().isEmpty() && dc4Status().split(";")[1].equals("1"),"empty dialogue choice");
+            String error = dc4Save(slot.getAbsolutePath());
+            check(error.isEmpty(),"native choice save failed " + error);
+            check(slot.length()==0x56fe4 && new File(slot+".arisa").isFile(),"slot pair missing");
+            dc4Quit();
+            dc4Configure(saves.getAbsolutePath(),"","windows-31j","","en");
+            check(dc4Init(root.getAbsolutePath()),"restart before choice load");
+            check(dc4Load(slot.getAbsolutePath()).isEmpty(),"native choice load");
+            check(dc4CurrentLine().isEmpty() && dc4Status().split(";")[1].equals("1"),"choice lost after restart");
+            int area = dc4Status().split(";")[5].equals("1") ? 480 : 720;
+            check(dc4Touch(0,640,area/2+34).isEmpty(),"choice touch down");
+            check(dc4Touch(1,640,area/2+34).isEmpty(),"choice touch up");
+            check("right".equals(dc4CurrentLine()),"wrong branch after slot load");
+            System.out.println("PASS empty dialogue native choice slot " + slot.getName());
+        } finally { dc4Quit(); }
+    }
+
+    private static byte[] classicScript(boolean dcpc, ByteArrayOutputStream code, int... labels) throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        word(out,labels.length); word(out,0);
+        for (int offset : labels) { word(out,offset+2); word(out,0); }
+        word(out,dcpc ? 0x2163 : 0x9969);
+        code.writeTo(out);
+        return out.toByteArray();
+    }
+
+    private static void classicLine(ByteArrayOutputStream code, boolean dcpc, String value) {
+        code.write(0x4c);
+        for (char ch : value.toCharArray()) code.write(dcpc ? ch ^ 255 : ch - 0x20);
+        code.write(0); code.write(0);
+    }
+
+    private static void mapFixture(File root, boolean dcpc) throws Exception {
+        String map = dcpc ? "map0225b" : "kimo_kko";
+        int jump = dcpc ? 0x3b : 0x3a;
+        ByteArrayOutputStream start = new ByteArrayOutputStream();
+        if (dcpc) {
+            string(start,0x32,"04");
+            string(start,0x36,map);
+        } else {
+            start.write(0x2e);
+            string(start,0,map);
+        }
+        start.write(0);
+        byte[] entry = classicScript(dcpc,start,0);
+        write(new File(root,"MES/main.mes"),entry);
+        write(new File(root,"MES/start.mes"),entry);
+        if (!dcpc) {
+            write(new File(root,"MES/win_size.mes"),entry);
+            write(new File(root,"MES/ed_ais.mes"),entry);
+            write(new File(root,"MES/ed_erk.mes"),entry);
+        }
+        ByteArrayOutputStream code = new ByteArrayOutputStream();
+        string(code,dcpc ? 0x32 : 0x35,"menu0");
+        code.write(new byte[]{4,0,0});
+        int checkpoint = code.size();
+        if (dcpc) {
+            code.write(new byte[]{0x1b,1,0});
+            string(code,jump,"menu0");
+            code.write(new byte[]{4,1,0});
+        }
+        int layout = code.size();
+        code.write(new byte[]{0x17,0,0});
+        words(code,0x4f,40,88,192,120);
+        string(code,jump,"pos0");
+        string(code,jump+1,"opt");
+        code.write(new byte[]{10,0,0});
+        string(code,dcpc ? 0x32 : 0x35,"pos0");
+        classicLine(code,dcpc,"ARRIVED");
+        write(new File(root,"MES/"+map+".mes"),dcpc ? classicScript(true,code,checkpoint,layout)
+                : classicScript(false,code,layout));
+        ByteArrayOutputStream sidebar = new ByteArrayOutputStream();
+        words(sidebar,0x4f,528,325,752,365);
+        string(sidebar,jump,"save");
+        sidebar.write(new byte[]{10,0,0,0});
+        write(new File(root,"MES/advmenu.mes"),classicScript(dcpc,sidebar,0));
+        sidebarImage(new File(root,dcpc ? "GRP/system/advchip.crx" : "GRP/system/quickoption_chip00.crx"));
+    }
+
+    private void verifyClassicMap(File root, boolean dcpc) throws Exception {
+        mapFixture(root,dcpc);
+        File saves = new File(root,"saves"); saves.mkdirs();
+        File slot = new File(saves,dcpc ? "dcpc02.dat" : "DC2PC02.dat");
+        dc4Configure(saves.getAbsolutePath(),"","windows-31j","","jp");
+        check(dc4Init(root.getAbsolutePath()),"classic map initialization "+root);
+        try {
+            check(dc4CurrentLine().isEmpty(),"map advanced on entry");
+            dc4BackOrSidemenu(false,false);
+            check(dc4SidebarVisible(),"Back did not open the map sidebar "+root+" "+dc4Status());
+            check(dc4Touch(0,900,415).isEmpty(),"map sidebar touch down");
+            check(":ds".equals(dc4Touch(1,900,415)),"map save button "+slot);
+            dc4CloseSidebarImmediately();
+            String error = dc4Save(slot.getAbsolutePath());
+            check(error.isEmpty() && slot.isFile(),"map save "+slot+" "+error);
+            dc4Quit();
+            ByteArrayOutputStream boot = new ByteArrayOutputStream();
+            if (dcpc) string(boot,0x32,"04");
+            classicLine(boot,dcpc,"RESTART");
+            write(new File(root,dcpc ? "MES/start.mes" : "MES/main.mes"),classicScript(dcpc,boot,0));
+            dc4Configure(saves.getAbsolutePath(),"","windows-31j","","jp");
+            check(dc4Init(root.getAbsolutePath()) && "RESTART".equals(dc4CurrentLine()),"classic map restart "+slot);
+            error = dc4Load(slot.getAbsolutePath());
+            check(error.isEmpty() && dc4CurrentLine().isEmpty(),"map load "+error+" "+dc4CurrentLine());
+            check(dc4Touch(0,250,120).isEmpty(),"map touch down");
+            check(dc4Touch(1,250,120).isEmpty(),"map touch up");
+            check("ARRIVED".equals(dc4CurrentLine()),"map destination after load "+slot+" "+dc4CurrentLine());
+            System.out.println("PASS classic map Back, Save, restart, load and touch "+slot.getName());
+        } finally { dc4Quit(); }
     }
 
     private void verifyMapRoute(File root, int version, int[] picks, int expected, boolean saved) throws Exception {
@@ -298,6 +432,8 @@ public final class Arisa32Activity {
         File root = new File(args[0]);
         System.load(new File(root,"libarisa32.so").getAbsolutePath());
         Arisa32Activity host = new Arisa32Activity();
+        host.verifyClassicMap(new File(root,"org.dc4engine/dcpc-map"),true);
+        host.verifyClassicMap(new File(root,"org.dc4engine/dc2pc-map"),false);
         for (int version : new int[]{0xaab6,0xabb6}) {
             host.verify(new File(root,"org.dc4engine/"+version+"-replay"),version,true,1);
             host.verify(new File(root,"org.dc4engine/"+version+"-story"),version,true,0);
@@ -307,6 +443,8 @@ public final class Arisa32Activity {
             host.verify(new File(root,"org.dc4engine/dc2dm-"+replay),0x9d72,false,replay);
         System.out.println("All 9 Android JNI replay cases passed.");
         host.verifyTranslationSpaces(new File(root,"org.dc4engine/cp932-spaces"));
+        for (int version : new int[]{0xaab6,0xabb6})
+            host.verifyEmptyChoiceSlot(new File(root,"org.dc4engine/choice-"+version),version);
         int[][] paths = {{0,0,0,0},{1,1,1,1},{2,2,2,2},{3,3,3,3},{3,2,2,3},{1,0,1,0}};
         int[] routes = {0,1,2,3,2,0};
         for (int version : new int[]{0xaab6,0xabb6})

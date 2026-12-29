@@ -38,7 +38,7 @@ public:
         voices_ = voices;
     }
     // True means this is a supported audio instruction, including no-audio mode.
-    bool dispatch(const MesCommand& command);
+    bool dispatch(const MesCommand& command, bool music_replay = false);
     bool play_system_voice(const std::string& name);
     bool replay_voice();
     bool voice_playing() const { return audio_ && audio_->voice_playing(); }
@@ -46,6 +46,7 @@ public:
         return voice_character_ >= character_volume_.size() || character_volume_[voice_character_] > 0;
     }
     void reset_state();
+    void stop_bgm();
     void stop_looped_se();
     // MES 0x52 stops BGM/SE/voice, leaving native system SE channels 6/7.
     void stop_for_movie();
@@ -96,7 +97,7 @@ private:
     std::array<int, 51> character_volume_ = [] { std::array<int, 51> values{}; values.fill(100); return values; }();
     size_t voice_character_ = 15;
     void apply_character_volume(const std::string& name);
-    bool play_bgm(int id, int mode, bool alternate);
+    bool play_bgm(int id, int mode, bool alternate, bool music_replay);
     bool play_voice(const std::string& name, bool system_voice = false);
     bool read_voice(const std::string& name, std::vector<uint8_t>* bytes) const;
     void fail(const std::string& message);

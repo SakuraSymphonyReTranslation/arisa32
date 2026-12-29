@@ -14,7 +14,7 @@ import org.dc4engine.profile.GameProfileRegistry;
 import org.dc4engine.profile.GameTitle;
 import org.dc4engine.profile.GenericCircusProfile;
 
-/** Small, atomically persisted catalogue. All paths are real filesystem paths. */
+/** Only local entries belong in library.properties. PC games live for one Bridge connection. */
 final class GameLibrary {
     private static final byte[] XP3_MAGIC = {'X', 'P', '3', 13, 10, 32, 10, 26, (byte) 139, 103, 1};
     private static final String[] INDONESIAN_PATCH_NAMES = {"id_Data", "id_data", "ID_DATA", "Id_Data", "id", "ID"};
@@ -32,13 +32,15 @@ final class GameLibrary {
 
     static final class Entry {
         String id, title, path, language = "jp", font = "";
+        boolean remote;
+        boolean remoteLanguageChosen;
         int fontSize = 22;
         boolean visualEffectsEnabled = true;
         int visualEffectLevel = 2; // 0=Off, 1=Low, 2=Normal, 3=High
         boolean stretchToScreen;
         boolean fullscreen;
         boolean cursorEnabled;
-        String english = "", indonesian = "", enEncoding = "windows-31j", idEncoding = "windows-31j";
+        String japanese = "", english = "", indonesian = "", enEncoding = "windows-31j", idEncoding = "windows-31j";
         String enFingerprint = "", idFingerprint = "";
         private GameProfile profile;
         GameTitle gameTitle;
@@ -61,9 +63,33 @@ final class GameLibrary {
             if (title == null || title.isEmpty() || GameTitle.byTitle(title) != null) title = gameTitle.displayName;
             return true;
         }
-        String overlay() { return language.equals("en") ? english : language.equals("id") ? indonesian : ""; }
+        String overlay() {
+            return switch (language) {
+                case "jp" -> japanese;
+                case "en" -> english;
+                case "id" -> indonesian;
+                default -> "";
+            };
+        }
+        List<String> languages() {
+            List<String> codes = new ArrayList<>();
+            boolean nativeEnglish = isNativeEnglish(this);
+            if (!nativeEnglish || !japanese.isEmpty()) codes.add("jp");
+            if (nativeEnglish || !english.isEmpty()) codes.add("en");
+            if (!indonesian.isEmpty()) codes.add("id");
+            return codes;
+        }
+        String languageBadge() {
+            if (language.equals("jp") && !japanese.isEmpty()) return "JP PATCH";
+            if (language.equals("id")) return "ID PATCH";
+            if (isNativeEnglish(this)) return "OFFICIAL ENG";
+            return language.equals("en") ? "EN PATCH" : "JP (ORIGINAL)";
+        }
         String encoding() { return language.equals("en") ? enEncoding : language.equals("id") ? idEncoding : "windows-31j"; }
-        String contentId() { return language.equals("en") ? enFingerprint : language.equals("id") ? idFingerprint : id; }
+        String contentId() {
+            if (remote) return id + "/" + language;
+            return language.equals("en") ? enFingerprint : language.equals("id") ? idFingerprint : id;
+        }
         @Override public boolean equals(Object o) {
             if (this == o) return true;
             if (o == null || getClass() != o.getClass()) return false;
@@ -73,7 +99,59 @@ final class GameLibrary {
         @Override public int hashCode() { return id != null ? id.hashCode() : 0; }
     }
 
+    private static final String BRIDGE_PREFIX = "bridge-";
+
+    static boolean isRemoteId(String id) {
+        return id != null && id.startsWith(BRIDGE_PREFIX);
+    }
+
+    static Entry remote(File filesDir, String id, String name, String profile, List<String> patches) throws IOException {
+        GameProfile registered = GameProfileRegistry.getProfileById(profile);
+        if (!id.matches("[a-f0-9]{64}") || !registered.getId().equals(profile)
+                || GenericCircusProfile.ID.equals(profile) || name.isEmpty() || name.length() > 100) {
+            throw new IOException("Invalid Bridge game");
+        }
+        Entry game = new Entry();
+        game.remote = true;
+        game.id = BRIDGE_PREFIX + id;
+        game.title = name;
+        game.path = new File(filesDir, "bridge/" + id + "/AdvData").getAbsolutePath();
+        game.profile = registered;
+        game.gameTitle = GameTitle.byId(profile);
+        if (patches.contains("jp")) game.japanese = new File(game.path, "jp_data").getAbsolutePath();
+        if (isNativeEnglish(game)) game.language = "en";
+        else if (patches.contains("en")) game.english = new File(game.path, "eng_data").getAbsolutePath();
+        if (patches.contains("id")) game.indonesian = new File(game.path, "id_data").getAbsolutePath();
+        return game;
+    }
+
     final ArrayList<Entry> entries = new ArrayList<>();
+    // A connected PC can temporarily share zero games.
+    private List<Entry> pcGames;
+
+    void connectPc(List<Entry> games) {
+        for (Entry game : games) if (!game.remote) throw new IllegalArgumentException();
+        pcGames = new ArrayList<>(games);
+    }
+
+    void disconnectPc() { pcGames = null; }
+    boolean pcConnected() { return pcGames != null; }
+    boolean hasPcGames() { return pcGames != null && !pcGames.isEmpty(); }
+
+    int pcIndex(Entry game) {
+        if (pcGames == null) return -1;
+        // An old card or a second copy with the same save ID must never launch the wrong installation.
+        for (int i = 0; i < pcGames.size(); i++) if (pcGames.get(i) == game) return i;
+        return -1;
+    }
+
+    List<Entry> visibleEntries() {
+        List<Entry> visible = new ArrayList<>();
+        if (pcGames != null) visible.addAll(pcGames);
+        visible.addAll(entries);
+        return visible;
+    }
+
     private final File file;
     GameLibrary(File root) throws IOException {
         file = new File(root, "library.properties");

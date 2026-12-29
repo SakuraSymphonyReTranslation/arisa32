@@ -1,6 +1,7 @@
 #include "arisa32/save_screen.h"
 #include "dcpc_menu_canvas.h"
 #include "arisa32/resource.h"
+#include "arisa32/asset_input.h"
 
 #include <algorithm>
 #include <cmath>
@@ -68,7 +69,7 @@ bool read_crx(const std::string& data_dir, const char* name,
               std::string* error) {
     const std::string dir = data_dir + "/GRP/SYSTEM";
     const std::string resolved = dc4::find_file_ci(dir, name);
-    std::ifstream in(dc4::resolve_asset(dir + "/" + (resolved.empty() ? name : resolved)), std::ios::binary);
+    dc4::AssetInput in(dc4::resolve_asset(dir + "/" + (resolved.empty() ? name : resolved)), std::ios::binary);
     if (!in) {
         if (error) *error = std::string("Cannot open SYSTEM/") + name;
         return false;

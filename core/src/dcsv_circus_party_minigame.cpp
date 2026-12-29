@@ -1,16 +1,20 @@
 #include "arisa32/dcsv_circus_party_minigame.h"
 
 #include "arisa32/dc1_minigame_help.h"
+#include "arisa32/asset_input.h"
 #include "arisa32/scene.h"
+#include "dcsv_forest_fruits.h"
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -22,7 +26,6 @@ namespace {
 constexpr int kPlayX = 160; // Centered 4:3 (960x720) inside 1280x720
 constexpr int kPlayW = 960;
 constexpr int kPlayH = 720;
-constexpr float kPi = 3.14159265f;
 
 constexpr uint32_t kSaveMagic = 0x31504344u; // "DCP1"
 
@@ -263,11 +266,14 @@ public:
     bool open(const std::string& path, std::string* error) {
         entries_.clear();
         path_ = path;
-        std::ifstream f(path, std::ios::binary);
+        dc4::AssetInput f(path, std::ios::binary);
         if (!f) {
             if (error) *error = "Failed to open DATA.TCD: " + path;
             return false;
         }
+        std::error_code ec;
+        length_ = dc4::asset_length(path, ec);
+        if (ec) return false;
         uint8_t hdr[168] = {};
         f.read(reinterpret_cast<char*>(hdr), sizeof(hdr));
         if (!f || std::memcmp(hdr, "TCD2", 4) != 0) {
@@ -290,12 +296,24 @@ public:
     bool read_raw(const std::string& key, std::vector<uint8_t>* out) const {
         auto it = entries_.find(key);
         if (it == entries_.end() || it->second.size == 0) return false;
-        std::ifstream f(path_, std::ios::binary);
+        dc4::AssetInput f(path_, std::ios::binary);
         if (!f) return false;
         f.seekg(it->second.offset);
         out->resize(it->second.size);
         f.read(reinterpret_cast<char*>(out->data()), it->second.size);
         return bool(f);
+    }
+
+    std::string rail_table() const {
+        std::vector<uint8_t> src;
+        if (!read_raw("SYSTEM/RAIL_TBL", &src) || src.size() < 5) return {};
+        const auto size = read_u32(src.data());
+        if (!size || size > 256 * 1024) return {};
+        std::string table(size, '\0');
+        auto* bytes = reinterpret_cast<uint8_t*>(table.data());
+        if (!lzss_decompress(src.data() + 4, src.size() - 4, bytes, size)) return {};
+        for (size_t i = 0; i < size; ++i) bytes[i] = uint8_t((bytes[i] >> 1) | (bytes[i] << 7));
+        return table;
     }
 
     bool decode_spd8(const std::string& name, Sprite* out, bool /*key_transparent*/ = false) const {
@@ -384,7 +402,7 @@ public:
     }
 
 private:
-    static void lzss_decompress(const uint8_t* src, size_t src_sz, uint8_t* dst, size_t dst_sz) {
+    static bool lzss_decompress(const uint8_t* src, size_t src_sz, uint8_t* dst, size_t dst_sz) {
         size_t si = 0, di = 0;
         while (di < dst_sz && si < src_sz) {
             uint8_t flags = src[si++];
@@ -392,7 +410,7 @@ private:
                 if (flags & 1u) {
                     dst[di++] = src[si++];
                 } else {
-                    if (si + 1 >= src_sz) return;
+                    if (si + 1 >= src_sz) return false;
                     const uint16_t pair = uint16_t(src[si]) | (uint16_t(src[si + 1]) << 8);
                     si += 2;
                     const size_t dist = pair >> 4;
@@ -405,10 +423,14 @@ private:
                 flags >>= 1;
             }
         }
+        return di == dst_sz;
     }
 
-    bool parse_slot(std::ifstream& f, uint32_t fcnt, uint32_t dcnt,
+    bool parse_slot(std::istream& f, uint32_t fcnt, uint32_t dcnt,
                     uint32_t name_off, uint32_t dlen, uint32_t flen) {
+        if (fcnt > 65536 || dcnt > 65536 || dlen > 1024 || flen > 8 * 1024 * 1024) return false;
+        const uint64_t end = uint64_t(name_off) + uint64_t(dcnt) * (dlen + 16) + flen + (fcnt + 1) * 4;
+        if (end > length_ || end > UINT32_MAX) return false;
         const size_t dbytes = size_t(dcnt) * size_t(dlen);
         std::vector<uint8_t> dbuf(dbytes);
         f.seekg(name_off);
@@ -451,11 +473,13 @@ private:
         for (uint32_t i = 0; i < fcnt; ++i) {
             const uint32_t o0 = read_u32(obuf.data() + i * 4);
             const uint32_t o1 = read_u32(obuf.data() + (i + 1) * 4);
-            if (o1 >= o0) entries_[dir_name + "/" + names[i]] = Entry{o0, o1 - o0};
+            if (o1 > o0 && o1 <= length_ && o1 - o0 <= 64 * 1024 * 1024)
+                entries_[dir_name + "/" + names[i]] = Entry{o0, o1 - o0};
         }
         return true;
     }
 
+    uint64_t length_ = 0;
     std::string path_;
     std::unordered_map<std::string, Entry> entries_;
 };
@@ -464,11 +488,142 @@ private:
 // Drawing helpers
 // ---------------------------------------------------------------------------
 std::u16string to_u16(const std::string& s) {
-    std::u16string out;
-    out.reserve(s.size());
-    for (unsigned char c : s) out.push_back(char16_t(c));
-    return out;
+    return dc1_utf8_to_u16(s);
 }
+
+struct JetPoint {
+    int x, y;
+    JetPoint operator+(JetPoint p) const { return {x + p.x, y + p.y}; }
+    JetPoint operator-(JetPoint p) const { return {x - p.x, y - p.y}; }
+};
+
+constexpr int kJetLength = 63;
+constexpr int kJetStart = 5;
+constexpr int kJetBonus = 120;
+constexpr int kJetTickMs = 10;
+constexpr int kIntroFadeMs = 300;
+constexpr int kReadyEndMs = kIntroFadeMs + 1480;
+constexpr int kGoStartMs = kReadyEndMs + 500;
+constexpr int kIntroMs = kGoStartMs + 1390;
+constexpr int kJetNiceMs = 700;
+constexpr int kJetMissMs = 190;
+constexpr int kJetFireworksMs = 4000;
+constexpr Rect kJetView{144, 152, 512, 384};
+
+// The camera follows the rail centerline. The artwork uses a separate origin per angle.
+constexpr JetPoint kJetStep[] = {
+    {63,0}, {55,-32}, {32,-55}, {0,-63}, {-32,-55}, {-55,-32},
+    {-63,0}, {-55,32}, {-32,55}, {0,63}, {32,55}, {55,32}
+};
+constexpr JetPoint kJetPivot[] = {
+    {0,0}, {12,-20}, {12,-43}, {0,-63}, {-20,-75}, {-43,-75},
+    {-63,-63}, {-75,-43}, {-75,-20}, {-63,0}, {-43,12}, {-20,12}
+};
+constexpr JetPoint kJetCarBase[] = {{368,300}, {304,300}};
+constexpr JetPoint kJetZoomOffset[] = {
+    {2,-132}, {-67,-104}, {-120,-58}, {-147,2}, {-121,60}, {-74,105},
+    {1,136}, {74,105}, {118,60}, {145,0}, {122,-59}, {70,-102}
+};
+constexpr Rect kJetVisible128{16, 24, 640, 512}; // 128 px sprites can enter from the left or top.
+constexpr JetPoint kJetRide[12][2] = {
+    {{0,0},{0,0}}, {{-4,-16},{4,16}}, {{-16,-27},{16,27}}, {{-33,-31},{32,30}},
+    {{-49,-27},{48,26}}, {{-60,-15},{59,14}}, {{-64,2},{62,-2}}, {{-60,18},{58,-18}},
+    {{-48,29},{46,-29}}, {{-31,33},{30,-32}}, {{-15,29},{14,-28}}, {{-4,17},{3,-16}}
+};
+
+struct JetRail {
+    int direction = 0;
+    int kind = 0;
+    int speed = 3000;
+    bool foreground = false;
+    JetPoint origin{}, tile{};
+
+    JetPoint along(int pixels) const {
+        const auto step = kJetStep[direction];
+        return {step.x * pixels / kJetLength, step.y * pixels / kJetLength};
+    }
+};
+
+bool jet_number(std::string_view text, int& value) {
+    if (text.empty()) return false;
+    if (text.front() == '+') text.remove_prefix(1);
+    const auto end = text.data() + text.size();
+    const auto result = std::from_chars(text.data(), end, value);
+    return result.ec == std::errc{} && result.ptr == end;
+}
+
+bool parse_jet_rail(std::string_view line, JetRail& rail) {
+    const auto first = line.find(',');
+    if (first == line.npos || !jet_number(line.substr(0, first), rail.direction)) return false;
+    line.remove_prefix(first + 1);
+    const auto second = line.find(',');
+    int delta = 0;
+    if (!jet_number(line.substr(0, second), rail.kind)) return false;
+    if (second != line.npos && !jet_number(line.substr(second + 1), delta)) return false;
+    if (rail.direction < 0 || rail.direction >= 24 || rail.kind < 0 || rail.kind > 2 ||
+        delta < -32768 || delta > 32767) return false;
+    rail.foreground = rail.direction >= 12;
+    rail.direction %= 12;
+    rail.speed += delta;
+    return rail.speed >= 1000 && rail.speed <= 63000;
+}
+
+struct JetMotion {
+    int segment = kJetStart;
+    int offset = 0;
+    int fraction = 0;
+    JetPoint cars[2] = {kJetCarBase[0], kJetCarBase[1]};
+    int pose_ms[2] = {};
+
+    // The two cars straddle the camera by half a rail. An exact endpoint still
+    // belongs to the old segment until the next pixel of travel.
+    int front() const { return segment + (offset + 32 > kJetLength); }
+
+    JetPoint camera(const std::vector<JetRail>& rails) const {
+        return rails[segment].origin + rails[segment].along(offset);
+    }
+
+    JetPoint scroll(const std::vector<JetRail>& rails) const {
+        return JetPoint{368, 333} - camera(rails);
+    }
+
+    JetPoint car_center(const std::vector<JetRail>& rails, int car) const {
+        const JetRail& rail = rails[front() - car];
+        const int px = offset + 32 - (front() - segment) * kJetLength;
+        return rail.origin + rail.along(px);
+    }
+
+    int travel(int speed) {
+        fraction += speed;
+        const int pixels = fraction / 1000;
+        fraction %= 1000;
+        return pixels;
+    }
+
+    void advance(const std::vector<JetRail>& rails) {
+        offset += travel(rails[segment].speed);
+        if (offset <= kJetLength) return;
+        offset -= kJetLength;
+        ++segment;
+    }
+
+    void tick(const std::vector<JetRail>& rails) {
+        const JetMotion prev = *this;
+        advance(rails);
+        const JetPoint pan = camera(rails) - prev.camera(rails);
+        for (int i = 0; i < 2; ++i) {
+            const int dir = rails[front() - i].direction;
+            // Each rider restarts the two poses when its own car turns.
+            pose_ms[i] = dir == rails[prev.front() - i].direction ? pose_ms[i] + kJetTickMs : 0;
+            if (dir == rails[segment].direction) {
+                cars[i] = kJetCarBase[i] + kJetRide[dir][i];
+                continue;
+            }
+            // On a bend the car and camera follow different segments for half a tile.
+            cars[i] = cars[i] + (car_center(rails, i) - prev.car_center(rails, i)) - pan;
+        }
+    }
+};
 
 std::string format_number(int value) {
     const bool neg = value < 0;
@@ -541,25 +696,15 @@ void fill_circle(std::vector<uint8_t>* frame, int cx, int cy, int rad,
     }
 }
 
-void draw_line(std::vector<uint8_t>* frame, int x0, int y0, int x1, int y1,
-               int thick, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
-    const int steps = std::max(1, std::max(std::abs(x1 - x0), std::abs(y1 - y0)));
-    const int half = std::max(1, thick / 2);
-    for (int i = 0; i <= steps; ++i) {
-        const int px = x0 + ((x1 - x0) * i) / steps;
-        const int py = y0 + ((y1 - y0) * i) / steps;
-        fill_rect(frame, px - half, py - half, thick, thick, r, g, b, a);
-    }
-}
-
 void blit_sprite_scaled(std::vector<uint8_t>* frame, const Sprite& sp,
                         int dx, int dy, int dw, int dh, uint8_t alpha = 255,
-                        bool flip_x = false) {
+                        bool flip_x = false, Rect clip = {0, 0, kScreenW, kScreenH}) {
     if (!frame || !sp.valid() || dw <= 0 || dh <= 0 || alpha == 0) return;
-    const int x0 = std::max(0, dx);
-    const int y0 = std::max(0, dy);
-    const int x1 = std::min(kScreenW, dx + dw);
-    const int y1 = std::min(kScreenH, dy + dh);
+    const int x0 = std::max(clip.x, dx);
+    const int y0 = std::max(clip.y, dy);
+    const int x1 = std::min(clip.x + clip.w, dx + dw);
+    const int y1 = std::min(clip.y + clip.h, dy + dh);
+    if (x1 <= x0 || y1 <= y0) return;
     for (int py = y0; py < y1; ++py) {
         const int sy = std::min(sp.h - 1, ((py - dy) * sp.h) / dh);
         const uint8_t* srow = sp.rgba.data() + size_t(sy) * sp.w * 4;
@@ -604,11 +749,18 @@ void draw_text_left(const FontRenderer* font, std::vector<uint8_t>* frame,
 }
 
 // Convert PC 800x600 coordinate into centered 960x720 (exact 1.2x scale).
-inline int pc_to_screen_x(int px) { return kPlayX + (px * 6) / 5; }
-inline int pc_to_screen_y(int py) { return (py * 6) / 5; }
+constexpr int pc_to_screen_x(int px) { return kPlayX + (px * 6) / 5; }
+constexpr int pc_to_screen_y(int py) { return (py * 6) / 5; }
 inline int pc_to_screen_len(int len) { return (len * 6) / 5; }
 inline int screen_to_pc_x(int sx) { return ((sx - kPlayX) * 5) / 6; }
 inline int screen_to_pc_y(int sy) { return (sy * 5) / 6; }
+
+// Use the same rounded edges for clipping and input at 1.2x scale.
+constexpr Rect kJetScreenView{
+    pc_to_screen_x(kJetView.x), pc_to_screen_y(kJetView.y),
+    pc_to_screen_x(kJetView.x + kJetView.w) - pc_to_screen_x(kJetView.x),
+    pc_to_screen_y(kJetView.y + kJetView.h) - pc_to_screen_y(kJetView.y)
+};
 
 void blit_sprite_pc(std::vector<uint8_t>* frame, const Sprite& sp,
                     int px, int py, uint8_t alpha = 255) {
@@ -641,30 +793,14 @@ int game_index(DcsvCircusPartyMinigame::Game g) {
 
 const char* game_title(DcsvCircusPartyMinigame::Game g) {
     switch (g) {
-    case DcsvCircusPartyMinigame::Game::JetCoaster: return "CIRCUS COASTER";
+    case DcsvCircusPartyMinigame::Game::JetCoaster: return "JET COASTER";
     case DcsvCircusPartyMinigame::Game::ForestRun: return "FOREST FRUITS";
     case DcsvCircusPartyMinigame::Game::HorrorDoor: return "THE LOCKED DOOR";
     }
     return "CIRCUS PARTY";
 }
 
-const char* game_subtitle(DcsvCircusPartyMinigame::Game g) {
-    switch (g) {
-    case DcsvCircusPartyMinigame::Game::JetCoaster: return "Track the coaster car & snap Kotori when she smiles!";
-    case DcsvCircusPartyMinigame::Game::ForestRun: return "Shake trees & bushes to grab more fruits than Nemu!";
-    case DcsvCircusPartyMinigame::Game::HorrorDoor: return "Deduce the secret 4-statue order using HIT & BLOW clues!";
-    }
-    return "";
-}
-
-int clear_target_score(DcsvCircusPartyMinigame::Game g) {
-    switch (g) {
-    case DcsvCircusPartyMinigame::Game::JetCoaster: return 1000;
-    case DcsvCircusPartyMinigame::Game::ForestRun: return 600;
-    case DcsvCircusPartyMinigame::Game::HorrorDoor: return 4; // 4 HITs to clear
-    }
-    return 1000;
-}
+constexpr int kJetQualify = 60;
 
 // Exact PC (800x600) layout constants for Game 3 (/3: Akazu no Tobira / The Locked Door)
 constexpr int kDoorTimeLimitMs = 300000; // 5 minutes (0x45ACB8 stage 0 = 300,000 ms)
@@ -675,7 +811,7 @@ constexpr int kDoorFloorY = 392;
 constexpr Rect kDoorBtnConfirmPc{504, 168, 64, 64};
 constexpr Rect kDoorBtnHistoryPc{532, 234, 88, 34};
 constexpr Rect kDoorBtnHourglassPc{584, 168, 64, 64};
-constexpr Rect kDoorTitleBtnPc[3] = {
+constexpr Rect kTitleBtnPc[3] = {
     {260, 336, 284, 46}, // GAME START
     {260, 403, 284, 46}, // HOW TO PLAY
     {260, 472, 284, 46}, // EXIT
@@ -727,25 +863,10 @@ struct DcsvCircusPartyMinigame::Impl {
     uint32_t rng = 0xC12C05u;
     uint32_t phase_ms = 0;
     uint32_t total_ms = 0;
-    int time_left_ms = 45000;
+    int time_left_ms = 0;
     int score = 0;
-    int cpu_score = 0; // Rival Nemu score in Forest Fruits
-    int combo = 0;
-    int best_combo = 0;
     int hits = 0;
     int misses = 0;
-
-    std::string popup_text;
-    uint32_t popup_color = 0xFFE66D;
-    int popup_ms = 0;
-
-    // Input state
-    bool pointer_down = false;
-    bool btn_left = false;
-    bool btn_right = false;
-    bool btn_up = false;
-    bool btn_down = false;
-    bool btn_action = false;
 
     // Audio queue
     std::vector<PcmRequest> audio_queue;
@@ -755,10 +876,9 @@ struct DcsvCircusPartyMinigame::Impl {
     Sprite sp_title;
     Sprite sp_h2p[2];
     int h2p_page = 0;
-    Dc1HelpLang help_lang = Dc1HelpLang::En; // Resolved from dc4::get_language() (ID patch: ID/EN toggle, EN patch: EN only)
-    bool h2p_return_to_play = false;
+    Dc1HelpLang help_lang = Dc1HelpLang::En;
+    Phase h2p_return = Phase::Title;
     Sprite sp_bg[2];
-    Sprite sp_frame_overlay;
 
     // Shared title / overlay sprites from DATA.TCD
     std::array<Sprite, 3> sp_title_trg1;  // T_TRG01_1..3 (GAME START)
@@ -774,20 +894,27 @@ struct DcsvCircusPartyMinigame::Impl {
 
     // Game 1 (/1 Jet Coaster) sprites
     std::array<Sprite, 12> jet_course;    // JET_COURSE000..330
-    std::array<Sprite, 6> jet_kotori;     // JET_CHRA00_00..05 (smiling/posing)
-    std::array<Sprite, 6> jet_junichi;    // JET_CHRE00_00..05 (blurry/facing away)
-    std::array<Sprite, 6> jet_ride;       // JET_RIDE01_00..05 (coaster car)
-    std::array<Sprite, 4> jet_hana;       // JET_HANAP01..04 (sparkle petals)
-    Sprite sp_jet_joint;
+    std::array<std::array<std::array<Sprite, 12>, 2>, 2> jet_riders;
+    std::array<std::array<Sprite, 12>, 2> jet_ride;
+    std::array<std::array<Sprite, 6>, 2> jet_fine;
+    std::array<Sprite, 7> jet_zoom;
+    std::array<Sprite, 6> jet_nice;
+    std::array<Sprite, 4> jet_miss;
+    std::array<std::array<Sprite, 8>, 4> jet_fireworks;
+    std::array<Sprite, 10> jet_digits;
 
-    // Game 2 (/2 Forest Fruits) sprites
-    std::array<Sprite, 5> ara_miharu;     // ARA_CHRA01..05 (player)
-    std::array<Sprite, 5> ara_nemu;       // ARA_CHRB01..05 (rival CPU)
-    std::array<Sprite, 2> ara_tree;       // ARA_TREE01..02
-    std::array<Sprite, 2> ara_grass;      // ARA_GRASS01..02
-    Sprite ara_lake;                      // ARA_LAKE01
-    std::array<Sprite, 6> ara_fruits;     // ARA_FOODB03..08
-    std::array<Sprite, 2> ara_jama;       // ARA_JAMA01..02 (trap/bug)
+    // Game 2 (/2 Forest Fruits)
+    std::array<Sprite, 20> ara_player, ara_miharu;
+    std::array<std::array<Sprite, 7>, forest::KindCount> ara_objects;
+    std::array<Sprite, forest::KindCount> ara_cursor;
+    std::array<Sprite, 10> ara_food, ara_points, ara_digits, ara_seconds, ara_fraction;
+    std::array<Sprite, 2> ara_jama;
+    std::array<Sprite, 6> ara_time_over;
+    std::vector<Sprite> ara_result;
+    Sprite ara_minus, ara_dot;
+    std::unique_ptr<forest::Round> forest_round;
+    int forest_hover = -1;
+    static constexpr uint32_t kForestOverMs = 3000;
 
     // Game 3 (/3 Akazu no Tobira — Mastermind / Hit & Blow) sprites
     Sprite door_flame_stage1;             // DOOR_FLAME01 (4 pedestals + 4 sealed boxes)
@@ -807,49 +934,26 @@ struct DcsvCircusPartyMinigame::Impl {
     std::array<Sprite, 8> door_hurry;     // DOOR_FONTB00..07 ("Hurry up!")
 
     // --- Game 1: Jet Coaster Rail Photo Shoot (/1) ---
-    float jet_cam_x = 640.0f;
-    float jet_cam_y = 360.0f;
-    float jet_coaster_t = 0.0f;  // parametric position along rollercoaster loop
-    float jet_car_x = 640.0f;
-    float jet_car_y = 360.0f;
-    float jet_car_speed = 0.55f;
-    bool jet_kotori_posing = true;
-    int jet_pose_timer_ms = 2000;
-    bool jet_zoom = false;
-    int jet_flash_ms = 0;
-    int jet_cooldown_ms = 0;
-    int jet_film_left = 12;
-    int jet_sparkle_ms = 0;
-
-    // --- Game 2: Forest Fruits vs Nemu (/2) ---
-    struct ForestSpot {
-        float x = 0, y = 0;
-        int kind = 0; // 0=tree, 1=grass, 2=lake
-        int fruit_idx = 0;
-        bool has_item = false;
-        bool is_trap = false;
-        int respawn_ms = 0;
-        int shake_ms = 0;
-    };
-    struct FallingFruit {
-        float x = 0, y = 0, vx = 0, vy = 0;
-        int fruit_idx = 0;
-        int life_ms = 0;
-        bool for_player = true;
-    };
-    float ara_x = 460.0f, ara_y = 430.0f;
-    int ara_facing = 0;
-    int ara_anim_ms = 0;
-    int ara_stun_ms = 0;
-    int ara_action_ms = 0;
-    // Rival CPU (Nemu)
-    float nemu_x = 820.0f, nemu_y = 430.0f;
-    int nemu_facing = 1;
-    int nemu_anim_ms = 0;
-    int nemu_target_spot = -1;
-    int nemu_action_cd_ms = 800;
-    std::vector<ForestSpot> ara_spots;
-    std::vector<FallingFruit> ara_drops;
+    std::vector<JetRail> jet_rail;
+    JetMotion jet_motion;
+    int jet_finish_segment = 0;
+    int jet_duration_ms = 0;
+    int jet_tick_ms = 0;
+    int jet_target_taken = -1;
+    int jet_miss_ms = 0;
+    int jet_exit_px = 0;
+    int jet_clear_ms = 0;
+    struct JetZoom { JetPoint pos; bool foreground; int age_ms = -1; };
+    std::vector<JetZoom> jet_zooms;
+    struct JetPhoto { int points, age_ms; };
+    std::vector<JetPhoto> jet_photos;
+    struct JetBurst { JetPoint pos; int color, frame_ms, age_ms; };
+    std::vector<JetBurst> jet_bursts;
+    int jet_next_burst_ms = 0;
+    std::array<PcmRequest, 3> jet_wheels;
+    PcmRequest jet_rail_joint;
+    int jet_wheel_band = -1;
+    bool jet_joint_pending = false;
 
     // --- Game 3: Akazu no Tobira — Utamaru Hit & Blow Logic Puzzle (/3) ---
     struct DoorAttempt {
@@ -859,7 +963,10 @@ struct DcsvCircusPartyMinigame::Impl {
     };
     enum class DoorOutcome { None, TimeOver, Miss, Clear };
 
-    int door_title_sel = 0;                  // 0=START, 1=HOW TO PLAY, 2=EXIT
+    int title_selection = 0;                  // 0=START, 1=HOW TO PLAY, 2=EXIT
+    bool title_focus_visible = true;
+    int modal_selection = 0;
+    bool help_language_focus = false;
     std::array<int, 4> door_secret = {1, 2, 3, 4};
     std::array<int, 4> door_pedestal = {0, 0, 0, 0}; // 0=empty, 1..4=statue ID
     std::array<int, 4> door_floor = {1, 2, 3, 4};    // floor home slots
@@ -881,8 +988,6 @@ struct DcsvCircusPartyMinigame::Impl {
 
     // Touch button rects (top-left x<160, y<230 stays clear of Android pills!)
     Rect rc_pause{1136, 20, 124, 52};
-    Rect rc_title_start{460, 560, 190, 58};
-    Rect rc_title_h2p{670, 560, 190, 58};
     Rect rc_title_exit{1136, 20, 124, 52};
     Rect rc_h2p_next{540, 628, 200, 56};
     Rect rc_door_help_margin{14, 634, 132, 56};
@@ -902,14 +1007,8 @@ struct DcsvCircusPartyMinigame::Impl {
     Rect rc_modal_secondary{470, 486, 340, 58};
     Rect rc_modal_tertiary{470, 560, 340, 50};
 
-    // Left D-pad (below y=350, clear of top-left Android pills)
-    Rect rc_pad_up{48, 360, 68, 68};
-    Rect rc_pad_down{48, 504, 68, 68};
-    Rect rc_pad_left{8, 432, 68, 68};
-    Rect rc_pad_right{88, 432, 68, 68};
-    // Right action buttons
     Rect rc_act_primary{1130, 468, 136, 112};
-    Rect rc_act_secondary{1130, 342, 136, 102};
+    Rect rc_jet_zoom{(kPlayX - rc_act_primary.w) / 2, rc_act_primary.y, rc_act_primary.w, rc_act_primary.h};
 
     uint32_t next_rand() {
         rng = rng * 1664525u + 1013904223u;
@@ -921,18 +1020,30 @@ struct DcsvCircusPartyMinigame::Impl {
         return lo + int(next_rand() % uint32_t(hi - lo + 1));
     }
 
-    void queue_se(const std::string& name, bool loop = false, bool is_bgm = false) {
+    void queue_se(const std::string& name, bool loop = false, bool is_bgm = false,
+                  PcmRequest::Effect effect = PcmRequest::Effect::Auto) {
         if (!tcd_loaded) return;
         PcmRequest req;
         if (tcd.decode_se(name, &req, loop, is_bgm)) {
+            req.effect = effect;
             audio_queue.push_back(std::move(req));
         }
     }
 
-    void show_popup(const std::string& text, uint32_t color, int ms = 900) {
-        popup_text = text;
-        popup_color = color;
-        popup_ms = ms;
+    void queue_game_bgm() {
+        switch (cur_game) {
+        case Game::JetCoaster: queue_se("0X_BGM_COURSE", true, true); break;
+        case Game::ForestRun:  queue_se("0X_BGM_FOREST", true, true); break;
+        case Game::HorrorDoor: queue_se("0X_BGM_HORROR", true, true); break;
+        }
+    }
+
+    void enter_title() {
+        phase = Phase::Title;
+        phase_ms = 0;
+        title_selection = 0;
+        title_focus_visible = cur_game == Game::HorrorDoor;
+        queue_game_bgm();
     }
 
     static std::string fmt2(const char* prefix, int n) {
@@ -971,6 +1082,9 @@ struct DcsvCircusPartyMinigame::Impl {
             tcd.decode_spd8(fmt2("DOOR_UTAC", i + 1), &door_uta_c[i]);
             tcd.decode_spd8(fmt2("DOOR_FONTB", i), &door_hurry[i]);
         }
+    }
+
+    void load_title_animations() {
         for (int i = 0; i < 3; ++i) {
             tcd.decode_spd8("T_TRG01_" + std::to_string(i + 1), &sp_title_trg1[i]);
         }
@@ -995,57 +1109,114 @@ struct DcsvCircusPartyMinigame::Impl {
         }
     }
 
+    void load_jet_assets() {
+        constexpr const char* wheels[] = {"02_LOW_SPEED", "03_MID_SPEED", "04_HIGH_SPEED"};
+        for (int i = 0; i < 3; ++i) {
+            tcd.decode_se(wheels[i], &jet_wheels[i], true, false);
+            jet_wheels[i].effect = PcmRequest::Effect::Wheels;
+        }
+        tcd.decode_se("05_METAL", &jet_rail_joint, false, false);
+        jet_rail_joint.effect = PcmRequest::Effect::RailJoint;
+        tcd.decode_spd8("TITLE01", &sp_title);
+        tcd.decode_spd8("H2P01", &sp_h2p[0]);
+        tcd.decode_spd8("JET_FLAME", &sp_bg[0]);
+        tcd.decode_spd8("JET_BG", &sp_bg[1]);
+        for (int i = 0; i < 12; ++i) {
+            tcd.decode_spd8(fmt3("JET_COURSE", i * 30), &jet_course[i]);
+            tcd.decode_spd8(fmt2("JET_RIDE01_", i), &jet_ride[0][i]);
+            tcd.decode_spd8(fmt2("JET_RIDE02_", i), &jet_ride[1][i]);
+            tcd.decode_spd8(fmt2("JET_CHRE00_", i), &jet_riders[0][0][i]);
+            tcd.decode_spd8(fmt2("JET_CHRE01_", i), &jet_riders[0][1][i]);
+            tcd.decode_spd8(fmt2("JET_CHRA00_", i), &jet_riders[1][0][i]);
+            tcd.decode_spd8(fmt2("JET_CHRA01_", i), &jet_riders[1][1][i]);
+        }
+        constexpr const char* angle[] = {"00", "150", "120", "90", "60", "30"};
+        for (int i = 0; i < 6; ++i) {
+            tcd.decode_spd8(std::string("JET_FINE_N") + angle[i], &jet_fine[0][i]);
+            tcd.decode_spd8(std::string("JET_FINE_Z") + angle[i], &jet_fine[1][i]);
+            tcd.decode_spd8(fmt2("JET_FONT_N", i + 1), &jet_nice[i]);
+        }
+        for (int i = 0; i < 4; ++i) {
+            tcd.decode_spd8(fmt2("JET_FONT_M", i + 1), &jet_miss[i]);
+        }
+        constexpr const char* colors[] = {"JET_HANAB", "JET_HANAG", "JET_HANAP", "JET_HANAY"};
+        for (int color = 0; color < 4; ++color) {
+            for (int i = 0; i < 8; ++i)
+                tcd.decode_spd8(fmt2(colors[color], i + 1), &jet_fireworks[color][i]);
+        }
+        for (int i = 0; i < 10; ++i) tcd.decode_spd8(fmt2("MAIN_SCORE", i), &jet_digits[i]);
+        for (int i = 0; i < 7; ++i) tcd.decode_spd8(fmt2("JET_ZOOM", i), &jet_zoom[i]);
+    }
+
+    void load_forest_assets() {
+        tcd.decode_spd8("TITLE02", &sp_title);
+        tcd.decode_spd8("H2P02", &sp_h2p[0]);
+        tcd.decode_spd8("ARA_FLAME2", &sp_bg[0]);
+        tcd.decode_spd8("ARA_FLAME", &sp_bg[1]);
+        const std::string prefix = "ARA_CHR";
+        for (int i = 0; i < 20; ++i) {
+            tcd.decode_spd8(fmt2((prefix + char('A' + i / 5)).c_str(), i % 5 + 1), &ara_player[i]);
+            tcd.decode_spd8(fmt2((prefix + char('I' + i / 5)).c_str(), i % 5 + 1), &ara_miharu[i]);
+        }
+        constexpr const char* names[] = {"ARA_TREE02", "ARA_TREE01", "ARA_GRASS02", "ARA_GRASS01",
+                                         "ARA_RIVER01", "ARA_LAKE01"};
+        constexpr const char* suffix[] = {"", "B", "C", "R1", "R2", "R3", "Z"};
+        constexpr int cursors[] = {2, 1, 4, 3, 6, 5};
+        for (int i = 0; i < forest::KindCount; ++i) {
+            for (int j = 0; j < 7; ++j) {
+                if (i >= forest::River && (j == 1 || j == 2)) continue;
+                tcd.decode_spd8(std::string(names[i]) + suffix[j], &ara_objects[i][j]);
+            }
+            tcd.decode_spd8(fmt2("ARA_CURSOR", cursors[i]), &ara_cursor[i]);
+            tcd.decode_spd8(fmt2("DOOR_FONTC", i + 1), &ara_time_over[i]);
+        }
+        for (int i = 0; i < 10; ++i) {
+            tcd.decode_spd8(fmt2("ARA_FOODB", forest::kFood[i]), &ara_food[i]);
+            const int pts = forest::kPoints[i];
+            tcd.decode_spd8(std::string(pts < 0 ? "ARE_SCO_" : "ARE_SCO") + std::to_string(std::abs(pts)),
+                            &ara_points[i]);
+            tcd.decode_spd8(fmt2("MAIN_SCOB", i), &ara_digits[i]);
+            tcd.decode_spd8(fmt2("MAIN_TIME", i), &ara_seconds[i]);
+            tcd.decode_spd8(fmt2("MAIN_TIMEB", i), &ara_fraction[i]);
+        }
+        tcd.decode_spd8("MAIN_SCOB_", &ara_minus);
+        tcd.decode_spd8("MAIN_TIME_", &ara_dot);
+        for (int i = 0; i < 2; ++i) tcd.decode_spd8(fmt2("ARA_JAMA", i + 1), &ara_jama[i]);
+    }
+
+    int forest_result_frames() const {
+        const int other = forest_round->rival_score;
+        return score > other ? 12 : score == other ? 9 : 10;
+    }
+
+    uint32_t forest_title_ms() const {
+        return kForestOverMs + (forest_result_frames() - 1) * 100 + 3000 + 300;
+    }
+
+    void load_forest_result() {
+        const int other = forest_round->rival_score;
+        const char* prefix = score > other ? "MAIN_WIN" : score == other ? "MAIN_DRAW" : "MAIN_LOSE";
+        ara_result.resize(forest_result_frames());
+        for (int i = 0; i < int(ara_result.size()); ++i)
+            tcd.decode_spd8(fmt3(prefix, i + 1), &ara_result[i]);
+    }
+
     void load_game_assets() {
         sp_title = {};
         sp_h2p[0] = {};
         sp_h2p[1] = {};
         sp_bg[0] = {};
         sp_bg[1] = {};
-        sp_frame_overlay = {};
         if (!tcd_loaded) return;
 
+        load_title_animations();
         switch (cur_game) {
         case Game::JetCoaster:
-            tcd.decode_spd8("TITLE01", &sp_title);
-            tcd.decode_spd8("H2P01", &sp_h2p[0]);
-            tcd.decode_spd8("JET_BG", &sp_bg[0]);
-            tcd.decode_spd8("JET_BG2", &sp_bg[1]);
-            tcd.decode_spd8("JET_FLAME", &sp_frame_overlay, true);
-            tcd.decode_spd8("JET_JOINT", &sp_jet_joint, true);
-            for (int i = 0; i < 12; ++i) {
-                char nm[32];
-                std::snprintf(nm, sizeof(nm), "JET_COURSE%03d", i * 30);
-                tcd.decode_spd8(nm, &jet_course[i], true);
-            }
-            for (int i = 0; i < 6; ++i) {
-                tcd.decode_spd8(fmt2("JET_CHRA00_", i), &jet_kotori[i], true);
-                tcd.decode_spd8(fmt2("JET_CHRE00_", i), &jet_junichi[i], true);
-                tcd.decode_spd8(fmt2("JET_RIDE01_", i), &jet_ride[i], true);
-            }
-            for (int i = 0; i < 4; ++i) {
-                tcd.decode_spd8(fmt2("JET_HANAP", i + 1), &jet_hana[i], true);
-            }
+            load_jet_assets();
             break;
 
         case Game::ForestRun:
-            tcd.decode_spd8("TITLE02", &sp_title);
-            tcd.decode_spd8("H2P02", &sp_h2p[0]);
-            tcd.decode_spd8("ARA_FLAME", &sp_bg[0]);
-            tcd.decode_spd8("ARA_FLAME2", &sp_frame_overlay, true);
-            for (int i = 0; i < 5; ++i) {
-                tcd.decode_spd8(fmt2("ARA_CHRA", i + 1), &ara_miharu[i], true);
-                tcd.decode_spd8(fmt2("ARA_CHRB", i + 1), &ara_nemu[i], true);
-            }
-            tcd.decode_spd8("ARA_TREE01", &ara_tree[0], true);
-            tcd.decode_spd8("ARA_TREE02", &ara_tree[1], true);
-            tcd.decode_spd8("ARA_GRASS01", &ara_grass[0], true);
-            tcd.decode_spd8("ARA_GRASS02", &ara_grass[1], true);
-            tcd.decode_spd8("ARA_LAKE01", &ara_lake, true);
-            for (int i = 0; i < 6; ++i) {
-                tcd.decode_spd8(fmt2("ARA_FOODB", i + 3), &ara_fruits[i], true);
-            }
-            tcd.decode_spd8("ARA_JAMA01", &ara_jama[0], true);
-            tcd.decode_spd8("ARA_JAMA02", &ara_jama[1], true);
+            load_forest_assets();
             break;
 
         case Game::HorrorDoor:
@@ -1054,89 +1225,101 @@ struct DcsvCircusPartyMinigame::Impl {
         }
     }
 
+    bool load_jet_rail(std::string_view table) {
+        jet_rail.assign(kJetStart + 1, {});
+        for (int i = 0; i <= kJetStart; ++i) {
+            jet_rail[i].origin.x = (i - kJetStart) * kJetLength;
+            jet_rail[i].tile.x = (i - kJetStart) * 64;
+        }
+        JetPoint origin{kJetLength, 0};
+        while (!table.empty()) {
+            const auto end = table.find('\n');
+            auto line = table.substr(0, end);
+            table.remove_prefix(end == table.npos ? table.size() : end + 1);
+            if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+            if (line.empty() || line.front() == '/') continue;
+            JetRail rail;
+            rail.speed = jet_rail.back().speed;
+            if (!parse_jet_rail(line, rail)) return false;
+            rail.origin = origin;
+            // The first data tile starts 64 pixels after tile 5. Travel uses 63.
+            rail.tile = origin + kJetPivot[rail.direction] + JetPoint{1, 0};
+            jet_rail.push_back(rail);
+            if (rail.kind == 2) jet_zooms.push_back({rail.tile + kJetZoomOffset[rail.direction], rail.foreground});
+            origin = origin + kJetStep[rail.direction];
+        }
+        // The last row is the exit marker. Keep five extra tiles visible on the right.
+        jet_finish_segment = int(jet_rail.size()) - 1;
+        if (jet_finish_segment <= kJetStart) return false;
+        for (int i = 0; i < 5; ++i) {
+            const JetPoint tile = jet_rail.back().tile + JetPoint{64, 0};
+            jet_rail.push_back({0, 0, jet_rail.back().speed, false, origin, tile});
+            origin.x += kJetLength;
+        }
+        jet_duration_ms = 0;
+        for (JetMotion m; m.front() < jet_finish_segment; m.advance(jet_rail))
+            jet_duration_ms += kJetTickMs;
+        return true;
+    }
+
     void begin_gameplay() {
+        // Keep the READY cue clear and start the round's loop at GO.
+        if (phase == Phase::Title && cur_game != Game::HorrorDoor) stop_bgm_pending = true;
         phase = Phase::Ready;
         phase_ms = 0;
         paused = false;
         score = 0;
-        cpu_score = 0;
-        combo = 0;
-        best_combo = 0;
         hits = 0;
         misses = 0;
-        popup_ms = 0;
         cleared_run = false;
-        btn_left = btn_right = btn_up = btn_down = btn_action = false;
 
         switch (cur_game) {
         case Game::JetCoaster:
-            time_left_ms = 45000;
-            jet_cam_x = float(kPlayX + kPlayW / 2);
-            jet_cam_y = float(kPlayH / 2);
-            jet_coaster_t = 0.0f;
-            jet_car_speed = 0.62f;
-            jet_kotori_posing = true;
-            jet_pose_timer_ms = 2200;
-            jet_zoom = false;
-            jet_flash_ms = 0;
-            jet_cooldown_ms = 0;
-            jet_film_left = 12;
-            jet_sparkle_ms = 0;
-            update_jet_car_pos();
-            queue_se("0X_BGM_COURSE", true, true);
-            queue_se("01_START_SPEED");
+            time_left_ms = jet_duration_ms;
+            total_ms = 0;
+            jet_motion = {};
+            jet_tick_ms = 0;
+            jet_target_taken = -1;
+            for (auto& zoom : jet_zooms) zoom.age_ms = -1;
+            jet_photos.clear();
+            jet_bursts.clear();
+            jet_next_burst_ms = 0;
+            jet_miss_ms = jet_exit_px = jet_clear_ms = 0;
+            jet_joint_pending = false;
             break;
 
         case Game::ForestRun:
-            time_left_ms = 45000;
-            ara_x = float(kPlayX + 260);
-            ara_y = 430.0f;
-            ara_facing = 0;
-            ara_stun_ms = 0;
-            ara_action_ms = 0;
-            nemu_x = float(kPlayX + kPlayW - 260);
-            nemu_y = 430.0f;
-            nemu_facing = 1;
-            nemu_target_spot = -1;
-            nemu_action_cd_ms = 900;
-            ara_drops.clear();
-            init_forest_spots();
-            queue_se("0X_BGM_FOREST", true, true);
+            time_left_ms = forest::kTicks * forest::kTickMs;
+            forest_round = std::make_unique<forest::Round>(rng);
+            next_rand();
+            forest_hover = -1;
             break;
 
         case Game::HorrorDoor:
             time_left_ms = kDoorTimeLimitMs;
             setup_door_game();
-            queue_se("0X_BGM_HORROR", true, true);
+            queue_game_bgm();
             break;
         }
-        queue_se("0X_GAMESTART");
+        if (cur_game == Game::HorrorDoor) queue_se("0X_GAMESTART");
     }
 
     void finish_gameplay() {
         phase = Phase::Result;
+        modal_selection = 0;
         phase_ms = 0;
         paused = false;
         stop_bgm_pending = true;
 
-        const int target = clear_target_score(cur_game);
-        bool ok = false;
-        if (cur_game == Game::HorrorDoor) {
-            ok = (door_outcome == DoorOutcome::Clear);
-        } else if (cur_game == Game::ForestRun) {
-            ok = (score >= target && score >= cpu_score);
-        } else {
-            ok = (score >= target);
+        switch (cur_game) {
+        case Game::HorrorDoor: cleared_run = door_outcome == DoorOutcome::Clear; break;
+        case Game::ForestRun: cleared_run = score > forest_round->rival_score; break;
+        case Game::JetCoaster: cleared_run = score >= kJetQualify; break;
         }
-        cleared_run = ok;
 
         const int idx = game_index(cur_game);
-        if (ok) {
-            persist.cleared[idx] = true;
-            if (cur_game != Game::HorrorDoor) queue_se("17_GAMECLEAR");
-        } else {
-            if (cur_game != Game::HorrorDoor) queue_se("0X_GAMEOVER");
-        }
+        if (cleared_run) persist.cleared[idx] = true;
+        if (cur_game == Game::JetCoaster) queue_se(cleared_run ? "17_GAMECLEAR" : "0X_GAMEOVER");
         if (score > persist.high_score[idx]) {
             persist.high_score[idx] = score;
         }
@@ -1146,225 +1329,184 @@ struct DcsvCircusPartyMinigame::Impl {
     // -----------------------------------------------------------------------
     // Game 1 (/1): Jet Coaster Rail Photo Shoot
     // -----------------------------------------------------------------------
-    void update_jet_car_pos() {
-        // Figure-8 / looping amusement park coaster path inside the 960x720 viewport
-        const float cx = float(kPlayX + kPlayW / 2);
-        const float cy = 370.0f;
-        jet_car_x = cx + std::sin(jet_coaster_t) * 340.0f;
-        jet_car_y = cy + std::sin(jet_coaster_t * 2.0f) * 145.0f - std::cos(jet_coaster_t) * 55.0f;
+    bool jet_accepts_photos() const {
+        return phase == Phase::Playing && !paused && jet_motion.front() < jet_finish_segment;
     }
 
-    void snap_jet_photo() {
-        if (jet_cooldown_ms > 0 || jet_film_left <= 0) return;
-        jet_cooldown_ms = 320;
-        jet_flash_ms = 160;
-        --jet_film_left;
-        queue_se("06_SHOT_01");
-
-        const float rx = jet_zoom ? 90.0f : 128.0f;
-        const float ry = jet_zoom ? 76.0f : 108.0f;
-        const float dx = std::fabs(jet_car_x - jet_cam_x);
-        const float dy = std::fabs(jet_car_y - jet_cam_y);
-        if (dx > rx || dy > ry) {
-            combo = 0;
-            ++misses;
-            queue_se("08_MISS");
-            show_popup("OUT OF FRAME!", 0xFF7B7B, 750);
-        } else if (!jet_kotori_posing) {
-            combo = 0;
-            ++misses;
-            score = std::max(0, score - 50);
-            queue_se("0X_BAD");
-            show_popup("NOT SMILING! -50", 0xFFB86C, 800);
-        } else {
-            ++hits;
-            ++combo;
-            best_combo = std::max(best_combo, combo);
-            const float center_acc = 1.0f - std::clamp((dx / rx + dy / ry) * 0.5f, 0.0f, 1.0f);
-            const int pts = int((jet_zoom ? 320 : 200) + center_acc * 160.0f) + std::min(combo - 1, 5) * 40;
-            score += pts;
-            jet_sparkle_ms = 700;
-            queue_se("07_SUCCESS");
-            show_popup((center_acc > 0.65f ? "PERFECT SMILE! +" : "NICE SHOT! +") + std::to_string(pts),
-                       0x7CFFB2, 900);
-        }
-
-        if (jet_film_left <= 0) {
-            finish_gameplay();
-        }
+    int jet_wheel_sound() const {
+        if (!jet_accepts_photos()) return -1;
+        const int speed = jet_rail[jet_motion.segment].speed;
+        const int band = speed <= 4000 ? 0 : (speed <= 6000 ? 1 : 2);
+        return jet_wheels[band].pcm.empty() ? -1 : band;
     }
 
-    void update_jet(uint32_t dt_ms) {
-        const float dt = float(dt_ms) / 1000.0f;
-        if (jet_flash_ms > 0) jet_flash_ms = std::max(0, jet_flash_ms - int(dt_ms));
-        if (jet_cooldown_ms > 0) jet_cooldown_ms = std::max(0, jet_cooldown_ms - int(dt_ms));
-        if (jet_sparkle_ms > 0) jet_sparkle_ms = std::max(0, jet_sparkle_ms - int(dt_ms));
-
-        // Coaster speeds up gently over time
-        const float elapsed_ratio = 1.0f - float(time_left_ms) / 45000.0f;
-        jet_car_speed = 0.60f + elapsed_ratio * 0.48f;
-        jet_coaster_t += jet_car_speed * dt;
-        update_jet_car_pos();
-
-        // Toggle Kotori smiling vs ducking/turning away
-        jet_pose_timer_ms -= int(dt_ms);
-        if (jet_pose_timer_ms <= 0) {
-            jet_kotori_posing = !jet_kotori_posing;
-            jet_pose_timer_ms = jet_kotori_posing ? rand_range(2200, 3400) : rand_range(950, 1550);
-        }
-
-        const float speed = jet_zoom ? 320.0f : 440.0f;
-        if (btn_left) jet_cam_x -= speed * dt;
-        if (btn_right) jet_cam_x += speed * dt;
-        if (btn_up) jet_cam_y -= speed * dt;
-        if (btn_down) jet_cam_y += speed * dt;
-        jet_cam_x = std::clamp(jet_cam_x, float(kPlayX + 90), float(kPlayX + kPlayW - 90));
-        jet_cam_y = std::clamp(jet_cam_y, 120.0f, float(kPlayH - 90));
-    }
-
-    // -----------------------------------------------------------------------
-    // Game 2 (/2): Forest Fruits vs Nemu
-    // -----------------------------------------------------------------------
-    void init_forest_spots() {
-        ara_spots.clear();
-        const struct { float x; float y; int kind; } layout[] = {
-            {290, 210, 0}, {500, 185, 0}, {740, 190, 0}, {970, 215, 0},
-            {340, 405, 1}, {640, 375, 2}, {940, 415, 1},
-            {310, 585, 1}, {590, 595, 0}, {890, 585, 1},
-        };
-        for (const auto& p : layout) {
-            ForestSpot s;
-            s.x = p.x;
-            s.y = p.y;
-            s.kind = p.kind;
-            roll_forest_spot(&s);
-            ara_spots.push_back(s);
-        }
-    }
-
-    void roll_forest_spot(ForestSpot* s) {
-        s->has_item = true;
-        s->is_trap = (next_rand() % 5u) == 0;
-        s->fruit_idx = int(next_rand() % 6u);
-        s->respawn_ms = 0;
-        s->shake_ms = 0;
-    }
-
-    void trigger_forest_search() {
-        if (ara_stun_ms > 0) return;
-        ara_action_ms = 240;
-        int best = -1;
-        float best_d = 128.0f;
-        for (int i = 0; i < int(ara_spots.size()); ++i) {
-            const float dx = ara_spots[i].x - ara_x;
-            const float dy = ara_spots[i].y - ara_y;
-            const float d = std::sqrt(dx * dx + dy * dy);
-            if (d < best_d) {
-                best_d = d;
-                best = i;
+    bool take_jet_track_audio(PcmRequest& out) {
+        const int band = jet_wheel_sound();
+        if (band != jet_wheel_band) {
+            jet_wheel_band = band;
+            if (band >= 0) out = jet_wheels[band];
+            else {
+                out = {};
+                out.effect = PcmRequest::Effect::StopWheels;
             }
+            return true;
         }
-        if (best < 0) {
-            queue_se("11_GRASS_ATTACK_01");
-            return;
-        }
-        auto& sp = ara_spots[best];
-        sp.shake_ms = 340;
-        queue_se(sp.kind == 0 ? "10_WOOD_ATTACK_01" : (sp.kind == 2 ? "12_WATER" : "11_GRASS_ATTACK_01"));
-        if (!sp.has_item) {
-            show_popup("EMPTY...", 0xCBD5E1, 550);
-            return;
-        }
-        sp.has_item = false;
-        sp.respawn_ms = rand_range(2600, 4200);
-        if (sp.is_trap) {
-            combo = 0;
+        if (!jet_joint_pending) return false;
+        jet_joint_pending = false;
+        if (!jet_accepts_photos() || jet_rail_joint.pcm.empty()) return false;
+        out = jet_rail_joint;
+        return true;
+    }
+
+    void photograph_jet_target(int button) {
+        if (!jet_accepts_photos()) return;
+        const int front = jet_motion.front();
+        if (front == jet_target_taken || jet_rail[front].kind != button) {
             ++misses;
-            ara_stun_ms = 750;
-            score = std::max(0, score - 80);
-            queue_se("0X_JAM");
-            show_popup("BUG TRAP! -80", 0xFF7B7B, 850);
+            score = std::max(0, score - 1);
+            jet_miss_ms = kJetMissMs;
+            queue_se("08_MISS", false, false, PcmRequest::Effect::Photo);
             return;
         }
+        jet_target_taken = front;
         ++hits;
-        ++combo;
-        best_combo = std::max(best_combo, combo);
-        const int pts = 110 + (sp.fruit_idx % 3) * 35 + std::min(combo - 1, 5) * 25;
-        score += pts;
-        ara_drops.push_back({sp.x, sp.y - 44.0f, float(rand_range(-50, 50)), -130.0f, sp.fruit_idx, 560, true});
-        queue_se("0X_FRUIT_GET");
-        show_popup("FRUIT! +" + std::to_string(pts), 0xFFE66D, 800);
+        jet_photos.push_back({button, 0});
+        queue_se("07_SUCCESS", false, false, PcmRequest::Effect::Photo);
     }
 
-    void update_forest(uint32_t dt_ms) {
-        const float dt = float(dt_ms) / 1000.0f;
-        if (ara_stun_ms > 0) ara_stun_ms = std::max(0, ara_stun_ms - int(dt_ms));
-        if (ara_action_ms > 0) ara_action_ms = std::max(0, ara_action_ms - int(dt_ms));
+    void update_jet_feedback(int ms) {
+        jet_miss_ms = std::max(0, jet_miss_ms - ms);
+        for (auto& photo : jet_photos) photo.age_ms += ms;
+        while (!jet_photos.empty() && jet_photos.front().age_ms >= kJetNiceMs) {
+            score += jet_photos.front().points;
+            jet_photos.erase(jet_photos.begin());
+        }
+    }
 
-        bool moved = false;
-        if (ara_stun_ms == 0) {
-            const float speed = 350.0f;
-            if (btn_left) { ara_x -= speed * dt; ara_facing = 1; moved = true; }
-            if (btn_right) { ara_x += speed * dt; ara_facing = 0; moved = true; }
-            if (btn_up) { ara_y -= speed * dt; moved = true; }
-            if (btn_down) { ara_y += speed * dt; moved = true; }
-            ara_x = std::clamp(ara_x, float(kPlayX + 64), float(kPlayX + kPlayW - 64));
-            ara_y = std::clamp(ara_y, 145.0f, float(kPlayH - 64));
+    void tick_jet_zooms() {
+        const JetPoint scroll = jet_motion.scroll(jet_rail);
+        for (auto& zoom : jet_zooms) {
+            const JetPoint p = zoom.pos + scroll;
+            if (!kJetVisible128.contains(p.x, p.y)) zoom.age_ms = -1;
+            else zoom.age_ms = zoom.age_ms < 0 ? 0 : zoom.age_ms + kJetTickMs;
         }
-        if (moved) ara_anim_ms += int(dt_ms);
+    }
 
-        // Rival Nemu AI gently roaming & harvesting fruits
-        nemu_action_cd_ms = std::max(0, nemu_action_cd_ms - int(dt_ms));
-        if (nemu_target_spot < 0 || nemu_target_spot >= int(ara_spots.size()) ||
-            !ara_spots[nemu_target_spot].has_item) {
-            nemu_target_spot = -1;
-            float best_d = 1e9f;
-            for (int i = 0; i < int(ara_spots.size()); ++i) {
-                if (!ara_spots[i].has_item || ara_spots[i].is_trap) continue;
-                const float d = std::hypot(ara_spots[i].x - nemu_x, ara_spots[i].y - nemu_y);
-                if (d < best_d) { best_d = d; nemu_target_spot = i; }
-            }
+    void tick_jet_fireworks() {
+        jet_clear_ms += kJetTickMs;
+        if (jet_clear_ms >= kJetFireworksMs) {
+            jet_bursts.clear();
+            finish_gameplay();
+            return;
         }
-        if (nemu_target_spot >= 0) {
-            auto& sp = ara_spots[nemu_target_spot];
-            const float dx = sp.x - nemu_x;
-            const float dy = sp.y - nemu_y;
-            const float dist = std::hypot(dx, dy);
-            if (dist > 46.0f) {
-                const float nspd = 175.0f;
-                nemu_x += (dx / dist) * nspd * dt;
-                nemu_y += (dy / dist) * nspd * dt;
-                nemu_facing = (dx < 0) ? 1 : 0;
-                nemu_anim_ms += int(dt_ms);
-            } else if (nemu_action_cd_ms == 0) {
-                sp.shake_ms = 280;
-                sp.has_item = false;
-                sp.respawn_ms = rand_range(2800, 4400);
-                cpu_score += 95;
-                ara_drops.push_back({sp.x, sp.y - 44.0f, float(rand_range(-40, 40)), -110.0f, sp.fruit_idx, 520, false});
-                nemu_action_cd_ms = 1400;
-                nemu_target_spot = -1;
-            }
+        for (auto& b : jet_bursts) b.age_ms += kJetTickMs;
+        jet_bursts.erase(std::remove_if(jet_bursts.begin(), jet_bursts.end(),
+            [](const JetBurst& b) { return b.age_ms >= 8 * b.frame_ms; }), jet_bursts.end());
+        if (jet_clear_ms < jet_next_burst_ms) return;
+        const int count = jet_next_burst_ms == 0 ? rand_range(3, 6) : rand_range(1, 3);
+        constexpr int frame_ms[] = {120, 100, 150};
+        for (int i = 0; i < count && jet_bursts.size() < 16; ++i) {
+            const JetPoint p{rand_range(144, 528), rand_range(152, 312)};
+            jet_bursts.push_back({p, int(next_rand() >> 30), frame_ms[rand_range(0, 2)], 0});
         }
+        jet_next_burst_ms = jet_clear_ms + rand_range(100, 300);
+        queue_se("0X_FIREWORKS");
+    }
 
-        for (auto& sp : ara_spots) {
-            if (sp.shake_ms > 0) sp.shake_ms = std::max(0, sp.shake_ms - int(dt_ms));
-            if (!sp.has_item) {
-                sp.respawn_ms -= int(dt_ms);
-                if (sp.respawn_ms <= 0) roll_forest_spot(&sp);
+    void tick_jet_finish() {
+        if (jet_motion.cars[1].x + jet_exit_px < kJetView.x + kJetView.w - 1) {
+            jet_exit_px += jet_motion.travel(jet_rail[jet_motion.segment].speed);
+            for (int& age : jet_motion.pose_ms) age += kJetTickMs;
+            return;
+        }
+        if (!jet_photos.empty()) return;
+        if (score < kJetBonus) {
+            finish_gameplay();
+            return;
+        }
+        tick_jet_fireworks();
+    }
+
+    void update_jet(int dt_ms) {
+        while (dt_ms > 0 && phase == Phase::Playing) {
+            const int step = std::min(dt_ms, kJetTickMs - jet_tick_ms);
+            update_jet_feedback(step);
+            dt_ms -= step;
+            jet_tick_ms += step;
+            if (jet_tick_ms < kJetTickMs) return;
+            jet_tick_ms = 0;
+            if (jet_motion.front() >= jet_finish_segment) {
+                tick_jet_finish();
+                continue;
             }
+            const int previous = jet_motion.segment;
+            jet_motion.tick(jet_rail);
+            // Multiple crossings in one host update would restart the same channel.
+            if (jet_motion.segment != previous) jet_joint_pending = true;
+            if (jet_motion.front() >= jet_finish_segment) stop_bgm_pending = true;
+            tick_jet_zooms();
+            time_left_ms -= kJetTickMs;
         }
-        for (auto& d : ara_drops) {
-            d.x += d.vx * dt;
-            d.y += d.vy * dt;
-            d.vy += 380.0f * dt;
-            d.life_ms -= int(dt_ms);
+    }
+
+    void click_forest(int id) {
+        auto& f = *forest_round;
+        forest_hover = id;
+        if (id < 0 || f.player.walking()) return;
+        f.click(id);
+        if (f.player.walking()) return queue_se("09_RUN");
+        if (f.score == score) return;
+        constexpr const char* sound[] = {"10_WOOD_ATTACK_01", "10_WOOD_ATTACK_02", "11_GRASS_ATTACK_01",
+                                         "11_GRASS_ATTACK_01", "12_WATER", "12_WATER"};
+        queue_se(sound[f.spots[id].kind]);
+        queue_se(f.score > score ? "14_GET" : "0X_BAD");
+        score = f.score;
+    }
+
+    void handle_forest_key(Dc2dmMinigame::Key key) {
+        using K = Dc2dmMinigame::Key;
+        auto& f = *forest_round;
+        if (key == K::Accept) {
+            if (forest_hover < 0) forest_hover = f.player.current < 0 ? 0 : f.player.current;
+            return click_forest(forest_hover);
         }
-        ara_drops.erase(
-            std::remove_if(ara_drops.begin(), ara_drops.end(), [](const FallingFruit& d) {
-                return d.life_ms <= 0;
-            }),
-            ara_drops.end());
+        const int dx = (key == K::Right || key == K::Next) - (key == K::Left || key == K::Previous);
+        const int dy = (key == K::Down) - (key == K::Up);
+        if (!dx && !dy) return;
+        const int cell = forest_hover < 0 ? 5 : f.spots[forest_hover].cell;
+        for (int i = 1; i <= forest::kCells; ++i) {
+            const int next = (cell + i * (dx + dy * 4) + forest::kCells * 4) % forest::kCells;
+            if (f.cells[next] < 0) continue;
+            forest_hover = f.cells[next];
+            return;
+        }
+    }
+
+    void update_forest() {
+        auto& f = *forest_round;
+        const int elapsed = std::min(forest::kTicks, int(phase_ms) / forest::kTickMs);
+        while (f.ticks < elapsed) {
+            f.tick();
+            if (f.jam == 30) queue_se("0X_JAM");
+        }
+        time_left_ms = (forest::kTicks - f.ticks) * forest::kTickMs;
+        if (time_left_ms > 0) return;
+        const int excess = int(phase_ms) - forest::kTicks * forest::kTickMs;
+        finish_gameplay();
+        phase_ms = excess;
+        if (tcd_loaded) load_forest_result();
+    }
+
+    void return_to_forest_title() {
+        ara_result.clear();
+        forest_round.reset();
+        enter_title();
+    }
+
+    void update_forest_result(uint32_t dt) {
+        if (phase_ms >= kForestOverMs && phase_ms - dt < kForestOverMs)
+            queue_se(cleared_run ? "17_GAMECLEAR" : "0X_GAMEOVER");
+        if (phase_ms >= forest_title_ms()) return_to_forest_title();
     }
 
     // -----------------------------------------------------------------------
@@ -1554,18 +1696,38 @@ struct DcsvCircusPartyMinigame::Impl {
         }
     }
 
-    void open_help(bool return_to_play) {
+    void open_help() {
         h2p_page = 0;
-        h2p_return_to_play = return_to_play;
+        help_language_focus = false;
+        h2p_return = phase;
         help_lang = dc1_help_initial_lang(sp_h2p[0].valid());
         phase = Phase::HowToPlay;
     }
 
-    void door_confirm_title_selection() {
-        if (door_title_sel == 0) {
+    void move_title_selection(int step) {
+        title_selection = (title_selection + step + 3) % 3;
+        title_focus_visible = true;
+    }
+
+    void hover_title(int x, int y) {
+        const int px = screen_to_pc_x(x), py = screen_to_pc_y(y);
+        for (int i = 0; i < 3; ++i) {
+            if (!kTitleBtnPc[i].contains(px, py)) continue;
+            title_selection = i;
+            title_focus_visible = true;
+            return;
+        }
+        if (cur_game != Game::HorrorDoor && x >= kPlayX && x < kPlayX + kPlayW) {
+            title_selection = 0;
+            title_focus_visible = false;
+        }
+    }
+
+    void confirm_title_selection() {
+        if (title_selection == 0) {
             begin_gameplay();
-        } else if (door_title_sel == 1) {
-            open_help(false);
+        } else if (title_selection == 1) {
+            open_help();
             queue_se("15_PIC_02");
         } else {
             stop_bgm_pending = true;
@@ -1574,7 +1736,7 @@ struct DcsvCircusPartyMinigame::Impl {
         }
     }
 
-    void handle_door_title_down(int x, int y) {
+    void handle_title_down(int x, int y) {
         if (rc_title_exit.contains(x, y)) {
             stop_bgm_pending = true;
             finished = true;
@@ -1582,29 +1744,30 @@ struct DcsvCircusPartyMinigame::Impl {
             return;
         }
         if (rc_door_menu_up.contains(x, y)) {
-            door_title_sel = (door_title_sel + 2) % 3;
+            move_title_selection(-1);
             queue_se("15_PIC_02");
             return;
         }
         if (rc_door_menu_down.contains(x, y)) {
-            door_title_sel = (door_title_sel + 1) % 3;
+            move_title_selection(1);
             queue_se("15_PIC_02");
             return;
         }
         if (rc_door_menu_ok.contains(x, y)) {
-            door_confirm_title_selection();
+            confirm_title_selection();
             return;
         }
         const int px = screen_to_pc_x(x);
         const int py = screen_to_pc_y(y);
         for (int i = 0; i < 3; ++i) {
-            if (!kDoorTitleBtnPc[i].contains(px, py)) continue;
-            door_title_sel = i;
-            door_confirm_title_selection();
+            if (!kTitleBtnPc[i].contains(px, py)) continue;
+            title_selection = i;
+            title_focus_visible = true;
+            confirm_title_selection();
             return;
         }
         if (rc_door_help_margin.contains(x, y)) {
-            open_help(false);
+            open_help();
             queue_se("15_PIC_02");
         }
     }
@@ -1622,8 +1785,7 @@ struct DcsvCircusPartyMinigame::Impl {
             return;
         }
         if (rc_h2p_close.contains(x, y) || rc_h2p_next.contains(x, y)) {
-            phase = h2p_return_to_play ? Phase::Playing : Phase::Title;
-            h2p_return_to_play = false;
+            phase = h2p_return;
             queue_se("15_PIC_02");
             return;
         }
@@ -1641,7 +1803,7 @@ struct DcsvCircusPartyMinigame::Impl {
 
         if (rc_door_help_margin.contains(x, y)) {
             door_return_held();
-            open_help(true);
+            open_help();
             queue_se("15_PIC_02");
             return;
         }
@@ -1825,27 +1987,32 @@ struct DcsvCircusPartyMinigame::Impl {
     // -----------------------------------------------------------------------
     // Pointer / Key routing
     // -----------------------------------------------------------------------
+    void activate_modal(int choice) {
+        if (choice == 0 && phase == Phase::Result) {
+            begin_gameplay();
+        } else if (choice == 1) {
+            stop_bgm_pending = true;
+            finished = true;
+            phase = Phase::Idle;
+        } else {
+            paused = false;
+            if (choice == 2) open_help();
+        }
+    }
+
     void handle_pointer_down(int x, int y) {
+        if (phase == Phase::Result && cur_game == Game::ForestRun) {
+            if (phase_ms >= kForestOverMs) return_to_forest_title();
+            return;
+        }
+        if (paused || phase == Phase::Result) {
+            if (rc_modal_primary.contains(x, y)) activate_modal(0);
+            else if (rc_modal_secondary.contains(x, y)) activate_modal(1);
+            else if (paused && rc_modal_tertiary.contains(x, y)) activate_modal(2);
+            return;
+        }
         if (phase == Phase::Title) {
-            if (cur_game == Game::HorrorDoor) {
-                handle_door_title_down(x, y);
-                return;
-            }
-            if (rc_title_exit.contains(x, y)) {
-                stop_bgm_pending = true;
-                finished = true;
-                phase = Phase::Idle;
-                return;
-            }
-            if (rc_title_h2p.contains(x, y) || rc_door_help_margin.contains(x, y)) {
-                open_help(false);
-                queue_se("14_GET");
-                return;
-            }
-            if (rc_title_start.contains(x, y) || (x >= kPlayX && x < kPlayX + kPlayW && y > 160)) {
-                begin_gameplay();
-                return;
-            }
+            handle_title_down(x, y);
             return;
         }
 
@@ -1861,8 +2028,7 @@ struct DcsvCircusPartyMinigame::Impl {
                 return;
             }
             if (rc_h2p_close.contains(x, y) || rc_h2p_next.contains(x, y)) {
-                phase = h2p_return_to_play ? Phase::Playing : Phase::Title;
-                h2p_return_to_play = false;
+                phase = h2p_return;
                 queue_se("14_GET");
                 return;
             }
@@ -1870,49 +2036,23 @@ struct DcsvCircusPartyMinigame::Impl {
                 h2p_page = 1;
                 queue_se("14_GET");
             } else {
-                phase = h2p_return_to_play ? Phase::Playing : Phase::Title;
-                h2p_return_to_play = false;
+                phase = h2p_return;
                 queue_se("14_GET");
             }
             return;
         }
 
-        if (phase == Phase::Result) {
-            if (rc_modal_primary.contains(x, y)) {
-                begin_gameplay();
-                return;
-            }
-            if (rc_modal_secondary.contains(x, y)) {
-                stop_bgm_pending = true;
-                finished = true;
-                phase = Phase::Idle;
-                return;
-            }
-            return;
-        }
-
         if (phase == Phase::Playing || phase == Phase::Ready) {
-            if (paused) {
-                if (rc_modal_primary.contains(x, y)) { paused = false; return; }
-                if (rc_modal_tertiary.contains(x, y)) {
-                    paused = false;
-                    open_help(true);
-                    return;
-                }
-                if (rc_modal_secondary.contains(x, y)) {
-                    stop_bgm_pending = true;
-                    finished = true;
-                    phase = Phase::Idle;
-                    return;
-                }
-                return;
-            }
             if (rc_pause.contains(x, y)) {
+                modal_selection = 0;
                 paused = true;
-                pointer_down = false;
-                btn_left = btn_right = btn_up = btn_down = btn_action = false;
                 return;
             }
+            if (cur_game == Game::JetCoaster) {
+                handle_jet_click(x, y);
+                return;
+            }
+            if (cur_game == Game::ForestRun && rc_door_help_margin.contains(x, y)) return open_help();
             if (phase != Phase::Playing) return;
 
             if (cur_game == Game::HorrorDoor) {
@@ -1920,47 +2060,33 @@ struct DcsvCircusPartyMinigame::Impl {
                 return;
             }
 
-            if (rc_act_primary.contains(x, y)) {
-                btn_action = true;
-                if (cur_game == Game::JetCoaster) snap_jet_photo();
-                else if (cur_game == Game::ForestRun) trigger_forest_search();
-                return;
-            }
-            if (cur_game == Game::JetCoaster && rc_act_secondary.contains(x, y)) {
-                jet_zoom = !jet_zoom;
-                queue_se("14_GET");
-                return;
-            }
-            if (update_dpad(x, y)) return;
-
-            if (x >= kPlayX && x < kPlayX + kPlayW) {
-                if (cur_game == Game::JetCoaster) {
-                    jet_cam_x = std::clamp(float(x), float(kPlayX + 90), float(kPlayX + kPlayW - 90));
-                    jet_cam_y = std::clamp(float(y), 120.0f, float(kPlayH - 90));
-                    snap_jet_photo();
-                } else if (cur_game == Game::ForestRun) {
-                    const float dx = float(x) - ara_x;
-                    const float dy = float(y) - ara_y;
-                    if (dx * dx + dy * dy < 105.0f * 105.0f) {
-                        trigger_forest_search();
-                    } else {
-                        btn_left = dx < -24.0f;
-                        btn_right = dx > 24.0f;
-                        btn_up = dy < -24.0f;
-                        btn_down = dy > 24.0f;
-                    }
-                }
-            }
+            click_forest(forest_round->hit(screen_to_pc_x(x), screen_to_pc_y(y)));
         }
     }
 
-    bool update_dpad(int x, int y) {
-        if (x >= kPlayX) return false;
-        btn_left = rc_pad_left.contains(x, y);
-        btn_right = rc_pad_right.contains(x, y);
-        btn_up = rc_pad_up.contains(x, y);
-        btn_down = rc_pad_down.contains(x, y);
-        return btn_left || btn_right || btn_up || btn_down;
+    void handle_jet_click(int x, int y) {
+        if (rc_door_help_margin.contains(x, y)) {
+            open_help();
+        } else if (rc_jet_zoom.contains(x, y)) {
+            photograph_jet_target(2);
+        } else if (rc_act_primary.contains(x, y) || kJetScreenView.contains(x, y)) {
+            photograph_jet_target(1);
+        }
+    }
+
+    void handle_help_key(Dc2dmMinigame::Key key) {
+        using K = Dc2dmMinigame::Key;
+        if (key == K::Accept && !help_language_focus) {
+            phase = h2p_return;
+            return;
+        }
+        if (!dc1_help_has_toggle(sp_h2p[0].valid())) return;
+        if (key == K::Next || key == K::Previous || key == K::Up || key == K::Down) {
+            help_language_focus = !help_language_focus;
+        } else if (key == K::Left || key == K::Right || key == K::Accept) {
+            help_lang = dc1_help_toggle_lang(help_lang, sp_h2p[0].valid());
+            queue_se("14_GET");
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -1971,48 +2097,19 @@ struct DcsvCircusPartyMinigame::Impl {
         fill_rect(frame, kPlayX + kPlayW, 0, kScreenW - (kPlayX + kPlayW), kScreenH, 16, 22, 36, 255);
         stroke_rect(frame, kPlayX - 2, 0, kPlayW + 4, kScreenH, 2, 90, 120, 165, 255);
 
-        if (cur_game == Game::HorrorDoor) {
+        if (cur_game == Game::HorrorDoor || phase == Phase::Title) {
             draw_door_side_margins(font, frame);
-            return;
-        }
-        if (phase == Phase::Title) {
-            draw_button(font, frame, rc_door_help_margin, dc1_help_margin_label(),
-                        false, 48, 86, 152, 17.0f);
             return;
         }
         if (phase != Phase::Playing && phase != Phase::Ready) return;
 
         draw_button(font, frame, rc_pause, dc1_ui_pause_btn(), paused, 42, 62, 102, 18.0f);
-
-        const int rx = kPlayX + kPlayW + 80;
-        draw_text_centered(font, frame, "SCORE", rx, 114, 16.0f, 0x94A3B8);
-        draw_text_centered(font, frame, format_number(score), rx, 142, 22.0f, 0xFFE66D);
-
-        draw_text_centered(font, frame, "TIME", rx, 186, 16.0f, 0x94A3B8);
-        const int secs = std::max(0, (time_left_ms + 999) / 1000);
-        draw_text_centered(font, frame, std::to_string(secs) + "s", rx, 214, 23.0f,
-                           secs <= 10 ? 0xFF7B7B : 0xFFFFFF);
-
+        draw_button(font, frame, rc_door_help_margin, dc1_help_margin_label(), false, 48, 86, 152, 17.0f);
         if (cur_game == Game::JetCoaster) {
-            draw_text_centered(font, frame, "FILM LEFT", rx, 258, 15.0f, 0x94A3B8);
-            draw_text_centered(font, frame, std::to_string(jet_film_left), rx, 286, 22.0f, 0x7CFFB2);
-        } else {
-            draw_text_centered(font, frame, "NEMU", rx, 258, 15.0f, 0xFFAECC);
-            draw_text_centered(font, frame, format_number(cpu_score), rx, 286, 20.0f, 0xFFAECC);
-        }
-
-        // Left-side D-pad (clear of top-left Android pills y < 230)
-        draw_button(font, frame, rc_pad_up, "^", btn_up, 44, 62, 92, 24.0f);
-        draw_button(font, frame, rc_pad_down, "v", btn_down, 44, 62, 92, 24.0f);
-        draw_button(font, frame, rc_pad_left, "<", btn_left, 44, 62, 92, 24.0f);
-        draw_button(font, frame, rc_pad_right, ">", btn_right, 44, 62, 92, 24.0f);
-
-        if (cur_game == Game::JetCoaster) {
-            draw_button(font, frame, rc_act_secondary, jet_zoom ? "ZOOM ON" : "ZOOM",
-                        jet_zoom, 52, 82, 130, 18.0f);
-            draw_button(font, frame, rc_act_primary, "SNAP", btn_action, 196, 68, 92, 24.0f);
-        } else {
-            draw_button(font, frame, rc_act_primary, "SEARCH", btn_action, 56, 142, 78, 22.0f);
+            if (!jet_accepts_photos()) return;
+            draw_button(font, frame, rc_jet_zoom, "ZOOM +2", false, 165, 39, 50, 21.0f);
+            draw_button(font, frame, rc_act_primary, dc1_tr("撮影 +1", "PHOTO +1", "FOTO +1"),
+                        false, 54, 74, 110, 21.0f);
         }
     }
 
@@ -2022,16 +2119,17 @@ struct DcsvCircusPartyMinigame::Impl {
             draw_button(font, frame, rc_title_exit, dc1_tr("終了", "EXIT", "KELUAR"), false, 146, 52, 64, 18.0f);
             draw_button(font, frame, rc_door_help_margin, dc1_help_margin_label(),
                         false, 48, 86, 152, 17.0f);
-            if (persist.cleared[2]) {
-                draw_text_centered(font, frame, "CLEARED", rx, 136, 18.0f, 0x7CFFB2);
+            const int idx = game_index(cur_game);
+            if (persist.cleared[idx]) {
+                draw_text_centered(font, frame, dc1_tr("クリア", "CLEARED", "LULUS"), rx, 136, 18.0f, 0x7CFFB2);
             }
-            if (persist.high_score[2] > 0) {
-                draw_text_centered(font, frame, "BEST", rx, 176, 15.0f, 0x94A3B8);
-                draw_text_centered(font, frame, format_number(persist.high_score[2]), rx, 204, 20.0f, 0xFFE66D);
+            if (persist.high_score[idx] > 0) {
+                draw_text_centered(font, frame, dc1_tr("ベスト", "BEST", "TERBAIK"), rx, 176, 15.0f, 0x94A3B8);
+                draw_text_centered(font, frame, format_number(persist.high_score[idx]), rx, 204, 20.0f, 0xFFE66D);
             }
-            draw_button(font, frame, rc_door_menu_up, "UP", false, 38, 48, 84, 19.0f);
-            draw_button(font, frame, rc_door_menu_down, "DOWN", false, 38, 48, 84, 19.0f);
-            draw_button(font, frame, rc_door_menu_ok, "OK", true, 54, 126, 84, 21.0f);
+            draw_button(font, frame, rc_door_menu_up, dc1_tr("上", "UP", "ATAS"), false, 38, 48, 84, 19.0f);
+            draw_button(font, frame, rc_door_menu_down, dc1_tr("下", "DOWN", "BAWAH"), false, 38, 48, 84, 19.0f);
+            draw_button(font, frame, rc_door_menu_ok, "OK", cur_game == Game::HorrorDoor, 54, 126, 84, 21.0f);
             return;
         }
         if (phase != Phase::Playing && phase != Phase::Ready) return;
@@ -2070,47 +2168,24 @@ struct DcsvCircusPartyMinigame::Impl {
     }
 
     void draw_title(const FontRenderer* font, std::vector<uint8_t>* frame) const {
-        if (cur_game == Game::HorrorDoor) {
-            draw_door_title(font, frame);
-            return;
-        }
-        if (sp_title.valid()) {
-            blit_sprite_scaled(frame, sp_title, kPlayX, 0, kPlayW, kPlayH);
-        } else {
-            fill_rect(frame, kPlayX, 0, kPlayW, kPlayH, 24, 34, 62, 255);
-        }
-        fill_rect(frame, kPlayX + 60, 520, kPlayW - 120, 168, 12, 18, 34, 215);
-        stroke_rect(frame, kPlayX + 60, 520, kPlayW - 120, 168, 2, 255, 220, 120, 235);
-
-        const int idx = game_index(cur_game);
-        draw_text_centered(font, frame, game_title(cur_game), kScreenW / 2, 548, 22.0f, 0xFFE66D);
-        draw_button(font, frame, rc_title_start, "START", false, 44, 138, 86, 22.0f);
-        draw_button(font, frame, rc_title_h2p, "HOW TO PLAY", false, 52, 92, 158, 18.0f);
-        draw_button(font, frame, rc_title_exit, "EXIT", false, 146, 52, 64, 18.0f);
-
-        const std::string status = std::string(persist.cleared[idx] ? "CLEARED  |  " : "") +
-                                   "BEST: " + format_number(persist.high_score[idx]);
-        draw_text_centered(font, frame, status, kScreenW / 2, 660, 18.0f,
-                           persist.cleared[idx] ? 0x7CFFB2 : 0xE2E8F0);
-    }
-
-    void draw_door_title(const FontRenderer* font, std::vector<uint8_t>* frame) const {
         if (sp_bg[0].valid()) {
             blit_sprite_pc(frame, sp_bg[0], 0, 0);
         } else {
             fill_rect(frame, kPlayX, 0, kPlayW, kPlayH, 24, 24, 42, 255);
         }
+        if (cur_game == Game::ForestRun) draw_forest_scores(frame, 0, 0);
         if (sp_title.valid()) {
             blit_sprite_pc(frame, sp_title, 144, 152);
+            if (!title_focus_visible) return;
             // Highlight selected button using authentic T_TRG* sprites (0x45AA38 + (144, 152))
-            if (door_title_sel == 0) {
+            if (title_selection == 0) {
                 blit_sprite_pc(frame, sp_title_trg1[0], 260, 336);
                 blit_sprite_pc(frame, sp_title_trg1[1], 388, 336);
                 blit_sprite_pc(frame, sp_title_trg1[2], 516, 336);
-            } else if (door_title_sel == 1) {
+            } else if (title_selection == 1) {
                 blit_sprite_pc(frame, sp_title_trg2[0], 274, 403);
                 blit_sprite_pc(frame, sp_title_trg2[1], 402, 403);
-            } else if (door_title_sel == 2) {
+            } else if (title_selection == 2) {
                 blit_sprite_pc(frame, sp_title_trg3[0], 274, 472);
                 blit_sprite_pc(frame, sp_title_trg3[1], 402, 472);
             }
@@ -2119,13 +2194,42 @@ struct DcsvCircusPartyMinigame::Impl {
         // Fallback when DATA.TCD is absent (desktop unit tests)
         fill_rect(frame, kPlayX + 172, 182, 616, 462, 14, 18, 32, 230);
         stroke_rect(frame, kPlayX + 172, 182, 616, 462, 3, 220, 180, 255, 245);
-        draw_text_centered(font, frame, "THE LOCKED DOOR", kScreenW / 2, 286, 34.0f, 0xFFE66D);
+        draw_text_centered(font, frame, game_title(cur_game), kScreenW / 2, 286, 34.0f, 0xFFE66D);
         draw_text_centered(font, frame, "GAME START", kScreenW / 2, 434, 26.0f,
-                           door_title_sel == 0 ? 0xFF6B6B : 0xCBD5E1);
+                           title_selection == 0 ? 0xFF6B6B : 0xCBD5E1);
         draw_text_centered(font, frame, "HOW TO PLAY", kScreenW / 2, 514, 24.0f,
-                           door_title_sel == 1 ? 0xFF6B6B : 0xCBD5E1);
+                           title_selection == 1 ? 0xFF6B6B : 0xCBD5E1);
         draw_text_centered(font, frame, "EXIT", kScreenW / 2, 594, 24.0f,
-                           door_title_sel == 2 ? 0xFF6B6B : 0xCBD5E1);
+                           title_selection == 2 ? 0xFF6B6B : 0xCBD5E1);
+    }
+
+    static void draw_focus(std::vector<uint8_t>* frame, const Rect& r) {
+        stroke_rect(frame, r.x - 5, r.y - 5, r.w + 10, r.h + 10, 3, 255, 220, 120, 255);
+    }
+
+    void draw_japanese_help(const FontRenderer* font, std::vector<uint8_t>* frame) const {
+        fill_rect(frame, kPlayX, 0, kPlayW, kPlayH, 20, 30, 62, 255);
+        blit_sprite_pc(frame, sp_bg[0], 0, 0);
+        if (cur_game == Game::ForestRun) draw_forest_scores(frame, 0, 0);
+        const Sprite& page = sp_h2p[0];
+        if (page.valid()) {
+            // Match the first screen pixel sampling each edge of the cutout.
+            constexpr auto edge = [](int v) { return (v * 6 + 4) / 5; };
+            blit_sprite_scaled(frame, page, kPlayX + edge(kJetView.x), edge(kJetView.y),
+                               edge(page.w), edge(page.h));
+        } else if (cur_game == Game::ForestRun) {
+            draw_text_centered(font, frame, "遊び方", 640, 276, 28.0f, 0xFFE66D);
+            draw_text_centered(font, frame, "木や草をクリックして移動し、もう一度クリックして食べ物を集めよう。",
+                               640, 360, 20.0f, 0xFFFFFF);
+            draw_text_centered(font, frame, "３０秒以内に美春より多くの得点を取ろう。", 640, 411, 23.0f, 0xFFFFFF);
+        } else {
+            draw_text_centered(font, frame, "遊び方", 640, 276, 28.0f, 0xFFE66D);
+            draw_text_centered(font, frame, "先頭の車両が照準に入ったら撮影しよう。", 640, 360, 23.0f, 0xFFFFFF);
+            draw_text_centered(font, frame, "白い照準は「撮影」、赤い照準は「ZOOM」。", 640, 411, 23.0f, 0xFFFFFF);
+        }
+        draw_button(font, frame, rc_door_help_margin, dc1_help_close_label(help_lang, h2p_return != Phase::Title),
+                    false, 146, 56, 72, 16.0f);
+        draw_focus(frame, rc_door_help_margin);
     }
 
     void draw_how_to_play(const FontRenderer* font, std::vector<uint8_t>* frame) const {
@@ -2133,67 +2237,75 @@ struct DcsvCircusPartyMinigame::Impl {
             draw_door_how_to_play(font, frame);
             return;
         }
+        if (help_lang == Dc1HelpLang::Jp) {
+            draw_japanese_help(font, frame);
+            return;
+        }
         const bool is_id = (help_lang == Dc1HelpLang::Id);
-        const bool use_jp = (help_lang == Dc1HelpLang::Jp && sp_h2p[0].valid());
-        if (use_jp) {
-            blit_sprite_scaled(frame, sp_h2p[0], kPlayX, 0, kPlayW, kPlayH);
-        } else {
-            fill_rect(frame, kPlayX, 0, kPlayW, kPlayH, 20, 30, 62, 255);
-            stroke_rect(frame, kPlayX + 24, 24, kPlayW - 48, kPlayH - 48, 3, 180, 210, 255, 240);
-            const std::string title = is_id
-                ? (cur_game == Game::JetCoaster ? "CARA MAIN: CIRCUS COASTER" : "CARA MAIN: FOREST FRUITS")
-                : (cur_game == Game::JetCoaster ? "HOW TO PLAY: CIRCUS COASTER" : "HOW TO PLAY: FOREST FRUITS");
-            draw_text_centered(font, frame, title, kScreenW / 2, 108, 28.0f, 0xFFE66D);
+        fill_rect(frame, kPlayX, 0, kPlayW, kPlayH, 20, 30, 62, 255);
+        stroke_rect(frame, kPlayX + 24, 24, kPlayW - 48, kPlayH - 48, 3, 180, 210, 255, 240);
+        const std::string title = is_id
+            ? (cur_game == Game::JetCoaster ? "CARA MAIN JET COASTER" : "CARA MAIN FOREST FRUITS")
+            : (cur_game == Game::JetCoaster ? "HOW TO PLAY JET COASTER" : "HOW TO PLAY FOREST FRUITS");
+        draw_text_centered(font, frame, title, kScreenW / 2, 108, 28.0f, 0xFFE66D);
 
-            const int lx = kPlayX + 86;
-            if (cur_game == Game::JetCoaster) {
-                draw_text_left(font, frame, is_id ? "1. TUJUAN" : "1. GOAL", lx, 180, 21.0f, 0xFFE66D);
-                draw_text_left(font, frame, is_id
-                    ? "Ikuti kereta roller coaster dengan jendela kamera."
-                    : "Track the roller coaster car inside the viewfinder.", lx, 218, 19.0f, 0xFFFFFF);
-                draw_text_left(font, frame, is_id
-                    ? "Ambil foto Kotori saat ia tersenyum (SMILE!)."
-                    : "Snap Kotori's photo when she smiles (SMILE!).", lx, 250, 19.0f, 0x7CFFB2);
-                draw_text_left(font, frame, is_id ? "2. KONTROL" : "2. CONTROLS", lx, 314, 21.0f, 0xFFE66D);
-                draw_text_left(font, frame, is_id
-                    ? "- D-Pad kiri atau sentuh layar untuk mengarahkan kamera."
-                    : "- Left D-Pad or tap the screen to aim the camera.", lx, 352, 18.0f, 0xFFFFFF);
-                draw_text_left(font, frame, is_id
-                    ? "- ZOOM memperbesar bingkai & bonus skor lebih tinggi."
-                    : "- ZOOM narrows the frame for a higher score bonus.", lx, 386, 18.0f, 0x93C5FD);
-                draw_text_left(font, frame, is_id
-                    ? "- SNAP untuk memotret (film terbatas: 12 lembar)."
-                    : "- SNAP to take a shot (12 film shots total).", lx, 420, 18.0f, 0xFBBF24);
-                draw_text_left(font, frame, is_id
-                    ? "Target lulus: skor minimal 1.000 poin."
-                    : "Clear goal: reach at least 1,000 points.", lx, 480, 19.0f, 0x7CFFB2);
-            } else {
-                draw_text_left(font, frame, is_id ? "1. TUJUAN" : "1. GOAL", lx, 180, 21.0f, 0xFFE66D);
-                draw_text_left(font, frame, is_id
-                    ? "Kumpulkan buah lebih banyak dari Nemu sebelum waktu habis!"
-                    : "Collect more fruits than Nemu before time runs out!", lx, 218, 19.0f, 0xFFFFFF);
-                draw_text_left(font, frame, is_id
-                    ? "Hati-hati dengan jebakan serangga (mengurangi skor & stun)."
-                    : "Watch out for bug traps (score penalty & brief stun).", lx, 250, 19.0f, 0xFCA5A5);
-                draw_text_left(font, frame, is_id ? "2. KONTROL" : "2. CONTROLS", lx, 314, 21.0f, 0xFFE66D);
-                draw_text_left(font, frame, is_id
-                    ? "- D-Pad kiri atau sentuh area untuk bergerak."
-                    : "- Left D-Pad or tap the field to move around.", lx, 352, 18.0f, 0xFFFFFF);
-                draw_text_left(font, frame, is_id
-                    ? "- SEARCH di dekat pohon, semak, atau danau untuk memetik."
-                    : "- SEARCH near trees, bushes, or the lake to gather.", lx, 386, 18.0f, 0x93C5FD);
-                draw_text_left(font, frame, is_id
-                    ? "Target lulus: skor minimal 600 dan kalahkan Nemu."
-                    : "Clear goal: reach 600+ points and beat Nemu.", lx, 456, 19.0f, 0x7CFFB2);
+        const int lx = kPlayX + 86;
+        if (cur_game == Game::JetCoaster) {
+            draw_text_left(font, frame, is_id
+                ? "Potret saat gerbong depan masuk ke bingkai."
+                : "Take a photo when the front car enters the frame.", lx, 190, 23.0f, 0xFFFFFF);
+            draw_text_left(font, frame, is_id
+                ? "Putih  +1     Ketuk FOTO di kanan, klik kiri, atau tekan Enter."
+                : "White  +1     Tap PHOTO on the right, left-click, or press Enter.", lx, 264, 21.0f, 0xFFFFFF);
+            draw_text_left(font, frame, is_id
+                ? "Merah  +2     Ketuk ZOOM di kiri, klik kanan, atau tekan panah kanan."
+                : "Red  +2     Tap ZOOM on the left, right-click, or press Right Arrow.", lx, 308, 21.0f, 0xFF9898);
+            draw_text_left(font, frame, is_id
+                ? "Salah tombol, salah waktu, atau foto ulang mengurangi 1 poin."
+                : "You lose 1 point for the wrong button, a mistimed shot or a repeat shot.", lx, 386, 19.0f, 0xFFFFFF);
+            draw_text_left(font, frame, is_id
+                ? "Skor tetap jika bingkai terlewat."
+                : "You can skip a frame without losing points.", lx, 422, 19.0f, 0xFFFFFF);
+            draw_text_left(font, frame, is_id
+                ? "Raih 60 poin untuk lulus dan 120 untuk kembang api."
+                : "Earn 60 points to qualify and 120 for fireworks.", lx, 510, 22.0f, 0x7CFFB2);
+        } else {
+            draw_text_left(font, frame, is_id
+                ? "Kumpulkan lebih banyak poin dari Miharu dalam 30 detik."
+                : "Outscore Miharu in 30 seconds.", lx, 174, 23.0f, 0x7CFFB2);
+            draw_text_left(font, frame, is_id
+                ? "Ketuk pohon, rumput, sungai, atau kolam untuk mendekat."
+                : "Tap a tree, grass, the river or a pond to walk over to it.", lx, 238, 21.0f, 0xFFFFFF);
+            draw_text_left(font, frame, is_id
+                ? "Setelah tiba, ketuk lagi di tempat yang sama untuk mengambil makanan."
+                : "Once you arrive, tap the same spot again to gather food.", lx, 277, 20.0f, 0xFFFFFF);
+            draw_text_left(font, frame, is_id
+                ? "Beri jeda tiap ketukan. Terlalu cepat bisa mengurangi poin."
+                : "Space out your taps. Tapping too fast can cost you points.", lx, 316, 20.0f, 0xFF9898);
+            constexpr int samples[] = {0, 1, 4, 5, 7, 8, 9};
+            for (int j = 0; j < 7; ++j) {
+                const int item = samples[j];
+                const int x = lx + 52 + j * 112;
+                const int pts = forest::kPoints[item];
+                blit_sprite_scaled(frame, ara_food[item], x - 40, 342, 80, 80);
+                draw_text_centered(font, frame, (pts > 0 ? "+" : "") + std::to_string(pts),
+                                   x, 445, 22.0f, pts > 0 ? 0xFFE66D : 0xFF9898);
             }
+            draw_text_left(font, frame, is_id
+                ? "Jika Miharu mengganggu atau objek menggelap, pindah ke tempat lain."
+                : "Move to a new spot if Miharu gets in the way or the spot turns dark.", lx, 496, 20.0f, 0xFFFFFF);
+            draw_text_left(font, frame, is_id
+                ? "Di PC, gunakan klik kiri atau pilih dengan panah lalu tekan Enter."
+                : "On PC, left-click or select a spot with the arrow keys and press Enter.", lx, 547, 18.0f, 0xBDD6FF);
         }
 
         if (dc1_help_has_toggle(sp_h2p[0].valid())) {
             draw_button(font, frame, rc_h2p_lang_full, dc1_help_toggle_label(help_lang),
                         false, 36, 74, 138, 15.0f);
         }
-        draw_button(font, frame, rc_h2p_next, dc1_help_close_label(help_lang, h2p_return_to_play),
+        draw_button(font, frame, rc_h2p_next, dc1_help_close_label(help_lang, h2p_return != Phase::Title),
                     false, 146, 56, 72, 19.0f);
+        draw_focus(frame, help_language_focus ? rc_h2p_lang_full : rc_h2p_next);
     }
 
     void draw_door_how_to_play(const FontRenderer* font, std::vector<uint8_t>* frame) const {
@@ -2308,129 +2420,198 @@ struct DcsvCircusPartyMinigame::Impl {
         }
         draw_button(font, frame, rc_h2p_nav, dc1_help_next_label(help_lang, h2p_page),
                     false, 42, 118, 92, 16.0f);
-        draw_button(font, frame, rc_h2p_close, dc1_help_close_label(help_lang, h2p_return_to_play),
+        draw_button(font, frame, rc_h2p_close, dc1_help_close_label(help_lang, h2p_return != Phase::Title),
                     false, 146, 56, 72, 17.0f);
     }
 
-    void draw_jet_gameplay(const FontRenderer* font, std::vector<uint8_t>* frame) const {
-        if (sp_bg[0].valid()) blit_sprite_scaled(frame, sp_bg[0], kPlayX, 0, kPlayW, kPlayH);
-        else fill_rect(frame, kPlayX, 0, kPlayW, kPlayH, 52, 128, 210, 255);
+    static void draw_jet_sprite(std::vector<uint8_t>* frame, const Sprite& sprite, JetPoint p) {
+        const int x = pc_to_screen_x(p.x), y = pc_to_screen_y(p.y);
+        blit_sprite_scaled(frame, sprite, x, y, pc_to_screen_x(p.x + sprite.w) - x,
+                           pc_to_screen_y(p.y + sprite.h) - y, 255, false, kJetScreenView);
+    }
 
-        // Draw rollercoaster track loop using real JET_COURSE* segments / rail curve
-        const float cx = float(kPlayX + kPlayW / 2);
-        const float cy = 370.0f;
-        int prev_x = int(cx + std::sin(0.0f) * 340.0f);
-        int prev_y = int(cy + std::sin(0.0f) * 145.0f - std::cos(0.0f) * 55.0f) + 46;
-        for (int s = 1; s <= 48; ++s) {
-            const float a = (2.0f * kPi * float(s)) / 48.0f;
-            const int nx = int(cx + std::sin(a) * 340.0f);
-            const int ny = int(cy + std::sin(a) * 145.0f - std::cos(a) * 55.0f) + 46;
-            draw_line(frame, prev_x, prev_y, nx, ny, 7, 230, 240, 255, 210);
-            draw_line(frame, prev_x, prev_y + 12, nx, ny + 12, 4, 140, 175, 215, 190);
-            prev_x = nx;
-            prev_y = ny;
-        }
-
-        // Animated coaster car + rider (Kotori smiling vs Junichi/turning away)
-        const int anim_i = int((total_ms / 140) % 6);
-        const bool moving_left = (std::cos(jet_coaster_t) < 0.0f);
-        const int car_sz = jet_zoom ? 172 : 138;
-        const Sprite& ride_sp = jet_ride[anim_i];
-        if (ride_sp.valid()) {
-            blit_sprite_scaled(frame, ride_sp, int(jet_car_x) - car_sz / 2, int(jet_car_y) - car_sz / 2 + 24,
-                               car_sz, car_sz, 255, moving_left);
-        }
-        const Sprite& rider_sp = jet_kotori_posing ? jet_kotori[anim_i] : jet_junichi[anim_i];
-        const int rsz = jet_zoom ? 156 : 124;
-        if (rider_sp.valid()) {
-            blit_sprite_scaled(frame, rider_sp, int(jet_car_x) - rsz / 2, int(jet_car_y) - rsz / 2 - 14,
-                               rsz, rsz, 255, moving_left);
-        } else {
-            fill_circle(frame, int(jet_car_x), int(jet_car_y), 40,
-                        jet_kotori_posing ? 90 : 210, jet_kotori_posing ? 220 : 120, 140, 255);
-        }
-
-        // Pose indicator badge above coaster
-        draw_text_centered(font, frame, jet_kotori_posing ? "SMILE!" : "...",
-                           int(jet_car_x), int(jet_car_y) - rsz / 2 - 18, 20.0f,
-                           jet_kotori_posing ? 0x7CFFB2 : 0xCBD5E1);
-
-        // Sparkle burst on good photo
-        if (jet_sparkle_ms > 0) {
-            const Sprite& hsp = jet_hana[(total_ms / 80) % 4];
-            if (hsp.valid()) {
-                blit_sprite_scaled(frame, hsp, int(jet_cam_x) - 64, int(jet_cam_y) - 64, 128, 128, 220);
-            }
-        }
-
-        // Camera viewfinder reticle
-        const int fw = jet_zoom ? 180 : 256;
-        const int fh = jet_zoom ? 152 : 216;
-        const int fx = int(jet_cam_x) - fw / 2;
-        const int fy = int(jet_cam_y) - fh / 2;
-        stroke_rect(frame, fx, fy, fw, fh, 3, 255, 240, 120, 240);
-        fill_rect(frame, int(jet_cam_x) - 14, int(jet_cam_y) - 1, 28, 3, 255, 90, 90, 220);
-        fill_rect(frame, int(jet_cam_x) - 1, int(jet_cam_y) - 14, 3, 28, 255, 90, 90, 220);
-
-        if (jet_flash_ms > 0) {
-            const uint8_t fa = uint8_t(std::min(210, (jet_flash_ms * 210) / 160));
-            fill_rect(frame, kPlayX, 0, kPlayW, kPlayH, 255, 255, 255, fa);
+    void draw_jet_tracks(std::vector<uint8_t>* frame, JetPoint scroll, bool foreground) const {
+        for (const auto& rail : jet_rail) {
+            if (rail.foreground != foreground) continue;
+            const auto p = rail.tile + scroll;
+            if (!kJetVisible128.contains(p.x, p.y)) continue;
+            draw_jet_sprite(frame, jet_course[rail.direction], p);
         }
     }
 
-    void draw_forest_gameplay(const FontRenderer* font, std::vector<uint8_t>* frame) const {
-        fill_rect(frame, kPlayX, 0, kPlayW, kPlayH, 46, 114, 58, 255);
-        if (sp_bg[0].valid()) blit_sprite_scaled(frame, sp_bg[0], kPlayX, 0, kPlayW, kPlayH, 165);
-        fill_rect(frame, kPlayX + 36, 98, kPlayW - 72, kPlayH - 124, 62, 136, 70, 125);
+    void draw_jet_targets(std::vector<uint8_t>* frame, JetPoint scroll, bool foreground) const {
+        constexpr JetPoint fine[] = {
+            {-65,-142}, {-103,-132}, {-132,-102}, {-142,-64}, {-132,-26}, {-104,2},
+            {-64,13}, {-26,3}, {2,-25}, {13,-64}, {2,-104}, {-26,-132}
+        };
+        for (const auto& rail : jet_rail) {
+            if (!rail.kind || rail.foreground != foreground) continue;
+            const int dir = rail.direction;
+            const JetPoint p = rail.tile + scroll;
+            draw_jet_sprite(frame, jet_fine[rail.kind - 1][dir % 6], p + fine[dir]);
+        }
+        for (const auto& zoom : jet_zooms) {
+            if (zoom.age_ms < 0 || zoom.foreground != foreground) continue;
+            draw_jet_sprite(frame, jet_zoom[(zoom.age_ms / 100) % 7], zoom.pos + scroll);
+        }
+    }
 
-        for (const auto& sp : ara_spots) {
-            const int shake = (sp.shake_ms > 0) ? ((sp.shake_ms / 40) % 2 == 0 ? -7 : 7) : 0;
-            const Sprite& base_sp = (sp.kind == 0) ? ara_tree[0] : (sp.kind == 2 ? ara_lake : ara_grass[0]);
-            if (base_sp.valid()) {
-                blit_sprite_scaled(frame, base_sp, int(sp.x) - 58 + shake, int(sp.y) - 58, 116, 116);
-            } else {
-                fill_circle(frame, int(sp.x) + shake, int(sp.y), 44, 32, 92, 44, 255);
+    void draw_jet_cars(std::vector<uint8_t>* frame, bool foreground) const {
+        constexpr JetPoint rider[12][2] = {
+            {{-15,-48},{-14,-48}}, {{-37,-33},{-36,-34}}, {{-49,-8},{-48,-8}}, {{-47,15},{-48,17}},
+            {{-33,37},{-33,37}}, {{-11,48},{-10,52}}, {{15,49},{16,53}}, {{37,34},{38,40}},
+            {{50,11},{53,15}}, {{50,-15},{53,-13}}, {{34,-38},{37,-37}}, {{11,-49},{13,-47}}
+        };
+        // Both car bodies sit behind the riders on the same layer.
+        for (bool passengers : {false, true}) {
+            for (int car : {1, 0}) {
+                const int index = jet_motion.front() - car;
+                const JetRail& rail = jet_rail[index];
+                const bool above = rail.foreground && jet_rail[index - 1].foreground && jet_rail[index + 1].foreground;
+                if (above != foreground) continue;
+                const int dir = rail.direction;
+                const JetPoint p = jet_motion.cars[car] + JetPoint{jet_exit_px, 0};
+                const int pose = (jet_motion.pose_ms[car] / 100) % 2;
+                if (passengers) draw_jet_sprite(frame, jet_riders[car][pose][dir], p + rider[dir][car]);
+                else draw_jet_sprite(frame, jet_ride[car][dir], p);
             }
-            if (sp.has_item) {
-                const Sprite& isp = sp.is_trap ? ara_jama[(total_ms / 180) % 2] : ara_fruits[sp.fruit_idx % 6];
-                if (isp.valid()) {
-                    blit_sprite_scaled(frame, isp, int(sp.x) - 24 + shake, int(sp.y) - 68, 48, 48);
-                } else {
-                    fill_circle(frame, int(sp.x) + shake, int(sp.y) - 42, 14,
-                                sp.is_trap ? 220 : 255, sp.is_trap ? 60 : 210, 60, 255);
-                }
-            }
         }
+    }
 
-        // Falling harvested fruits
-        for (const auto& d : ara_drops) {
-            const Sprite& fsp = ara_fruits[d.fruit_idx % 6];
-            if (fsp.valid()) blit_sprite_scaled(frame, fsp, int(d.x) - 20, int(d.y) - 20, 40, 40);
+    void draw_jet_feedback(std::vector<uint8_t>* frame) const {
+        for (const auto& photo : jet_photos) {
+            const int t = std::min(500, photo.age_ms);
+            const int index = std::clamp((photo.age_ms - 500) / 30, 0, 5);
+            // NICE travels past the playfield border to the score display.
+            blit_sprite_pc(frame, jet_nice[index], 360 - t * 170 / 500, 204 - t * 149 / 500);
         }
+        if (jet_miss_ms > 0) {
+            const int age = kJetMissMs - jet_miss_ms;
+            draw_jet_sprite(frame, jet_miss[age < 100 ? 0 : 1 + (age - 100) / 30], {360, 204});
+        }
+        if (jet_clear_ms > 0 && jet_clear_ms < 3200)
+            draw_jet_sprite(frame, sp_clear[std::min(4, jet_clear_ms / 50)], {144,152});
+    }
 
-        // Rival Nemu (ARA_CHRB01..05)
-        const Sprite& nsp = ara_nemu[(nemu_anim_ms / 140) % 5];
-        if (nsp.valid()) {
-            blit_sprite_scaled(frame, nsp, int(nemu_x) - 48, int(nemu_y) - 56, 96, 96, 255, nemu_facing == 1);
-        } else {
-            fill_circle(frame, int(nemu_x), int(nemu_y), 28, 255, 140, 180, 255);
+    void draw_jet_score(std::vector<uint8_t>* frame, int value, int x) const {
+        for (int i = 2; i >= 0; --i) {
+            blit_sprite_pc(frame, jet_digits[value % 10], x + 40 * i, 88);
+            value /= 10;
         }
-        draw_text_centered(font, frame, "NEMU", int(nemu_x), int(nemu_y) - 60, 15.0f, 0xFFAECC);
+    }
 
-        // Player Miharu (ARA_CHRA01..05)
-        const Sprite& psp = ara_miharu[(ara_anim_ms / 130) % 5];
-        if (psp.valid()) {
-            blit_sprite_scaled(frame, psp, int(ara_x) - 48, int(ara_y) - 56, 96, 96,
-                               ara_stun_ms > 0 ? 150 : 255, ara_facing == 1);
-        } else {
-            fill_circle(frame, int(ara_x), int(ara_y), 30, 255, 220, 120, 255);
+    void draw_intro(std::vector<uint8_t>* frame) const {
+        const int ms = int(phase_ms);
+        if (ms < kIntroFadeMs) {
+            fill_rect(frame, kPlayX, 0, kPlayW, kPlayH, 0, 0, 0, uint8_t(255 - 255 * ms / kIntroFadeMs));
+            return;
         }
-        draw_text_centered(font, frame, "YOU", int(ara_x), int(ara_y) - 60, 15.0f, 0x7CFFB2);
-        if (ara_action_ms > 0) {
-            stroke_rect(frame, int(ara_x) - 64, int(ara_y) - 64, 128, 128, 3, 255, 240, 120, 200);
+        if (ms >= kReadyEndMs && ms < kGoStartMs) return;
+        const bool go = ms >= kGoStartMs;
+        const int t = ms - (go ? kGoStartMs : kIntroFadeMs);
+        const int hold = go ? 9 : 11;
+        // One frame lasts a second. Every other frame lasts 30 ms.
+        const int i = t < hold * 30 + 1000 ? std::min(hold, t / 30) : (t - 970) / 30;
+        blit_sprite_pc(frame, go ? sp_go_l[i] : sp_ready_l[i], 144, 216);
+        blit_sprite_pc(frame, go ? sp_go_r[i] : sp_ready_r[i], 400, 216);
+    }
+
+    void draw_jet_gameplay(std::vector<uint8_t>* frame) const {
+        fill_rect(frame, kPlayX, 0, kPlayW, kPlayH, 23, 33, 61, 255);
+        if (jet_rail.empty()) return;
+        const JetPoint camera = jet_motion.camera(jet_rail);
+        const JetPoint scroll = jet_motion.scroll(jet_rail);
+        const int bx = 144 - ((camera.x / 5 % 512 + 512) % 512);
+        const int by = -120 - camera.y / 20;
+        draw_jet_sprite(frame, sp_bg[1], {bx, by});
+        draw_jet_sprite(frame, sp_bg[1], {bx + 512, by});
+        for (const auto& b : jet_bursts)
+            draw_jet_sprite(frame, jet_fireworks[b.color][b.age_ms / b.frame_ms], b.pos);
+        for (bool foreground : {false, true}) {
+            draw_jet_cars(frame, foreground);
+            draw_jet_tracks(frame, scroll, foreground);
+            draw_jet_targets(frame, scroll, foreground);
         }
-        if (ara_stun_ms > 0) {
-            draw_text_centered(font, frame, "STUNNED!", int(ara_x), int(ara_y) - 82, 18.0f, 0xFF7B7B);
+        blit_sprite_pc(frame, sp_bg[0], 0, 0);
+        draw_jet_score(frame, score, 184);
+        draw_jet_score(frame, kJetQualify, 664);
+        draw_jet_feedback(frame);
+    }
+
+    void draw_forest_score(std::vector<uint8_t>* frame, int value, int x) const {
+        int digits = std::abs(value);
+        for (int j = 3; j >= 0; --j) {
+            const Sprite& digit = value < 0 && j == 0 ? ara_minus : ara_digits[digits % 10];
+            blit_sprite_pc(frame, digit, x + 24 * j, 88);
+            digits /= 10;
+        }
+    }
+
+    void draw_forest_scores(std::vector<uint8_t>* frame, int left, int right) const {
+        draw_forest_score(frame, left, 192);
+        draw_forest_score(frame, right, 672);
+    }
+
+    void draw_forest_field(std::vector<uint8_t>* frame, const forest::Round& f) const {
+        struct Layer { int depth, x, y; const Sprite* image; };
+        std::array<Layer, forest::kCells + 3> layers;
+        int n = 0;
+        for (int i = 0; i < f.count; ++i) {
+            const auto& s = f.spots[i];
+            layers[n++] = {s.depth(), s.x, s.y, &ara_objects[s.kind][s.frame()]};
+            if (i == forest_hover && phase == Phase::Playing)
+                layers[n++] = {s.y + 128, s.x, s.y, &ara_cursor[s.kind]};
+        }
+        const auto& p = f.player;
+        const auto& m = f.miharu;
+        const bool end = phase == Phase::Result;
+        layers[n++] = {p.y() + 130, p.x(), p.y(), &ara_player[end ? 0 : p.frame()]};
+        layers[n++] = {m.y() + 130, m.x(), m.y(), &ara_miharu[end ? 0 : m.frame()]};
+        std::stable_sort(layers.begin(), layers.begin() + n,
+                         [](const Layer& a, const Layer& b) { return a.depth < b.depth; });
+        for (int i = 0; i < n; ++i) {
+            const auto& l = layers[i];
+            blit_sprite_pc(frame, *l.image, l.x, l.y);
+        }
+    }
+
+    void draw_forest_result(std::vector<uint8_t>* frame) const {
+        if (phase_ms < kForestOverMs) {
+            constexpr uint32_t ends[] = {100, 250, 450, 700, 1000};
+            int i = 0;
+            while (i < 5 && phase_ms >= ends[i]) ++i;
+            blit_sprite_pc(frame, ara_time_over[i], 272, 172);
+            return;
+        }
+        if (ara_result.empty()) return;
+        const size_t index = std::min(ara_result.size() - 1, size_t((phase_ms - kForestOverMs) / 100));
+        blit_sprite_pc(frame, ara_result[index], 144, 152);
+        if (phase_ms > forest_title_ms() - 300) {
+            const auto alpha = uint8_t(255 * (phase_ms + 300 - forest_title_ms()) / 300);
+            fill_rect(frame, kPlayX, 0, kPlayW, kPlayH, 0, 0, 0, alpha);
+        }
+    }
+
+    void draw_forest_gameplay(std::vector<uint8_t>* frame) const {
+        if (!forest_round) return;
+        const auto& f = *forest_round;
+        blit_sprite_pc(frame, sp_bg[1], 0, 0);
+        draw_forest_scores(frame, score, f.rival_score);
+        draw_forest_field(frame, f);
+        const int time = time_left_ms / forest::kTickMs;
+        blit_sprite_pc(frame, ara_seconds[time / 1000], 332, 152);
+        blit_sprite_pc(frame, ara_seconds[time / 100 % 10], 368, 152);
+        blit_sprite_pc(frame, ara_dot, 414, 194);
+        blit_sprite_pc(frame, ara_fraction[time / 10 % 10], 427, 180);
+        blit_sprite_pc(frame, ara_fraction[time % 10], 442, 180);
+        if (phase == Phase::Result) return draw_forest_result(frame);
+        for (const auto& p : f.pickups) {
+            blit_sprite_pc(frame, ara_food[p.item], p.x, p.y - p.age);
+            if (!p.rival) blit_sprite_pc(frame, ara_points[p.item], p.x, p.y - p.age - 48);
+        }
+        if (f.jam > 0) {
+            const int age = 30 - f.jam;
+            blit_sprite_pc(frame, ara_jama[(age / 5) % 2], f.jam_x, f.jam_y - age);
         }
     }
 
@@ -2642,6 +2823,10 @@ struct DcsvCircusPartyMinigame::Impl {
         if (!tertiary_btn.empty()) {
             draw_button(font, frame, rc_modal_tertiary, tertiary_btn, false, 48, 86, 152, 19.0f);
         }
+        if (cur_game != Game::HorrorDoor) {
+            const Rect choices[] = {rc_modal_primary, rc_modal_secondary, rc_modal_tertiary};
+            draw_focus(frame, choices[modal_selection]);
+        }
     }
 };
 
@@ -2654,6 +2839,7 @@ DcsvCircusPartyMinigame::~DcsvCircusPartyMinigame() = default;
 bool DcsvCircusPartyMinigame::start(Game game, const std::string& tcd_path,
                                     const std::string& save_path, uint32_t seed,
                                     std::string* error) {
+    impl_ = std::make_unique<Impl>();
     impl_->cur_game = game;
     impl_->save_path = save_path;
     impl_->rng = seed ? seed : 0xC12C05u;
@@ -2667,67 +2853,84 @@ bool DcsvCircusPartyMinigame::start(Game game, const std::string& tcd_path,
     std::string tcd_err;
     impl_->tcd_loaded = !tcd_path.empty() && impl_->tcd.open(tcd_path, &tcd_err);
     if (!impl_->tcd_loaded && error) *error = tcd_err;
+    if (game != Game::HorrorDoor && !tcd_path.empty() && !impl_->tcd_loaded) return false;
+    if (game == Game::JetCoaster) {
+        // Empty paths are used for the asset-free input and pause tests.
+        const auto table = tcd_path.empty() ? "0,0\n0,1\n0,0\n0,2\n0,0\n0,0\n" : impl_->tcd.rail_table();
+        if (!impl_->load_jet_rail(table)) {
+            if (error) *error = "Missing or invalid SYSTEM/RAIL_TBL in DATA.TCD";
+            return false;
+        }
+    }
     impl_->load_game_assets();
+    if (game == Game::ForestRun && impl_->tcd_loaded &&
+        (!impl_->sp_title.valid() || !impl_->sp_bg[1].valid() || !impl_->ara_player[0].valid() ||
+         !impl_->ara_miharu[0].valid())) {
+        if (error) *error = "Missing Forest Fruits sprites in DATA.TCD";
+        return false;
+    }
     impl_->help_lang = dc1_help_initial_lang(impl_->sp_h2p[0].valid());
 
-    impl_->phase = Impl::Phase::Title;
-    impl_->phase_ms = 0;
+    impl_->enter_title();
     return true;
 }
 
 void DcsvCircusPartyMinigame::update(uint32_t elapsed_ms) {
-    if (!active() || impl_->paused) return;
-    const uint32_t dt = std::min<uint32_t>(elapsed_ms, 50u);
+    if (!active() || impl_->paused || impl_->phase == Impl::Phase::HowToPlay) return;
+    const bool door = impl_->cur_game == Game::HorrorDoor;
+    const uint32_t dt = std::min(elapsed_ms, door ? 50u : 1000u);
     impl_->total_ms += dt;
     impl_->phase_ms += dt;
 
-    if (impl_->popup_ms > 0) {
-        impl_->popup_ms = std::max(0, impl_->popup_ms - int(dt));
-    }
+    if (impl_->phase == Impl::Phase::Result && impl_->cur_game == Game::ForestRun)
+        return impl_->update_forest_result(dt);
 
     if (impl_->phase == Impl::Phase::Ready) {
-        if (impl_->phase_ms >= 1100) {
+        const uint32_t intro_ms = door ? 1100 : kIntroMs;
+        if (!door && impl_->phase_ms - dt < kIntroFadeMs && impl_->phase_ms >= kIntroFadeMs)
+            impl_->queue_se("0X_GAMESTART");
+        if (impl_->phase_ms >= intro_ms) {
             impl_->phase = Impl::Phase::Playing;
-            impl_->phase_ms = 0;
+            impl_->phase_ms -= intro_ms;
+            if (!door) impl_->queue_game_bgm();
+            if (impl_->cur_game == Game::JetCoaster) {
+                impl_->queue_se("01_START_SPEED", false, false, PcmRequest::Effect::Launch);
+                impl_->update_jet(impl_->phase_ms);
+            } else if (!door) {
+                impl_->update_forest();
+            }
         }
         return;
     }
     if (impl_->phase != Impl::Phase::Playing) return;
 
+    if (impl_->cur_game == Game::JetCoaster) {
+        impl_->update_jet(dt);
+        return;
+    }
     if (impl_->cur_game == Game::HorrorDoor) {
         impl_->update_door(dt);
         return;
     }
 
-    impl_->time_left_ms -= int(dt);
-    if (impl_->time_left_ms <= 0) {
-        impl_->time_left_ms = 0;
-        impl_->finish_gameplay();
-        return;
-    }
-
-    switch (impl_->cur_game) {
-    case Game::JetCoaster: impl_->update_jet(dt); break;
-    case Game::ForestRun:  impl_->update_forest(dt); break;
-    case Game::HorrorDoor: break;
-    }
+    impl_->update_forest();
 }
 
 void DcsvCircusPartyMinigame::pointer(int action, int x, int y) {
     if (!active()) return;
+    if (action == kSecondaryDown) {
+        if (impl_->cur_game == Game::JetCoaster && kJetScreenView.contains(x, y))
+            impl_->photograph_jet_target(2);
+        return;
+    }
     // Android JNI contract: 0=DOWN, 1=UP, 2=MOVE, 3=CANCEL
     if (action == 0) {
-        impl_->pointer_down = true;
         impl_->handle_pointer_down(x, y);
         return;
     }
     if (action == 2) {
-        if (impl_->cur_game == Game::HorrorDoor && impl_->phase == Impl::Phase::Title) {
-            const int px = screen_to_pc_x(x);
-            const int py = screen_to_pc_y(y);
-            for (int i = 0; i < 3; ++i) {
-                if (kDoorTitleBtnPc[i].contains(px, py)) impl_->door_title_sel = i;
-            }
+        if (impl_->phase == Impl::Phase::Title) {
+            impl_->hover_title(x, y);
             return;
         }
         if (impl_->paused || impl_->phase != Impl::Phase::Playing) return;
@@ -2735,8 +2938,8 @@ void DcsvCircusPartyMinigame::pointer(int action, int x, int y) {
             impl_->handle_door_play_move(x, y);
             return;
         }
-        if (!impl_->pointer_down) return;
-        impl_->update_dpad(x, y);
+        if (impl_->cur_game == Game::ForestRun)
+            impl_->forest_hover = impl_->forest_round->hit(screen_to_pc_x(x), screen_to_pc_y(y));
         return;
     }
     if (action == 1 || action == 3) {
@@ -2745,9 +2948,6 @@ void DcsvCircusPartyMinigame::pointer(int action, int x, int y) {
             if (action == 3) impl_->door_return_held();
             else impl_->handle_door_play_up(x, y);
         }
-        impl_->pointer_down = false;
-        impl_->btn_left = impl_->btn_right = impl_->btn_up = impl_->btn_down = false;
-        impl_->btn_action = false;
     }
 }
 
@@ -2755,54 +2955,55 @@ void DcsvCircusPartyMinigame::key(Dc2dmMinigame::Key key) {
     if (!active()) return;
     using K = Dc2dmMinigame::Key;
 
+    const bool door = impl_->cur_game == Game::HorrorDoor;
+    if (impl_->cur_game == Game::ForestRun && impl_->phase == Impl::Phase::Result) {
+        if (key == K::Cancel || (impl_->phase_ms >= Impl::kForestOverMs && key == K::Accept))
+            impl_->return_to_forest_title();
+        return;
+    }
+
     if (key == K::Cancel) {
         if (impl_->phase == Impl::Phase::Title || impl_->phase == Impl::Phase::Result) {
             impl_->stop_bgm_pending = true;
             impl_->finished = true;
             impl_->phase = Impl::Phase::Idle;
         } else if (impl_->phase == Impl::Phase::HowToPlay) {
-            impl_->phase = impl_->h2p_return_to_play ? Impl::Phase::Playing : Impl::Phase::Title;
-            impl_->h2p_return_to_play = false;
+            impl_->phase = impl_->h2p_return;
         } else if (impl_->cur_game == Game::HorrorDoor && impl_->door_held != 0) {
             impl_->door_return_held();
             impl_->queue_se("16_DOWN_01");
         } else if (impl_->cur_game == Game::HorrorDoor && impl_->door_history_open) {
             impl_->door_history_open = false;
         } else {
+            impl_->modal_selection = 0;
             impl_->paused = !impl_->paused;
         }
         return;
     }
 
+    if (!door && (impl_->paused || impl_->phase == Impl::Phase::Result)) {
+        const int count = impl_->paused ? 3 : 2;
+        if (key == K::Up || key == K::Previous) impl_->modal_selection = (impl_->modal_selection + count - 1) % count;
+        if (key == K::Down || key == K::Next) impl_->modal_selection = (impl_->modal_selection + 1) % count;
+        if (key == K::Accept) impl_->activate_modal(impl_->modal_selection);
+        return;
+    }
     if (impl_->paused) {
         if (key == K::Accept) impl_->paused = false;
         return;
     }
     if (impl_->phase == Impl::Phase::Title) {
-        if (impl_->cur_game == Game::HorrorDoor) {
-            if (key == K::Up) { impl_->door_title_sel = (impl_->door_title_sel + 2) % 3; return; }
-            if (key == K::Down) { impl_->door_title_sel = (impl_->door_title_sel + 1) % 3; return; }
-            if (key == K::Accept) {
-                if (impl_->door_title_sel == 0) impl_->begin_gameplay();
-                else if (impl_->door_title_sel == 1) {
-                    impl_->open_help(false);
-                } else {
-                    impl_->stop_bgm_pending = true;
-                    impl_->finished = true;
-                    impl_->phase = Impl::Phase::Idle;
-                }
-            }
-            return;
-        }
-        if (key == K::Accept) impl_->begin_gameplay();
+        if (key == K::Up || (!door && key == K::Previous)) impl_->move_title_selection(-1);
+        if (key == K::Down || (!door && key == K::Next)) impl_->move_title_selection(1);
+        if (key == K::Accept) impl_->confirm_title_selection();
         return;
     }
     if (impl_->phase == Impl::Phase::HowToPlay) {
+        if (!door) return impl_->handle_help_key(key);
         if (key == K::Left || key == K::Right) {
             impl_->h2p_page = (impl_->h2p_page == 0) ? 1 : 0;
         } else if (key == K::Accept) {
-            impl_->phase = impl_->h2p_return_to_play ? Impl::Phase::Playing : Impl::Phase::Title;
-            impl_->h2p_return_to_play = false;
+            impl_->phase = impl_->h2p_return;
         }
         return;
     }
@@ -2814,22 +3015,12 @@ void DcsvCircusPartyMinigame::key(Dc2dmMinigame::Key key) {
         return;
     }
 
-    if (key == K::Left) {
-        if (impl_->cur_game == Game::JetCoaster) impl_->jet_cam_x -= 40.0f;
-        else { impl_->ara_x -= 36.0f; impl_->ara_facing = 1; }
-    } else if (key == K::Right) {
-        if (impl_->cur_game == Game::JetCoaster) impl_->jet_cam_x += 40.0f;
-        else { impl_->ara_x += 36.0f; impl_->ara_facing = 0; }
-    } else if (key == K::Up) {
-        if (impl_->cur_game == Game::JetCoaster) impl_->jet_cam_y -= 40.0f;
-        else impl_->ara_y -= 36.0f;
-    } else if (key == K::Down) {
-        if (impl_->cur_game == Game::JetCoaster) impl_->jet_cam_y += 40.0f;
-        else impl_->ara_y += 36.0f;
-    } else if (key == K::Accept) {
-        if (impl_->cur_game == Game::JetCoaster) impl_->snap_jet_photo();
-        else if (impl_->cur_game == Game::ForestRun) impl_->trigger_forest_search();
+    if (impl_->cur_game == Game::JetCoaster) {
+        if (key == K::Accept) impl_->photograph_jet_target(1);
+        if (key == K::Right) impl_->photograph_jet_target(2);
+        return;
     }
+    impl_->handle_forest_key(key);
 }
 
 void DcsvCircusPartyMinigame::draw(const FontRenderer* font, std::vector<uint8_t>* frame) const {
@@ -2840,13 +3031,15 @@ void DcsvCircusPartyMinigame::draw(const FontRenderer* font, std::vector<uint8_t
     if (impl_->phase == Impl::Phase::HowToPlay) { impl_->draw_how_to_play(font, frame); return; }
 
     switch (impl_->cur_game) {
-    case Game::JetCoaster: impl_->draw_jet_gameplay(font, frame); break;
-    case Game::ForestRun:  impl_->draw_forest_gameplay(font, frame); break;
+    case Game::JetCoaster: impl_->draw_jet_gameplay(frame); break;
+    case Game::ForestRun:  impl_->draw_forest_gameplay(frame); break;
     case Game::HorrorDoor: impl_->draw_door_gameplay(font, frame); break;
     }
 
     if (impl_->phase == Impl::Phase::Ready) {
-        if (impl_->cur_game == Game::HorrorDoor && impl_->sp_ready_l[0].valid()) {
+        if (impl_->cur_game != Game::HorrorDoor) {
+            impl_->draw_intro(frame);
+        } else if (impl_->cur_game == Game::HorrorDoor && impl_->sp_ready_l[0].valid()) {
             if (impl_->phase_ms < 750) {
                 const int fi = std::min(16, int((impl_->phase_ms * 17) / 750));
                 blit_sprite_pc(frame, impl_->sp_ready_l[fi], 144, 216);
@@ -2864,11 +3057,7 @@ void DcsvCircusPartyMinigame::draw(const FontRenderer* font, std::vector<uint8_t
         }
     }
 
-    if (impl_->popup_ms > 0 && !impl_->popup_text.empty()) {
-        draw_text_centered(font, frame, impl_->popup_text, kScreenW / 2, 168, 26.0f, impl_->popup_color);
-    }
-
-        if (impl_->paused) {
+    if (impl_->paused) {
         impl_->draw_overlay_modal(
             font, frame, dc1_ui_paused(), 0xFFE66D,
             game_title(impl_->cur_game),
@@ -2899,17 +3088,15 @@ void DcsvCircusPartyMinigame::draw(const FontRenderer* font, std::vector<uint8_t
                     ? (std::string(dc1_tr("ベスト: ", "BEST: ", "TERBAIK: ")) + format_number(impl_->persist.high_score[idx]))
                     : (std::string(dc1_tr("試行回数: ", "TRIES USED: ", "PERCOBAAN: ")) + std::to_string(impl_->door_history.size())),
                 dc1_ui_play_again(), dc1_ui_exit_story());
-        } else {
-            const std::string sub = (impl_->cur_game == Game::ForestRun)
-                ? ("YOU: " + format_number(impl_->score) + "   |   NEMU: " + format_number(impl_->cpu_score))
-                : ("HITS: " + std::to_string(impl_->hits) + "   |   MAX COMBO: " + std::to_string(impl_->best_combo));
-            impl_->draw_overlay_modal(
-                font, frame,
-                impl_->cleared_run ? dc1_tr("ステージクリア！", "STAGE CLEAR!", "STAGE SELESAI!")
-                                   : dc1_tr("タイムアップ！", "TIME UP!", "WAKTU HABIS!"),
+        } else if (impl_->cur_game == Game::JetCoaster) {
+            impl_->draw_overlay_modal(font, frame,
+                impl_->cleared_run ? dc1_tr("クリア！", "QUALIFIED!", "LULUS!")
+                                   : dc1_tr("終了", "RIDE OVER", "PERJALANAN SELESAI"),
                 impl_->cleared_run ? 0x7CFFB2 : 0xFF9E7D,
-                "SCORE: " + format_number(impl_->score) + "   |   BEST: " + format_number(impl_->persist.high_score[idx]),
-                sub, dc1_ui_play_again(), dc1_ui_exit_story());
+                std::string(dc1_tr("スコア ", "SCORE ", "SKOR ")) + std::to_string(impl_->score) +
+                    dc1_tr("     ベスト ", "     BEST ", "     TERBAIK ") + format_number(impl_->persist.high_score[idx]),
+                "NICE " + std::to_string(impl_->hits) + "     MISS " + std::to_string(impl_->misses),
+                dc1_ui_play_again(), dc1_ui_exit_story());
         }
     }
 }
@@ -2927,7 +3114,9 @@ const DcsvCircusPartyMinigame::PersistentState& DcsvCircusPartyMinigame::persist
 }
 
 bool DcsvCircusPartyMinigame::take_audio_request(PcmRequest* out) {
-    if (!out || impl_->audio_queue.empty()) return false;
+    if (!out) return false;
+    if (impl_->audio_queue.empty())
+        return impl_->cur_game == Game::JetCoaster && impl_->take_jet_track_audio(*out);
     *out = std::move(impl_->audio_queue.front());
     impl_->audio_queue.erase(impl_->audio_queue.begin());
     return true;

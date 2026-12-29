@@ -603,6 +603,7 @@ private:
     void draw_dcpc_sidebar_date();
     void load_classic_dialogue_buttons(dc4::MesStream& stream);
     bool dcpc_dialogue_available() const;
+    bool story_button_wait() const;
     void reset_dialogue_history();
     void record_dialogue();
     void blit_chip(const UiChip& ch, int alpha);
@@ -612,6 +613,18 @@ private:
     void load_dc2pc_choices(dc4::MesStream& stream);
     void draw_classic_choices();
     UiButton classic_choice_button(size_t index) const;
+    struct CameraBounds {
+        int min_x, max_x, min_y, max_y;
+        bool contains(double x, double y) const {
+            return min_x <= x && x <= max_x && min_y <= y && y <= max_y;
+        }
+    };
+    CameraBounds camera_bounds() const {
+        // DSIF allows the full half-screen offset from (512, 288), including both edges.
+        const int dx = is_dalsegno_if_profile_ ? 640 : 639;
+        const int dy = is_dalsegno_if_profile_ ? 360 : 359;
+        return {512 - dx, 512 + dx, 288 - dy, 288 + dy};
+    }
     void apply_camera(uint16_t mode, uint16_t scale_pct, uint16_t x, uint16_t y);
     void apply_dalsegno_camera(uint16_t mode, uint16_t scale_pct, uint16_t x, uint16_t y,
                                uint16_t duration_override = 0);
@@ -822,7 +835,9 @@ private:
     void persist_dcpc_system_voice();
     std::array<UiChip, 2> dcpc_slider_chips(const UiButton& button) const;
     void sync_dcpc_audio();
+    void reset_dc1_external_minigame();
     void sync_minigame();
+    std::string minigame_save_dir() const;
     bool launch_dc1_external_minigame(const std::string& command);
     bool handle_dcsv_pinball_opcode(uint16_t p1, uint16_t p2);
     void handle_dcsv_circus_status_opcode(uint16_t p2);

@@ -352,7 +352,7 @@ bool SceneRunner::dispatch_dc3pp_music(const dc4::MesCommand& c) {
         play.kind = K::Words4;
         play.words[0] = uint16_t(kDc3ppMusicBgmIds[track]);
         play.words[1] = uint16_t(c.words[1] == 11 ? 1 : 0);
-        scene_audio_.dispatch(play);
+        scene_audio_.dispatch(play, true);
         scene_dirty_ = true;
         return true;
     }

@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import tempfile
 import uuid
 import zipfile
 
@@ -18,8 +19,11 @@ def main():
     parser.add_argument("--jdk", type=Path, default=Path(os.environ.get("JAVA_HOME", "C:/Program Files/Android/Android Studio/jbr")))
     args = parser.parse_args()
     run_id = uuid.uuid4().hex[:12]
-    output = repo / "build/dc4-replay-validation" / ("jni-probe-" + run_id)
-    output.mkdir(parents=True)
+    with tempfile.TemporaryDirectory(prefix="arisa32-replay-") as temp:
+        run_probe(repo, args, run_id, Path(temp))
+
+
+def run_probe(repo, args, run_id, output):
     classes = output / "classes"
     classes.mkdir()
     suffix = ".exe" if os.name == "nt" else ""
@@ -41,15 +45,17 @@ def main():
                     (output / Path(name).name).write_bytes(apk.read(name))
     library_hash = hashlib.sha256((output / "libarisa32.so").read_bytes()).hexdigest()
     device = "/data/local/tmp/arisa32-replay-probe-" + run_id
-    print("Evidence:", output, "\nLibrary SHA256:", library_hash, "\nDevice fixture root:", device, flush=True)
-    subprocess.run([str(adb), "shell", "mkdir", "-p", device], check=True)
-    for path in [output / "classes.dex", *sorted(output.glob("*.so"))]:
-        subprocess.run([str(adb), "push", str(path), device + "/" + path.name], check=True, capture_output=True)
-    result = subprocess.run([str(adb), "shell", "env", "CLASSPATH=" + device + "/classes.dex",
-                             "LD_LIBRARY_PATH=" + device, "app_process", "/data/local/tmp",
-                             "org.dc4engine.Arisa32Activity", device], capture_output=True, text=True, timeout=120)
+    print("Device fixture root:", device, flush=True)
+    subprocess.run([str(adb), "shell", "mkdir", device], check=True)
+    try:
+        for path in [output / "classes.dex", *sorted(output.glob("*.so"))]:
+            subprocess.run([str(adb), "push", str(path), device + "/" + path.name], check=True, capture_output=True)
+        result = subprocess.run([str(adb), "shell", "env", "CLASSPATH=" + device + "/classes.dex",
+                                 "LD_LIBRARY_PATH=" + device, "app_process", "/data/local/tmp",
+                                 "org.dc4engine.Arisa32Activity", device], capture_output=True, text=True, timeout=120)
+    finally:
+        subprocess.run([str(adb), "shell", "rm", "-r", device], check=True)
     log = "libarisa32.so SHA256=" + library_hash + "\n" + result.stdout + result.stderr
-    (output / "result.log").write_text(log, encoding="utf-8")
     print(log, flush=True)
     raise SystemExit(result.returncode)
 

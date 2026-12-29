@@ -822,7 +822,7 @@ void ambient_menu(const std::string& data,const std::filesystem::path& scratch){
     menu.set_variable(99,10,0); menu.draw(-1,-1,false,font,&resumed); CHECK(hidden == resumed);
     std::cout<<"Title sakura animation and On/Off checked: "<<data<<'\n';
 }
-void map_progression(const std::string& data){
+void map_progression(const std::string& data, const std::filesystem::path& scratch){
     const char* maps[]={"dc4_kyo20190208c1_m0","dc4_kyo20190209b_m0",
         "dc4_kyo20190211b_m0","dc4_kyo20190212c_m0"};
     dc4scene::FontRenderer font;
@@ -830,7 +830,7 @@ void map_progression(const std::string& data){
     font.load("C:/Windows/Fonts/msgothic.ttc",0,22);
 #endif
     for(int map=0;map<4;++map)for(bool unlocked:{false,true}){
-        dc4scene::SceneRunner scene(data);scene.set_font(&font);scene.set_animation_enabled(false);
+        dc4scene::SceneRunner scene(data);scene.set_font(&font);scene.set_animation_enabled(true);
         CHECK(scene.load_sheets(data+"/MES/start.mes"));
         CHECK(scene.load_script(data+"/MES/"+maps[map]+".mes"));
         scene.set_variable(100,112,unlocked?1:0);
@@ -848,13 +848,29 @@ void map_progression(const std::string& data){
             if(choice>=0)targets.insert(choice);
         }
         CHECK(targets.size()==scene.choices().size());
+        CHECK(scene.current_line().empty());
         scene.draw(-1);
+        const auto slot=scratch/(scene.save_format_version()==0xABB6?"DC4PHDL03.dat":"DC403.dat");
+        CHECK(scene.save_state(slot.string()));
+        dc4scene::SceneRunner resumed(data);
+        resumed.set_font(&font);
+        resumed.set_animation_enabled(true);
+        resumed.set_variable(100,112,unlocked?1:0);
+        CHECK(resumed.load_sheets(data+"/MES/start.mes"));
+        CHECK(resumed.load_state(slot.string()));
+        CHECK(resumed.waiting_for_choice() && resumed.choices().size()==scene.choices().size());
+        for(int y=0;y<720;++y) CHECK(resumed.choice_at(640,y)==scene.choice_at(640,y));
+        resumed.draw(-1);
+        CHECK(resumed.frame()==scene.frame());
+        CHECK(resumed.choose(unlocked?3:2));
+        resumed.advance_to_next_text();
+        CHECK(resumed.last_error().empty());
         if(const char* capture=std::getenv("DC4_MENU_CAPTURES")){
             std::filesystem::create_directories(capture);
             bmp(std::filesystem::path(capture)/("map"+std::to_string(map)+(unlocked?"-unlocked.bmp":"-locked.bmp")),scene.frame());
         }
     }
-    std::cout<<"Four map screens: locked/unlocked choices and touch targets checked: "<<data<<'\n';
+    std::cout<<"Four map screens: locked/unlocked choices, slot reloads and touch targets checked: "<<data<<'\n';
 }
 }
 int main(int argc,char** argv){
@@ -867,7 +883,7 @@ int main(int argc,char** argv){
     const char* installed=argc>1?argv[1]:std::getenv("DC4_TEST_DATA");
     if(installed){
         const std::string mode=argc>2?argv[2]:"";
-        if(mode=="--map-progression") map_progression(installed);
+        if(mode=="--map-progression") map_progression(installed,scratch/"maps");
         else if(mode=="--progression") progression(installed,scratch/"progression");
         else if(mode=="--sakura") ambient_menu(installed,scratch/"sakura");
         else if(mode=="--confirmations") confirmations(installed,scratch/"confirmations");

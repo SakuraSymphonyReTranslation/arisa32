@@ -105,19 +105,9 @@ bool MesFile::load(const uint8_t* data, size_t size, std::string* err) {
 }
 
 bool MesFile::load_file(const std::string& path, std::string* err) {
-    FILE* f = fopen(resolve_asset(path).c_str(), "rb");
-    if (!f) {
-        if (err) *err = "cannot open " + path;
-        return false;
-    }
-    fseek(f, 0, SEEK_END);
-    long sz = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    std::vector<uint8_t> buf(size_t(sz > 0 ? sz : 0));
-    bool ok = sz > 0 && std::fread(buf.data(), 1, buf.size(), f) == buf.size();
-    fclose(f);
-    if (!ok) {
-        if (err) *err = "short read";
+    std::vector<uint8_t> buf;
+    if (!read_asset(path, &buf) || buf.empty()) {
+        if (err) *err = "cannot read " + path;
         return false;
     }
     return load(buf.data(), buf.size(), err);

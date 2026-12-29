@@ -566,7 +566,7 @@ bool SceneRunner::play_dalsegno_music() {
     music.kind = dc4::CmdKind::Words4;
     music.words[0] = uint16_t(ds_music_bgm_id(is_dalsegno_if_profile_, ds_music_track_, dc3_music_bgm_id(ds_music_track_)));
     music.words[1] = ds_music_repeat_var() == 0 ? 0 : 2;
-    if (!scene_audio_.dispatch(music) || !scene_audio_.last_error().empty()) {
+    if (!scene_audio_.dispatch(music, true) || !scene_audio_.last_error().empty()) {
         last_error_ = scene_audio_.last_error(); vm_.write_variable(3,11,1); return false;
     }
     ds_music_has_title_ = true;
@@ -746,14 +746,14 @@ std::string SceneRunner::dalsegno_back_action() const {
     if (!ds_modal_buttons_.empty()) return ds_modal_buttons_.back().action;
     if (ds_replay_active_) return ":dsreplayexit";
     if (sidebar_visible_) return ":sidebarclose";
-    if (!current_line_.empty()) return {};
+    if (!current_line_.empty() || waiting_for_choice()) return {};
     return ds_callbacks_[3];
 }
 
 bool SceneRunner::dalsegno_menu_active() const {
     return dalsegno_gallery_active() ||
         ((dc4::is_dalsegno_version(mes_.version) || dc4::is_dc3_version(mes_.version)) &&
-         current_line_.empty() && !buttons_.empty() && !dalsegno_dialogue_controls());
+         current_line_.empty() && !waiting_for_choice() && !buttons_.empty() && !dalsegno_dialogue_controls());
 }
 
 bool SceneRunner::dalsegno_dialogue_controls() const {

@@ -2,6 +2,7 @@
 #include "arisa32/crm.h"
 #include "arisa32/crx.h"
 #include "arisa32/resource.h"
+#include "arisa32/asset_input.h"
 #include "dcpc_menu_canvas.h"
 
 #include <algorithm>
@@ -182,7 +183,7 @@ bool ConfirmDialog::load(const std::string& data_dir, std::string* error) {
         (dc2dm_ && (!dc3_game || dc3pp_)) ? "ADVMENU_CHIP.CRX" : "ADVMENUCHIP.CRX";
     const std::string resolved = dc4::find_file_ci(dir, name);
     const std::string path = dc4::resolve_asset(dir + "/" + (resolved.empty() ? name : resolved));
-    std::ifstream in(path, std::ios::binary);
+    dc4::AssetInput in(path, std::ios::binary);
     if (!in) {
         if (error) *error = "Cannot open " + path;
         return false;

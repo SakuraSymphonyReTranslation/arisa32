@@ -1,6 +1,5 @@
 package org.dc4engine;
 
-import android.accounts.AccountManager;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
@@ -13,6 +12,7 @@ import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import com.google.android.gms.auth.api.signin.GoogleSignIn;
 import java.io.File;
 import java.io.IOException;
 import java.text.DateFormat;
@@ -22,13 +22,10 @@ import java.util.List;
 import java.util.Locale;
 import org.dc4engine.profile.GameProfile;
 
-/**
- * UI controller for Google Drive Cloud Save using Android's native Google account
- * picker (one-tap login with existing Google accounts on the phone, zero manual OAuth forms).
- */
 final class CloudSaveUi {
     static final int REQUEST_PICK_ACCOUNT = 27;
     static final int REQUEST_DRIVE_CONSENT = 28;
+    private static final int REQUEST_RECONNECT = 3257;
 
     interface Host {
         Arisa32Activity activity();
@@ -74,11 +71,17 @@ final class CloudSaveUi {
     }
 
     boolean handleActivityResult(int request, int result, Intent data) {
-        if (request == REQUEST_PICK_ACCOUNT) {
+        if (request == REQUEST_PICK_ACCOUNT || request == REQUEST_RECONNECT) {
             if (result != Activity.RESULT_OK || data == null) return true;
-            String email = data.getStringExtra(AccountManager.KEY_ACCOUNT_NAME);
-            if (email != null && !email.trim().isEmpty()) {
-                authorizeAccount(email.trim());
+            var login = GoogleSignIn.getSignedInAccountFromIntent(data);
+            var signed = login.isSuccessful() ? login.getResult() : null;
+            var account = manager.drive().currentAccount();
+            if (signed != null && signed.getEmail() != null && (request == REQUEST_PICK_ACCOUNT
+                    || (account != null && account.email.equalsIgnoreCase(signed.getEmail())))) {
+                authorizeAccount(signed.getEmail());
+            } else {
+                host.notifyUser(host.tr("Check the account in Cloud Save and reconnect.",
+                        "Periksa akun di Cloud Save lalu hubungkan ulang.", "クラウドセーブのアカウントを確認して再接続してください。"));
             }
             return true;
         }
@@ -178,6 +181,10 @@ final class CloudSaveUi {
     }
 
     void showCloudPanel() {
+        showCloudPanel(false);
+    }
+
+    void showCloudPanel(boolean reconnect) {
         Arisa32Activity act = host.activity();
         LinearLayout body = ArisaUi.column(act);
         GoogleDriveCloudClient.AccountInfo account = manager.drive().currentAccount();
@@ -186,9 +193,9 @@ final class CloudSaveUi {
         addSection(body, host.tr("GOOGLE ACCOUNT", "AKUN GOOGLE", "GOOGLE アカウント"));
         if (account == null) {
             body.addView(ArisaUi.text(act, host.tr(
-                    "Sign in with a Google account already on your phone to sync encrypted saves privately to Google Drive.",
-                    "Masuk dengan akun Google yang sudah ada di HP kamu untuk menyinkronkan save terenkripsi secara privat ke Google Drive.",
-                    "端末のGoogleアカウントでログインすると、暗号化されたセーブをGoogleドライブ専用領域に同期できます。"),
+                    "Connect your Google account to back up saves or play from your PC. You can leave automatic sync off.",
+                    "Hubungkan akun Google untuk mencadangkan simpanan atau main dari PC. Sinkronisasi otomatis boleh tetap nonaktif.",
+                    "Googleアカウントを接続すると、セーブのバックアップやPCからのプレイができます。自動同期はオフのままでも使えます。"),
                     13, ArisaUi.MUTED));
             ArisaUi.gap(body, 10);
             body.addView(ArisaUi.button(act,
@@ -196,10 +203,17 @@ final class CloudSaveUi {
                     true, () -> { host.dismissSettings(); startGoogleSignIn(); }));
             ArisaUi.gap(body, 6);
         } else {
-            addSettingRow(body,
-                    host.tr("Signed in", "Tersambung", "ログイン中"),
-                    account.label() + " · " + host.tr("Private appDataFolder", "Folder privat Google Drive", "専用 appDataFolder"),
-                    this::startGoogleSignIn);
+            if (reconnect) {
+                body.addView(ArisaUi.text(act, account.label(), 14, ArisaUi.TEXT));
+                ArisaUi.gap(body, 8);
+                body.addView(ArisaUi.button(act, host.tr("Reconnect Google account", "Hubungkan ulang akun Google", "Googleアカウントを再接続"),
+                        true, () -> reconnectAccount(account)));
+            } else {
+                addSettingRow(body,
+                        host.tr("Signed in", "Tersambung", "ログイン中"),
+                        account.label() + " · " + host.tr("Private appDataFolder", "Folder privat Google Drive", "専用 appDataFolder"),
+                        this::startGoogleSignIn);
+            }
 
             LinearLayout acctRow = new LinearLayout(act);
             acctRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -246,7 +260,7 @@ final class CloudSaveUi {
 
         addSection(body, host.tr("CLOUD SYNC SETTINGS", "PENGATURAN CLOUD SYNC", "クラウド同期設定"));
         addSettingRow(body,
-                host.tr("Cloud Save", "Cloud Save", "クラウドセーブ"),
+                host.tr("Automatic sync", "Sinkronisasi otomatis", "自動同期"),
                 manager.isEnabled()
                         ? host.tr("Enabled · encrypted backups in Google Drive",
                                   "Aktif · cadangan terenkripsi di Google Drive",
@@ -371,7 +385,17 @@ final class CloudSaveUi {
         action.run();
     }
 
+    private void reconnectAccount(GoogleDriveCloudClient.AccountInfo account) {
+        host.dismissSettings();
+        if (!manager.drive().isCurrent(account)) { showCloudPanel(); return; }
+        startGoogleSignIn(account.email);
+    }
+
     private void startGoogleSignIn() {
+        startGoogleSignIn(null);
+    }
+
+    private void startGoogleSignIn(String email) {
         if (!manager.drive().isPlayServicesAvailable()) {
             host.notifyUser(host.tr(
                     "Google Play Services is unavailable on this device.",
@@ -380,8 +404,9 @@ final class CloudSaveUi {
             return;
         }
         try {
-            Intent picker = manager.drive().createAccountPickerIntent();
-            host.activity().startActivityForResult(picker, REQUEST_PICK_ACCOUNT);
+            var client = GoogleSignIn.getClient(host.activity(), GoogleDriveCloudClient.signInOptions(email));
+            host.activity().startActivityForResult(client.getSignInIntent(),
+                    email == null ? REQUEST_PICK_ACCOUNT : REQUEST_RECONNECT);
         } catch (Exception e) {
             host.notifyUser(host.tr("Could not open Google account picker.",
                     "Tidak dapat membuka pemilih akun Google.", "Googleアカウント選択を開けませんでした。"));
@@ -395,7 +420,6 @@ final class CloudSaveUi {
             try {
                 GoogleDriveCloudClient.AccountInfo account = manager.drive().authorizeAccount(email);
                 pendingAuthEmail = null;
-                manager.setEnabled(true);
                 host.activity().runOnUiThread(() -> {
                     host.notifyUser(host.tr("Signed in as " + account.label(),
                             "Masuk sebagai " + account.label(), account.label() + " でログインしました"));
@@ -411,7 +435,11 @@ final class CloudSaveUi {
                     }
                 });
             } catch (IOException e) {
-                host.activity().runOnUiThread(() -> host.notifyUser(e.getMessage()));
+                pendingAuthEmail = null;
+                host.activity().runOnUiThread(() -> host.notifyUser(host.tr(
+                        "Could not verify the account. Check your connection and sign in again in Cloud Save.",
+                        "Akun belum terverifikasi. Periksa koneksi lalu masuk lagi di Cloud Save.",
+                        "アカウントを確認できませんでした。通信環境を確認してクラウドセーブで再度ログインしてください。")));
             }
         }, "arisa32-google-auth").start();
     }

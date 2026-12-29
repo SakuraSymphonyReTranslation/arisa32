@@ -1951,8 +1951,14 @@ int run(const Options& o) {
                 if (event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_MOUSEBUTTONUP) {
                     if (event.button.button == SDL_BUTTON_LEFT)
                         scene->minigame_pointer(event.type == SDL_MOUSEBUTTONDOWN ? 0 : 1, event.button.x, event.button.y);
-                    else if (event.button.button == SDL_BUTTON_RIGHT && event.type == SDL_MOUSEBUTTONDOWN)
-                        scene->minigame_key(Key::Cancel);
+                    else if (event.button.button == SDL_BUTTON_RIGHT && event.type == SDL_MOUSEBUTTONDOWN) {
+                        using Party = dc4scene::DcsvCircusPartyMinigame;
+                        const auto* party = scene->dcsv_circus_party();
+                        if (party && party->game() == Party::Game::JetCoaster && party->in_gameplay() && !party->paused())
+                            scene->minigame_pointer(Party::kSecondaryDown, event.button.x, event.button.y);
+                        else
+                            scene->minigame_key(Key::Cancel);
+                    }
                 }
                 if (event.type == SDL_KEYDOWN && !event.key.repeat) {
                     switch (event.key.keysym.sym) {
@@ -2057,9 +2063,12 @@ int run(const Options& o) {
                         if (scene->handle_dc2pc_back()) { advance_script(); continue; }
                         const auto back = scene->dalsegno_back_action();
                         if (!back.empty()) { action(back); continue; }
-                        if (scripted_dcpc && scene->sidebar_visible()) scene->set_sidebar_visible(false);
-                        else if (scene->save_format_version() == 0x9D72 || scripted_dalsegno)
-                            scene->set_sidebar_visible(!scene->sidebar_visible());
+                        const auto version = scene->save_format_version();
+                        const bool classic_choice = scene->waiting_for_choice() &&
+                            (scripted_dcpc || dc4::is_classic_dc2_version(version));
+                        if (scene->sidebar_visible()) scene->set_sidebar_visible(false);
+                        else if (version == 0x9D72 || scripted_dalsegno || classic_choice)
+                            scene->set_sidebar_visible(true);
                         else scene->set_message_visible(!scene->message_visible());
                         auto_mode = skip_mode = false; update_title();
                     }

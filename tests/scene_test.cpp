@@ -33,7 +33,7 @@ struct Script {
     std::vector<uint8_t> bytes{1,0,0,0,3,0,0,0,0,0,0xB6,0xAA,0};
     void word(uint16_t value) { bytes.push_back(uint8_t(value)); bytes.push_back(uint8_t(value >> 8)); }
     void camera(uint16_t scale) { bytes.push_back(0x9D); word(0); word(scale); word(uint16_t(-100)); word(300); }
-    void text(const std::string& text) { bytes.push_back(0x6B); for (unsigned char ch : text) bytes.push_back(uint8_t(ch - 0x20)); bytes.push_back(0); }
+    void text(const std::string& text, uint8_t op = 0x6B) { bytes.push_back(op); for (unsigned char ch : text) bytes.push_back(uint8_t(ch - 0x20)); bytes.push_back(0); }
     void words(uint8_t op, uint16_t a, uint16_t b, uint16_t c, uint16_t d) {
         bytes.push_back(op); word(a); word(b); word(c); word(d);
     }
@@ -963,6 +963,60 @@ void native_save_regressions(const fs::path& root) {
         CHECK(std::abs(decoded-1280.f/dimensions.first)<0.001f);
         CHECK(std::abs(scalar(renderer)+scalar(renderer+144)*(1-decoded))<0.01f);
         CHECK(std::abs(scalar(renderer+4)+scalar(renderer+148)*(1-decoded))<0.01f);
+    }
+}
+// An animated map can clear the dialogue before the VM pauses for a choice.
+// Saving while the transition is running must still leave an existing slot intact.
+void choice_slot_regressions(const fs::path& root) {
+    for (int version : {0xAAB6, 0xABB6, 0x9D72, 0x9872}) {
+        const auto data = root / std::to_string(version);
+        const bool dc4_game = version == 0xAAB6 || version == 0xABB6;
+        const bool dm = version == 0x9D72;
+        Script script;
+        script.bytes[4] = dm ? 3 : 6;
+        script.bytes[10] = uint8_t(version);
+        script.bytes[11] = uint8_t(version >> 8);
+        script.bytes.insert(script.bytes.end(), {4,0,0});
+        if (dc4_game) script.bytes.insert(script.bytes.end(), {0x15,1,0});
+        script.bytes.insert(script.bytes.end(), {uint8_t(dc4_game ? 9 : dm ? 7 : 8),1,0});
+        for (const char* label : {"left", "right"}) {
+            script.string(dc4_game ? 0x5C : dm ? 0x43 : 0x44, label);
+            script.text(label, dc4_game ? 0x6C : dm ? 0x50 : 0x51);
+        }
+        script.bytes.insert(script.bytes.end(), {uint8_t(dc4_game ? 10 : 9),0,0});
+        for (const char* label : {"left", "right"}) {
+            script.string(dc4_game ? 0x4B : dm ? 0x34 : 0x35, label);
+            script.text(label, dc4_game ? 0x6B : dm ? 0x4F : 0x50);
+            script.bytes.push_back(0);
+        }
+        const auto path = data / "MES/main.mes";
+        write_file(path, script.bytes);
+        const auto slot = dc4::save_target(data / "saves", version, 1);
+        dc4scene::SceneRunner scene(data.string());
+        scene.set_animation_enabled(true);
+        CHECK(scene.load_script(path.string()));
+        scene.advance_to_next_text();
+        if (dc4_game) {
+            CHECK(scene.waiting_for_time());
+            write_file(slot, {1,2,3});
+            CHECK(!scene.save_state(slot.string()));
+            CHECK(fs::file_size(slot) == 3 && !fs::exists(slot.string() + ".arisa"));
+            scene.finish_script_wait();
+            if (!scene.waiting_for_choice()) scene.advance_to_next_text();
+        }
+        CHECK(scene.waiting_for_choice() && scene.current_line().empty());
+        CHECK(scene.save_state(slot.string()));
+        CHECK(fs::exists(slot.string() + ".arisa"));
+        for (int pick : {0,1}) {
+            dc4scene::SceneRunner loaded(data.string());
+            if (dc4_game) loaded.set_variable(100,112,1);
+            CHECK(loaded.load_state(slot.string()));
+            CHECK(loaded.current_line().empty() && loaded.waiting_for_choice());
+            CHECK(loaded.choices().size() == 2 && loaded.choices()[pick].text == (pick ? "right" : "left"));
+            CHECK(loaded.choose(pick));
+            CHECK(loaded.advance_to_next_text());
+            CHECK(loaded.current_line() == (pick ? "right" : "left"));
+        }
     }
 }
 void dc2dm_scene_regressions(const fs::path& root) {
@@ -3254,6 +3308,63 @@ void dcpc_native_choice_regression(const fs::path& root) {
     CHECK(restored.script_position() == scene.script_position());
 }
 
+void dcpc_map_save_regression(const fs::path& root) {
+    Script code;
+    code.bytes = {0x63, 0x21};
+    code.string(0x2F, "system/mapchip");
+    code.string(0x32, "menu0");
+    code.bytes.insert(code.bytes.end(), {0x04, 0, 0});
+    const size_t checkpoint = code.bytes.size();
+    code.bytes.insert(code.bytes.end(), {0x1B, 1, 0});
+    code.string(0x3B, "menu0");
+    code.bytes.insert(code.bytes.end(), {0x04, 1, 0});
+    const size_t layout = code.bytes.size();
+    code.bytes.insert(code.bytes.end(), {0x17, 0, 0});
+    code.words(0x4F, 40, 88, 192, 120);
+    code.string(0x3B, "pos0");
+    code.words(0x50, 40, 88, 40, 88);
+    code.words(0x52, 32, 24, 1, 99);
+    code.string(0x3C, "opt");
+    code.bytes.insert(code.bytes.end(), {0x0A, 0, 0});
+    code.string(0x32, "pos0");
+    code.words(0x58, 8, 1, 7, 0);
+    code.bytes.push_back(0);
+    Script mes;
+    mes.bytes = {2, 0, 0, 0};
+    for (size_t offset : {checkpoint, layout}) { mes.word(uint16_t(offset)); mes.word(0); }
+    mes.bytes.insert(mes.bytes.end(), code.bytes.begin(), code.bytes.end());
+    const auto scenario = root / "MES/map0225b.mes";
+    write_image(root / "GRP/system/mapchip.crx", 32, 24);
+    write_file(scenario, mes.bytes);
+    write_file(root / "MES/main.mes", mes.bytes);
+    dc4scene::SceneRunner scene(root.string());
+    CHECK(scene.load_script(scenario.string()));
+    CHECK(!scene.advance_to_next_text() && scene.waiting_for_time());
+    scene.draw(-1);
+    const auto slot = root / "SaveData/dcpc02.dat";
+    CHECK(scene.save_state(slot.string(), 3));
+    if (!fs::exists(slot)) return;
+    const auto native = root / "pc-only.dat";
+    fs::copy_file(slot, native, fs::copy_options::overwrite_existing);
+    for (const auto& path : {slot, native}) {
+        dc4scene::SceneRunner restored(root.string());
+        CHECK(restored.load_state(path.string()));
+        restored.update(60000); restored.finish_script_wait();
+        CHECK(restored.waiting_for_time() && !restored.advance_to_next_text());
+        CHECK(restored.script_position() == scene.script_position());
+        CHECK(restored.variable(9, 20) == 3 && restored.variable(8, 1) == 0);
+        restored.draw(-1);
+        CHECK(restored.frame() == scene.frame());
+        const auto target = restored.hit_test(250, 120);
+        CHECK(target && *target == "pos0" && restored.jump_to_label(*target));
+        restored.advance_to_next_text();
+        CHECK(restored.variable(8, 1) == 7);
+    }
+    CHECK(scene.load_script((root / "MES/main.mes").string()));
+    CHECK(!scene.advance_to_next_text() && scene.waiting_for_time());
+    CHECK(!scene.save_state((root / "menu.dat").string()));
+}
+
 void dcpc_dialogue_history_regression(const fs::path& root) {
     const auto previous_language = dc4::get_language();
     dc4::set_language(dc4::Language::Indonesian);
@@ -4277,6 +4388,7 @@ int main(int argc, char** argv) {
         dalsegno_character_overlays(root);
         dialogue_size_regressions(root);
         dc2pc_dialogue_regressions(root);native_save_regressions(root);native_sprite_placement_regressions(root);
+        choice_slot_regressions(root/"choice-slots");
         dc4_sprite_priority_regressions(root);
         dc4_implicit_sprite_pivot_regressions(root);
         dc4_cutin_visibility_regressions(root);
@@ -4287,6 +4399,7 @@ int main(int argc, char** argv) {
         dcpc_route_clear_regression(root / "dcpc-route-clear");
         dcpc_replay_page_regression(root / "dcpc-replay-page");
         dcpc_native_choice_regression(root / "dcpc-native-choice");
+        dcpc_map_save_regression(root / "dcpc-map");
         dcpc_dialogue_history_regression(root / "dcpc-dialogue-history");
         dcpc_title_transition_regression(root / "dcpc-title-transition");
         dcpc_petal_regression(root / "dcpc-petals");

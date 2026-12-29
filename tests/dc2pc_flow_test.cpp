@@ -206,6 +206,7 @@ void synthetic_displayed_frame(const std::filesystem::path& root) {
 void synthetic_button_wait(const std::filesystem::path& root) {
     FlowScript menu;
     menu.string(0x35,"layout");
+    menu.param(0x04,0,0);
     menu.param(0x17,0,0);
     menu.string(0x30,"bg\\red"); menu.string(0x31,"bg\\blue"); menu.string(0x32,"bg\\red");
     menu.words(0x53,10,5,0,0); menu.words(0x52,40,24,6,1);
@@ -217,6 +218,7 @@ void synthetic_button_wait(const std::filesystem::path& root) {
     menu.string(0x35,"early"); menu.string(0x2E,"morning");
     menu.string(0x35,"late"); menu.string(0x37,"noon"); menu.string(0x2E,"morning");
     write_fixture(root/"MES/alarm.mes",menu.bytes);
+    write_fixture(root/"MES/kimo_kko.mes",menu.bytes);
     FlowScript destination;
     destination.text("EARLY"); destination.string(0x35,"noon"); destination.text("LATE");
     write_fixture(root/"MES/morning.mes",destination.bytes);
@@ -235,6 +237,29 @@ void synthetic_button_wait(const std::filesystem::path& root) {
     write_fixture(root/"MES/ed_erk.mes",destination.bytes);
     CHECK(dc4::is_dc2pc_game(root.string()));
     dc4scene::SceneRunner scene(root.string());
+    CHECK(scene.load_script((root/"MES/alarm.mes").string()));
+    CHECK(!scene.advance_to_next_text() && scene.waiting_for_time());
+    std::vector<uint8_t> snapshot;
+    CHECK(!scene.capture_state(&snapshot));
+    CHECK(scene.load_script((root/"MES/kimo_kko.mes").string()));
+    CHECK(!scene.advance_to_next_text() && scene.waiting_for_time());
+    const auto slot = (root/"SaveData/DC2PC02.dat").string();
+    scene.set_variable(9,7,1);
+    CHECK(!scene.save_state(slot));
+    scene.set_variable(9,7,0);
+    scene.set_variable(8,5,2);
+    CHECK(scene.save_state(slot));
+    dc4scene::SceneRunner restored(root.string());
+    CHECK(restored.load_state(slot));
+    CHECK(restored.variable(8,5)==2 && restored.script_position()==scene.script_position());
+    restored.update(60000); restored.finish_script_wait();
+    CHECK(restored.waiting_for_time() && !restored.advance_to_next_text());
+    colour(restored,32,160,224);
+    restored.set_pointer(900,415,false); colour(restored,160,80,32);
+    CHECK(restored.handle_dc2pc_back()); CHECK(!restored.advance_to_next_text());
+    const auto late = restored.hit_test(900,500);
+    CHECK(late && *late=="late" && restored.jump_to_label(*late));
+    CHECK(restored.advance_to_next_text() && restored.current_line()=="LATE");
     for (int i=0;i<2;++i) {
         CHECK(scene.load_script((root/"MES/alarm.mes").string()));
         CHECK(!scene.advance_to_next_text()); CHECK(scene.waiting_for_time());

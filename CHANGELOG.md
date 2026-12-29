@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.8.9 - 2026-12-29
+
+[Bahasa Indonesia](docs/releases/v0.8.9/id.md) | [English](docs/releases/v0.8.9/en.md)
+
+### Bahasa Indonesia
+
+- **Main dari PC** lewat [Arisa32 Bridge](https://github.com/SakuraSymphonyReTranslation/Arisa32-Bridge) kini tersedia sebagai pilihan. Masuk dengan akun Cloud Save yang sama, pindai QR atau ketik kode, lalu pilih game dan bahasa dari pustaka. Simpanan Remote Play tetap di HP dan bisa dicadangkan ke ZIP.
+- **Koneksi dan media** mendapat bilah progres pemeriksaan berkas, indikator ping yang bisa disembunyikan, serta pembacaan awal untuk video dan Music Replay.
+- **Save dan Load** memulihkan pilihan meski kotak dialog kosong, termasuk peta dan rute terkunci D.C.4 serta Plus Harmony. Pakai slot khusus Arisa32 untuk peta dan alarm D.C. II P.C.
+- **White Season dan Summer Vacation** mendapat pembaruan Jet Coaster, Forest Fruits, After Banana 1 dan 2, Pinball & Hanabi, Locked Door, musik menu, serta petunjuk bermain.
+
+### English
+
+- **Play from PC** is available through the optional [Arisa32 Bridge](https://github.com/SakuraSymphonyReTranslation/Arisa32-Bridge/blob/main/README.en.md). Sign in with your Cloud Save account, scan a QR code or enter a code, then choose a game and language in your library. Remote Play saves stay on your phone and support ZIP backups.
+- **Connection and media** updates include file check progress, an optional ping indicator and read-ahead buffering for movies and Music Replay.
+- **Save and Load** restore choices even when the dialogue box is empty, including maps and locked routes in D.C.4 and Plus Harmony. Use separate Arisa32 slots for D.C. II P.C. maps and alarms.
+- **White Season and Summer Vacation** updates cover Jet Coaster, Forest Fruits, After Banana 1 and 2, Pinball & Hanabi, Locked Door, menu music and instructions.
+
 ## 0.8.8 - 2026-12-24 (Christmas Update / Update Natal)
 
 [Bahasa Indonesia](docs/releases/v0.8.8/id.md) | [English](docs/releases/v0.8.8/en.md)

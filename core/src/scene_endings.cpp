@@ -1,5 +1,6 @@
 #include "arisa32/scene.h"
 #include "arisa32/resource.h"
+#include "arisa32/asset_input.h"
 
 #include <algorithm>
 #include <array>
@@ -67,7 +68,7 @@ void clear_black(std::vector<uint8_t>& frame) {
 
 bool load_crx_file(const std::string& full_path, Image* out, std::string* error) {
     const std::string resolved = dc4::resolve_asset(full_path);
-    std::ifstream in(resolved, std::ios::binary | std::ios::ate);
+    dc4::AssetInput in(resolved, std::ios::binary | std::ios::ate);
     if (!in) return false;
     const auto sz = in.tellg();
     if (sz < 20 || sz > 32 * 1024 * 1024) return false;

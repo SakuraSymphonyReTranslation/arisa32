@@ -1,10 +1,13 @@
 // Portable XPCM playback with the adv32 channel layout.
 #pragma once
 #include <array>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 struct ma_device;
@@ -56,6 +59,10 @@ public:
     void shutdown();
     bool play_bgm_file(const std::string& path, size_t loop_start_frames = 0,
                        size_t loop_end_frames = 0, bool loop = true);
+    bool play_replay_file(const std::string& path, const AudioPlayback& options, bool fade_previous);
+    void cancel_replay();
+    bool replay_pending() const;
+    bool take_replay_failure();
     void stop_bgm();
     // Move current music to the native outgoing channel before replacing it.
     void fade_out_bgm(uint32_t fade_ms = 500);
@@ -143,6 +150,17 @@ private:
     };
     void* device_ = nullptr;
     mutable std::mutex mutex_;
+    struct ReplayRequest;
+    std::shared_ptr<ReplayRequest> replay_;
+    std::thread replay_worker_;
+    std::condition_variable replay_changed_;
+    bool replay_shutdown_ = false, replay_failure_ = false;
+    static constexpr size_t kCrossfade = kOutputRate * 60 / 1000;
+    size_t crossfade_ = 0;
+    void load_replays();
+    void cancel_replay_locked();
+    bool publish_pcm(int channel, std::vector<int16_t> pcm, uint32_t rate, uint16_t channels,
+                     const AudioPlayback& options, const ReplayRequest* replay);
     std::array<Channel, 12> channels_;
     std::array<Ramp, 3> group_volume_;
     std::array<Ramp, 3> group_pan_;

@@ -110,6 +110,55 @@ final class ArisaUi {
     }
     static View divider(Context c){View v=new View(c);v.setBackgroundColor(LINE);v.setLayoutParams(new LinearLayout.LayoutParams(-1,dp(c,1)));return v;}
     static LinearLayout column(Context c){LinearLayout v=new LinearLayout(c);v.setOrientation(LinearLayout.VERTICAL);return v;}
+
+    /** Keep complete labels together, including when Android scales the system font. */
+    static final class LibraryRow extends LinearLayout {
+        private final int gap;
+        LibraryRow(Context context, int gapDp) {
+            super(context);
+            gap = dp(context, gapDp);
+            setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+            setBaselineAligned(false);
+        }
+
+        void add(View child, boolean expand) {
+            if (child instanceof Button) {
+                int inset = dp(getContext(), 8);
+                child.setPadding(inset, inset, inset, inset);
+            }
+            addView(child, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, expand ? 1 : 0));
+        }
+
+        private int rowWidth() {
+            int width = gap * (getChildCount() - 1);
+            for (int i = 0; i < getChildCount(); ++i) {
+                View child = getChildAt(i);
+                if (child instanceof LibraryRow row) width += row.rowWidth();
+                else {
+                    child.measure(0, 0);
+                    width += child.getMeasuredWidth();
+                }
+            }
+            return width;
+        }
+
+        @Override protected void onMeasure(int widthSpec, int heightSpec) {
+            boolean stack = MeasureSpec.getMode(widthSpec) != MeasureSpec.UNSPECIFIED
+                    && rowWidth() > MeasureSpec.getSize(widthSpec);
+            setOrientation(stack ? VERTICAL : HORIZONTAL);
+            boolean rtl = getLayoutDirection() == LAYOUT_DIRECTION_RTL;
+            for (int i = 0; i < getChildCount(); ++i) {
+                LayoutParams p = (LayoutParams) getChildAt(i).getLayoutParams();
+                boolean expand = p.weight > 0 || p.width == LayoutParams.MATCH_PARENT;
+                p.width = stack && expand ? LayoutParams.MATCH_PARENT : LayoutParams.WRAP_CONTENT;
+                p.weight = !stack && expand ? 1 : 0;
+                int space = i > 0 ? gap : 0;
+                p.setMargins(!stack && !rtl ? space : 0, stack ? space : 0, !stack && rtl ? space : 0, 0);
+            }
+            super.onMeasure(widthSpec, heightSpec);
+        }
+    }
+
     static void gap(LinearLayout parent,int dp){parent.addView(new View(parent.getContext()),new LinearLayout.LayoutParams(1,ArisaUi.dp(parent.getContext(),dp)));}
     static TextView badge(Context c,String label){
         TextView t=text(c,label,10,CYAN);t.setBackground(surface(c,0xdd101824,4));

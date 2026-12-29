@@ -2,6 +2,7 @@
 #include "arisa32/diag_trail.h"
 #include "arisa32/save_paths.h"
 #include "arisa32/resource.h"
+#include "arisa32/asset_input.h"
 #include "arisa32/mem_safe.h"
 #include "arisa32/names.h"
 #include "comu_text.h"
@@ -147,9 +148,7 @@ bool has_dc4_replay_profile(const std::string& data) {
         (main.version != 0xAAB6 && main.version != 0xABB6)) return false;
     for (const char* name : {"dc4_kyo20190204a1", "dc4_start",
                              "dc4_sen20181213b", "dc4_asu20190506c"}) {
-        std::error_code error;
-        if (std::filesystem::is_regular_file(std::filesystem::u8path(
-                dc4::resolve_asset(data + "/MES/" + name + ".mes")), error)) return true;
+        if (dc4::asset_exists(data + "/MES/" + name + ".mes")) return true;
     }
     return false;
 }
@@ -169,15 +168,7 @@ void clip_dc2pc_viewport(std::vector<uint8_t>& frame) {
 }
 
 bool read_file(const std::string& path, std::vector<uint8_t>* out) {
-    FILE* f = fopen(resolve_asset(path).c_str(), "rb");
-    if (!f) return false;
-    fseek(f, 0, SEEK_END);
-    long sz = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    out->assign(size_t(sz > 0 ? sz : 0), 0);
-    bool ok = sz <= 0 || fread(out->data(), 1, out->size(), f) == out->size();
-    fclose(f);
-    return ok;
+    return dc4::read_asset(path, out);
 }
 
 #if defined(__ARM_NEON)
@@ -754,8 +745,9 @@ bool SceneRunner::browse_dialogue(int direction) {
 }
 
 bool SceneRunner::set_sidebar_visible(bool visible, bool animate_close) {
+    const bool dialogue_or_choice = !current_line_.empty() || waiting_for_choice();
     if (dc4::is_dalsegno_version(mes_.version) || dc4::is_dc3_version(mes_.version)) {
-        if (visible && (ds_replay_active_ || dalsegno_gallery_active() || current_line_.empty() ||
+        if (visible && (ds_replay_active_ || dalsegno_gallery_active() || !dialogue_or_choice ||
                 ds_name_pending_ || !ds_modal_buttons_.empty() || waiting_for_time())) return false;
         if (visible) {
             if (is_dc3_profile_) load_dc3_sidebar();
@@ -770,7 +762,8 @@ bool SceneRunner::set_sidebar_visible(bool visible, bool animate_close) {
         return false;
     }
     const bool dcws_sidebar = mes_.dialect == dc4::MesDialect::DCWS;
-    if (visible && dcpc_ui_ && (current_line_.empty() || waiting_for_time() || !pending_movie_.empty())) return false;
+    if (visible && dcpc_ui_ && (!pending_movie_.empty() ||
+        ((!dialogue_or_choice || waiting_for_time()) && !story_button_wait()))) return false;
     if (visible && dcpc_ui_ && !dcws_sidebar && (sidebar_replay_ || !save_load_allowed())) return false;
     if (visible && (dc2pc_ui_ || dcws_sidebar) && sidebar_replay_ != !save_load_allowed())
         load_dc2pc_sidebar();
@@ -1145,6 +1138,7 @@ bool SceneRunner::load_script(const std::string& mes_path, const std::string& en
     if (dc4::is_dc1_fandisk_dialect(mes_.dialect)) award_dcpc_replay(script_name_);
     std::string menu_name = std::filesystem::path(resolved).stem().string();
     for (char& ch : menu_name) ch = char(std::tolower((unsigned char)ch));
+    if (audio_ && prev_menu_name == "music" && menu_name != "music") audio_->cancel_replay();
     const bool dc3_fandisk = is_dc3wy_profile_ || is_dc3dd_profile_;
     if (is_dalsegno_profile_ || is_dc3_profile_) {
         const bool is_replay_end = menu_name == ((is_dalsegno_if_profile_ || dc3_fandisk) ? "sce_end" : "sc_end");
@@ -1221,8 +1215,7 @@ bool SceneRunner::load_script(const std::string& mes_path, const std::string& en
     if (!preserving_dialogue_history_) dcpc_sprite_positions_ = {};
     if (dcpc_ui_) captured_slider_ = -1;
     minigame_.reset();
-    dc1_shoot_.reset();
-    dcsv_circus_party_.reset();
+    reset_dc1_external_minigame();
     if (dc4::save_lower(script_name_) != "pin_ball.mes") dcsv_pinball_.reset();
     script_wait_pending_ = false;
     script_wait_ms_ = 0;
@@ -1274,7 +1267,10 @@ bool SceneRunner::seed_dc2dm_bgm(const std::string& asset) {
 
 bool SceneRunner::handle_dc2pc_back() {
     if (dcpc_gallery_active_) return jump_to_label("cancel_label");
-    if (!waiting_for_time() || sidebar_visible_ || dc2pc_back_label_.empty()) return false;
+    if (!waiting_for_time() || sidebar_visible_) return false;
+    // The location confirmation screen uses Back to return to the map.
+    if (dc2pc_back_label_ != "main" && story_button_wait() && set_sidebar_visible(true)) return true;
+    if (dc2pc_back_label_.empty()) return false;
     return jump_to_label(dc2pc_back_label_);
 }
 
@@ -1409,8 +1405,7 @@ bool SceneRunner::jump_to_label(std::string label) {
         if (dcpc_ui_) captured_slider_ = -1;
     }
     minigame_.reset();
-    dc1_shoot_.reset();
-    dcsv_circus_party_.reset();
+    reset_dc1_external_minigame();
     finish_dalsegno_break();
     finish_dc2dm_transition();
     dc2dm_transition_ = {};
@@ -1436,6 +1431,39 @@ bool SceneRunner::minigame_active() const {
            (dcsv_circus_party_ && dcsv_circus_party_->active());
 }
 
+static constexpr int kJetWheelChannel = 2;
+
+void SceneRunner::reset_dc1_external_minigame() {
+    if (!dcsv_circus_party_ && !dc1_shoot_) return;
+    if (audio_) audio_->stop_bgm();
+    // A script jump can bypass the normal stop request at the end of the ride.
+    if (dcsv_circus_party_ && audio_ && dcsv_circus_party_->game() == DcsvCircusPartyMinigame::Game::JetCoaster &&
+        dcsv_circus_party_->in_gameplay() && !dcsv_circus_party_->paused()) {
+        audio_->stop_channel(kJetWheelChannel);
+    }
+    dcsv_circus_party_.reset();
+    dc1_shoot_.reset();
+}
+
+static void play_circus_audio(dc4::AudioEngine& audio, DcsvCircusPartyMinigame::PcmRequest& req) {
+    using Effect = DcsvCircusPartyMinigame::PcmRequest::Effect;
+    int channel = 0;
+    // The joint sound restarts on every rail and must never cut off the shutter.
+    switch (req.effect) {
+    case Effect::StopWheels: audio.stop_channel(kJetWheelChannel); return;
+    case Effect::Wheels: channel = kJetWheelChannel; break;
+    case Effect::Launch: channel = 3; break;
+    case Effect::Photo: channel = 4; break;
+    case Effect::RailJoint: channel = 5; break;
+    case Effect::Auto:
+        if (!req.is_bgm) channel = audio.free_channel(dc4::AudioGroup::Se);
+        break;
+    }
+    dc4::AudioPlayback opts;
+    opts.loop = req.loop;
+    audio.play_pcm(channel >= 0 ? channel : 3, std::move(req.pcm), req.rate, req.channels, opts);
+}
+
 void SceneRunner::sync_minigame() {
     if (dcsv_circus_party_) {
         if (dcsv_circus_party_->take_stop_bgm_request() && audio_) {
@@ -1443,23 +1471,14 @@ void SceneRunner::sync_minigame() {
         }
         DcsvCircusPartyMinigame::PcmRequest req;
         while (dcsv_circus_party_->take_audio_request(&req)) {
-            if (!audio_) continue;
-            dc4::AudioPlayback opts;
-            opts.loop = req.loop;
-            if (req.is_bgm) {
-                audio_->play_pcm(0, std::move(req.pcm), req.rate, req.channels, opts);
-            } else {
-                const int ch = audio_->free_channel(dc4::AudioGroup::Se);
-                audio_->play_pcm(ch >= 0 ? ch : 3, std::move(req.pcm), req.rate, req.channels, opts);
-            }
+            if (audio_) play_circus_audio(*audio_, req);
         }
         if (!dcsv_circus_party_->active()) {
             const int idx = int(dcsv_circus_party_->game()) - 1;
             if (idx >= 0 && idx < 3) {
                 dcsv_circus_session_cleared_[idx] = dcsv_circus_party_->cleared_this_run();
             }
-            if (audio_) audio_->stop_bgm();
-            dcsv_circus_party_.reset();
+            reset_dc1_external_minigame();
             script_wait_ms_ = 0;
             scene_dirty_ = true;
         }
@@ -1504,8 +1523,7 @@ void SceneRunner::sync_minigame() {
         std::string bgm_path;
         bool stop_only = false;
         if (dc1_shoot_->take_bgm_request(&bgm_path, &stop_only) && audio_) {
-            if (stop_only) audio_->stop_bgm();
-            else if (!bgm_path.empty()) audio_->play_bgm_file(bgm_path, 0, 0, true);
+            if (stop_only || !audio_->play_bgm_file(bgm_path, 0, 0, true)) audio_->stop_bgm();
         }
         for (std::string se = dc1_shoot_->take_se_request(); !se.empty(); se = dc1_shoot_->take_se_request()) {
             if (audio_) {
@@ -1520,8 +1538,7 @@ void SceneRunner::sync_minigame() {
             }
         }
         if (!dc1_shoot_->active()) {
-            if (audio_) audio_->stop_bgm();
-            dc1_shoot_.reset();
+            reset_dc1_external_minigame();
             script_wait_ms_ = 0;
             scene_dirty_ = true;
         }
@@ -1595,6 +1612,12 @@ void SceneRunner::minigame_key(Dc2dmMinigame::Key key) {
     sync_minigame();
 }
 
+std::string SceneRunner::minigame_save_dir() const {
+    if (dc4::bridge_path(data_) && !auto_save_path_.empty())
+        return std::filesystem::u8path(auto_save_path_).parent_path().u8string() + "/";
+    return data_ + "/SaveData/";
+}
+
 bool SceneRunner::launch_dc1_external_minigame(const std::string& command) {
     const std::string lower = dc4::save_lower(command);
     if (lower.find("circus.exe") != std::string::npos) {
@@ -1603,10 +1626,11 @@ bool SceneRunner::launch_dc1_external_minigame(const std::string& command) {
         else if (lower.find("/3") != std::string::npos) game_id = DcsvCircusPartyMinigame::Game::HorrorDoor;
 
         const std::string tcd_path = dc4::resolve_asset(data_ + "/CircusPt/DATA.TCD");
-        const std::string save_path = data_ + "/SaveData/dcsv-circuspt.dat";
+        const std::string save_path = minigame_save_dir() + "dcsv-circuspt.dat";
         auto cp = std::make_unique<DcsvCircusPartyMinigame>();
         const uint32_t seed = uint32_t(std::chrono::steady_clock::now().time_since_epoch().count());
         if (!cp->start(game_id, tcd_path, save_path, seed, &last_error_)) return false;
+        scene_audio_.stop_bgm();
         dcsv_circus_party_ = std::move(cp);
         sync_minigame();
         script_wait_pending_ = true;
@@ -1634,10 +1658,11 @@ bool SceneRunner::launch_dc1_external_minigame(const std::string& command) {
     if (!dc4::asset_exists(root + "/st/init.bon") && !dc4::asset_exists(root + "/st/init00.bon")) {
         return false;
     }
-    const std::string rank_path = data_ + "/SaveData/" + rank_name;
+    const std::string rank_path = minigame_save_dir() + rank_name;
     auto game = std::make_unique<Dc1ShootMinigame>();
     const uint32_t seed = uint32_t(std::chrono::steady_clock::now().time_since_epoch().count());
     if (!game->start(edition, root, rank_path, seed, &last_error_)) return false;
+    scene_audio_.stop_bgm();
     dc1_shoot_ = std::move(game);
     sync_minigame();
     script_wait_pending_ = true;
@@ -1651,7 +1676,7 @@ bool SceneRunner::handle_dcsv_pinball_opcode(uint16_t p1, uint16_t p2) {
     if (!dcsv_pinball_) {
         dcsv_pinball_ = std::make_unique<DcsvPinballMinigame>();
         const uint32_t seed = uint32_t(std::chrono::steady_clock::now().time_since_epoch().count());
-        dcsv_pinball_->configure(data_, data_ + "/SaveData/dcsv-pinball-rank.dat", seed);
+        dcsv_pinball_->configure(data_, minigame_save_dir() + "dcsv-pinball-rank.dat", seed);
     }
     if (p1 == 15) {
         dcsv_pinball_->reset_game();
@@ -1681,12 +1706,12 @@ void SceneRunner::handle_dcsv_circus_status_opcode(uint16_t p2) {
     if (p2 <= 2) {
         // Map p2 -> Circus Party game index: p2=1 -> /1 (idx 0), p2=2 -> /2 (idx 1), p2=0 -> /3 (idx 2)
         const int idx = (p2 == 1) ? 0 : (p2 == 2 ? 1 : 2);
-        const auto persist = DcsvCircusPartyMinigame::load_persistent_state(data_ + "/SaveData/dcsv-circuspt.dat");
+        const auto persist = DcsvCircusPartyMinigame::load_persistent_state(minigame_save_dir() + "dcsv-circuspt.dat");
         cleared = dcsv_circus_session_cleared_[idx] || persist.cleared[idx];
     } else if (p2 <= 5) {
         const int idx = int(p2 - 3);
-        const auto persist = DcsvCircusPartyMinigame::load_persistent_state(data_ + "/SaveData/dcsv-circuspt.dat");
-        cleared = persist.cleared[idx] || dc4::asset_exists(data_ + "/SaveData/dcshoot2-rank.dat");
+        const auto persist = DcsvCircusPartyMinigame::load_persistent_state(minigame_save_dir() + "dcsv-circuspt.dat");
+        cleared = persist.cleared[idx] || dc4::asset_exists(minigame_save_dir() + "dcshoot2-rank.dat");
     }
     vm_.write_variable(7, 0, cleared ? 1 : 0);
 }
@@ -2197,7 +2222,9 @@ bool SceneRunner::dispatch_command(const MesCommand& c, size_t& transfers) {
                        {Opcode::CAMERA_DURATION, Opcode::CAMERA});
         return table;
     }();
-    if (scene_audio_.dispatch(c))
+    const bool replay_track = (c.opcode() == Opcode::PLAY_BGM || c.opcode() == Opcode::PLAY_BGM_ONCE) &&
+                              dc4::save_lower(script_name_) == "music.mes";
+    if (scene_audio_.dispatch(c, replay_track))
         return true;
     const auto handler = handlers[size_t(c.kind)][opcode_byte(c.opcode())];
     if (handler == &SceneRunner::dispatch_timing_command && (this->*handler)(c))
@@ -5674,10 +5701,9 @@ void SceneRunner::apply_camera(uint16_t mode, uint16_t scale_pct, uint16_t x, ui
         motion.from_scale = last.to_scale; motion.from_x = last.to_x; motion.from_y = last.to_y;
     }
     motion.to_scale = std::max(1.0f, float(scale_pct) / 100.0f);
-    const int clamp_x = is_dalsegno_if_profile_ ? 640 : 639;
-    const int clamp_y = is_dalsegno_if_profile_ ? 360 : 359;
-    motion.to_x = float(512 + std::clamp(int(int16_t(x)), -clamp_x, clamp_x));
-    motion.to_y = float(288 + std::clamp(int(int16_t(y)), -clamp_y, clamp_y));
+    const auto bounds = camera_bounds();
+    motion.to_x = float(std::clamp(512 + int16_t(x), bounds.min_x, bounds.max_x));
+    motion.to_y = float(std::clamp(288 + int16_t(y), bounds.min_y, bounds.max_y));
     motion.duration_ms = double(camera_duration_) * 12.0 * 1000.0 / 60.0;
     if (is_dalsegno_if_profile_ && mode == 1 && !camera_motion_.empty()) {
         const auto& active = camera_motion_.back();
@@ -6596,7 +6622,7 @@ bool SceneRunner::start_credits(uint32_t duration_ms) {
     credits_archive_.clear();
     const std::string path = resolve_asset(data_ + "/GRP/ED/ED.PCK");
     std::error_code error;
-    const auto length = std::filesystem::file_size(path, error);
+    const auto length = dc4::asset_length(path, error);
     if (error || length > 64 * 1024 * 1024 || length < 12 || !read_file(path, &credits_archive_)) {
         last_error_ = "missing or invalid ending credits ED.PCK";
         return false;

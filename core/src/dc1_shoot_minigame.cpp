@@ -1437,7 +1437,7 @@ struct Dc1ShootMinigame::Impl {
     void queue_bgm(const std::string& rel) {
         if (root_dir.empty()) return;
         const std::string full = dc4::resolve_asset(root_dir + "/" + rel);
-        if (!dc4::asset_exists(full)) return;
+        if (!dc4::asset_exists(full)) return queue_bgm_stop();
         bgm_path = full;
         bgm_stop_only = false;
         bgm_pending = true;
@@ -1830,12 +1830,12 @@ struct Dc1ShootMinigame::Impl {
     }
 
     void enter_title() {
+        if (phase != Phase::Opening) queue_bgm("music/05.pcm");
         phase = Phase::Title;
         menu_cursor = 0;
         pointer_down = false;
         dragging_player = false;
         trigger_fade(260);
-        queue_bgm("music/05.pcm");
     }
 
     void enter_difficulty_select() {

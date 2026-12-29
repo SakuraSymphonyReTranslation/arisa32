@@ -42,8 +42,8 @@ android {
         manifestPlaceholders = [appLabel: '@string/app_name']
         minSdk arisaAbi == null ? 21 : 23
         targetSdk 36       // Android 16 (Baklava)
-        versionCode 36
-        versionName '0.8.8'
+        versionCode 37
+        versionName '0.8.9'
         testInstrumentationRunner 'org.dc4engine.UpdateDialogChecks'
         externalNativeBuild {
             cmake {
@@ -110,4 +110,6 @@ android {
 
 dependencies {
     implementation 'com.google.android.gms:play-services-auth:21.2.0'
+    implementation 'com.google.android.gms:play-services-code-scanner:16.1.0'
+    testImplementation 'junit:junit:4.13.2'
 }

@@ -1,5 +1,6 @@
 #include "arisa32/voice.h"
 #include "arisa32/resource.h"
+#include "arisa32/asset_input.h"
 
 #include <cstdio>
 #include <cstring>
@@ -12,39 +13,28 @@ bool VoiceArchive::open(const std::string& path, std::string* err) {
     entries_.clear();
     path_.clear();
     std::string resolved = resolve_asset(path);
-    FILE* f = fopen(resolved.c_str(), "rb");
+    AssetInput f(resolved, std::ios::ate);
     if (!f) {
         if (err) *err = "cannot open " + path;
         return false;
     }
+    const auto file_size = f.tellg();
+    f.seekg(0);
     uint32_t count = 0;
-    if (fread(&count, 4, 1, f) != 1 || count == 0 || count > 1000000) {
-        fclose(f);
+    if (!f.read(reinterpret_cast<char*>(&count), 4) || count == 0 || count > 1000000) {
         if (err) *err = "bad entry count";
         return false;
     }
-    auto seek = [f](uint64_t at) {
-#ifdef _WIN32
-        return _fseeki64(f, int64_t(at), SEEK_SET) == 0;
-#else
-        return fseeko(f, off_t(at), SEEK_SET) == 0;
-#endif
-    };
-#ifdef _WIN32
-    _fseeki64(f, 0, SEEK_END);
-    const int64_t file_size = _ftelli64(f);
-#else
-    fseeko(f, 0, SEEK_END);
-    const int64_t file_size = ftello(f);
-#endif
+    auto seek = [&f](uint64_t at) { return bool(f.seekg(std::streamoff(at))); };
     auto fail = [&](const char* message) {
-        fclose(f); if (err) *err = message; return false;
+        if (err) *err = message;
+        return false;
     };
     const uint64_t toc_size = uint64_t(count) * 64;
     if (file_size < 0 || uint64_t(file_size) < 4 + toc_size || !seek(4))
         return fail("short voice archive");
     uint8_t first[64];
-    if (fread(first, 1, 64, f) != 64) return fail("short TOC read");
+    if (!f.read(reinterpret_cast<char*>(first), 64)) return fail("short TOC read");
     uint32_t first_offset;
     memcpy(&first_offset, first + 60, 4);
     // DC2PC: name[60], absolute offset, directly after the count. DC4 has
@@ -55,7 +45,7 @@ bool VoiceArchive::open(const std::string& path, std::string* err) {
     const uint64_t toc_at = dc2pc ? 4 : 4 + uint64_t(count) * 8;
     if (toc_at + toc_size > uint64_t(file_size) || !seek(toc_at)) return fail("short TOC read");
     std::vector<uint8_t> toc(size_t(toc_size), 0);
-    if (fread(toc.data(), 1, toc.size(), f) != toc.size()) return fail("short TOC read");
+    if (!f.read(reinterpret_cast<char*>(toc.data()), toc.size())) return fail("short TOC read");
     std::vector<VoiceEntry> entries(count);
     std::vector<uint32_t> offsets;
     for (size_t i = 0; i < count; ++i) {
@@ -81,7 +71,6 @@ bool VoiceArchive::open(const std::string& path, std::string* err) {
             entry.size = uint32_t(size);
         }
     }
-    fclose(f);
     entries_ = std::move(entries);
     path_ = resolved;
     if (err) err->clear();
@@ -166,23 +155,17 @@ const VoiceEntry* VoiceArchive::find(const std::string& name) const {
 }
 
 bool VoiceArchive::read_entry(const VoiceEntry& e, std::vector<uint8_t>* out, std::string* err) const {
-    FILE* f = fopen(path_.c_str(), "rb");
+    AssetInput f(path_);
     if (!f) {
         if (err) *err = "cannot reopen " + path_;
         return false;
     }
-#ifdef _WIN32
-    if (_fseeki64(f, e.offset, SEEK_SET) != 0) {
-#else
-    if (fseeko(f, off_t(e.offset), SEEK_SET) != 0) {
-#endif
-        fclose(f);
+    if (!f.seekg(e.offset) || (bridge_path(path_) && e.size > 32 * 1024 * 1024)) {
         if (err) *err = "seek failed";
         return false;
     }
     out->resize(e.size);
-    bool ok = fread(out->data(), 1, e.size, f) == e.size;
-    fclose(f);
+    bool ok = bool(f.read(reinterpret_cast<char*>(out->data()), e.size));
     if (!ok && err) *err = "short data read";
     return ok;
 }

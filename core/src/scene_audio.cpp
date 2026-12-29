@@ -239,7 +239,14 @@ void SceneAudio::reset_state() {
         audio_->set_group_pan(AudioGroup(i), 0);
     }
 }
-bool SceneAudio::play_bgm(int id, int mode, bool alternate) {
+void SceneAudio::stop_bgm() {
+    if (audio_) audio_->stop_bgm();
+    state_.bgm_id = -1;
+    state_.bgm_playing = false;
+    state_.bgm_position_frames = 0;
+    pending_bgm_fade_ = false;
+}
+bool SceneAudio::play_bgm(int id, int mode, bool alternate, bool music_replay) {
     if (state_.saved_bgm_volume >= 0) {
         if (audio_) state_.groups = audio_->capture_snapshot().groups;
         state_.bgm_volume = state_.saved_bgm_volume;
@@ -248,10 +255,7 @@ bool SceneAudio::play_bgm(int id, int mode, bool alternate) {
         if (audio_) audio_->set_group_volume(AudioGroup::Bgm, state_.bgm_volume, 500);
     }
     if (id == 255) {
-        if (audio_) audio_->stop_bgm();
-        state_.bgm_id = -1;
-        state_.bgm_playing = false;
-        state_.bgm_position_frames = 0;
+        stop_bgm();
         return true;
     }
     const bool effective_alternate = (dsif_ || dc3_) ? false : alternate;
@@ -262,8 +266,9 @@ bool SceneAudio::play_bgm(int id, int mode, bool alternate) {
     std::string name = audio_name(bgm_names_[size_t(id)]);
     if (audio_) {
         AudioPlayback options = bgm_options(name, mode, effective_alternate, legacy_names_, dsif_, dc3_);
-        audio_->fade_out_bgm();
-        if (!audio_->play_file(0, resolve(data_, name), options)) {
+        const auto path = resolve(data_, name);
+        if (!music_replay) audio_->fade_out_bgm();
+        if (!(music_replay ? audio_->play_replay_file(path, options, true) : audio_->play_file(0, path, options))) {
             fail("cannot decode BGM " + name);
             state_.bgm_id = -1;
             state_.bgm_playing = false;
@@ -479,7 +484,7 @@ bool SceneAudio::restore_snapshot(const SceneAudioSnapshot& snapshot, bool repla
     return true;
 }
 
-bool SceneAudio::dispatch(const MesCommand& c) {
+bool SceneAudio::dispatch(const MesCommand& c, bool music_replay) {
     if (c.ds && c.kind == CmdKind::Str && c.raw_op == 0x46) return true;
     if (pending_bgm_fade_) {
         pending_bgm_fade_ = false;
@@ -556,7 +561,8 @@ bool SceneAudio::dispatch(const MesCommand& c) {
     if (c.opcode() == dc4::Opcode::PLAY_BGM || c.opcode() == dc4::Opcode::PLAY_BGM_ONCE) {
         if (c.dsif) dsif_ = true;
         if (c.dc3()) dc3_ = true;
-        play_bgm(int16_t(c.words[0]), int16_t(c.words[1]), !dsif_ && !dc3_ && c.opcode() == dc4::Opcode::PLAY_BGM);
+        play_bgm(int16_t(c.words[0]), int16_t(c.words[1]), !dsif_ && !dc3_ && c.opcode() == dc4::Opcode::PLAY_BGM,
+                 music_replay);
         return true;
     }
     if (c.opcode() == dc4::Opcode::PLAY_SE) {

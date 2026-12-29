@@ -14,17 +14,19 @@ class FontRenderer;
 class DcsvCircusPartyMinigame {
 public:
     enum class Game {
-        JetCoaster = 1, // /1 -> MiniGameA (ms_k_0726_02, minigame04)
-        ForestRun = 2,  // /2 -> MiniGameB (ms_n_0803_02, minigame05)
-        HorrorDoor = 3, // /3 -> MiniGameC (ms_s_0803_05, minigame03)
+        JetCoaster = 1, // /1 -> MiniGameB (ms_k_0726_02, minigame04)
+        ForestRun = 2,  // /2 -> MiniGameC (ms_n_0803_02, minigame05)
+        HorrorDoor = 3, // /3 -> MiniGameA (ms_s_0803_05, minigame03)
     };
 
     struct PcmRequest {
+        enum class Effect { Auto, Launch, Photo, RailJoint, Wheels, StopWheels };
         std::vector<int16_t> pcm;
         uint32_t rate = 22050;
         uint16_t channels = 1;
         bool loop = false;
         bool is_bgm = false;
+        Effect effect = Effect::Auto;
     };
 
     struct PersistentState {
@@ -41,6 +43,7 @@ public:
                uint32_t seed, std::string* error = nullptr);
 
     void update(uint32_t elapsed_ms);
+    static constexpr int kSecondaryDown = 4;
     void pointer(int action, int x, int y);
     void key(Dc2dmMinigame::Key key);
     void draw(const FontRenderer* font, std::vector<uint8_t>* frame) const;
@@ -55,7 +58,7 @@ public:
     bool in_gameplay() const;
     const PersistentState& persistent_state() const;
 
-    // Drain audio requests decoded from DATA.TCD (SE\0X_BGM_* and SE\*).
+    // StopWheels is a mixer command. Other requests carry PCM from DATA.TCD.
     bool take_audio_request(PcmRequest* out);
     bool take_stop_bgm_request();
 
