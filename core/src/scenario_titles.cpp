@@ -132,8 +132,9 @@ void extract_from_sce_file(const std::filesystem::path& path,
     MesCommand raw;
     while (stream.next(&raw)) {
         const MesCommand cmd = mes_engine_command(raw);
-        // The classic D.C. II scene list pairs a list tag with a string at 0x45.
-        const auto op = raw.classic_dc2() && raw.op == 0x45 ? Opcode::CAPTION : cmd.opcode();
+        // Dearest Marriage uses 0x44 for scene captions. In classic D.C. II it denotes a choice.
+        const bool scene_caption = (raw.dc2dm && raw.op == 0x44) || (raw.classic_dc2() && raw.op == 0x45);
+        const auto op = scene_caption ? Opcode::CAPTION : cmd.opcode();
         switch (op) {
         case Opcode::LIST_TAG:
         case Opcode::JUMP:

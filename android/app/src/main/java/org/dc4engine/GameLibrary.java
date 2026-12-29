@@ -335,7 +335,8 @@ final class GameLibrary {
         for (String name : names) {
             File candidate = new File(root, name);
             if (!candidate.isDirectory() && !root.equals(dataDir)) candidate = new File(dataDir, name);
-            if (candidate.isDirectory()
+            candidate = packagedOverlay(candidate);
+            if (candidate != null && candidate.isDirectory()
                     && (!dalSegno || DalSegnoProfile.isOverlayCompatible(dataDir, candidate))
                     && Dc3Profile.isOverlayCompatible(dataDir, candidate) &&
                     (hasMesScripts(candidate, true) ||
@@ -345,6 +346,24 @@ final class GameLibrary {
             }
         }
         return null;
+    }
+
+    private static File packagedOverlay(File directory) {
+        if (!directory.isDirectory() || hasMesScripts(directory, true)) return directory;
+        File[] children = directory.listFiles();
+        if (children == null) return directory;
+        List<File> candidates = new ArrayList<>();
+        for (File child : children) {
+            String name = child.getName().toLowerCase(Locale.ROOT);
+            if (!child.isDirectory() || name.startsWith("save") || name.contains("backup")
+                    || name.contains("cache") || name.contains("original")) continue;
+            File data = name.equals("advdata") ? child
+                    : name.contains("patch") || name.contains("translation")
+                            ? GameDataFiles.child(child, "AdvData") : null;
+            if (data != null && hasMesScripts(data, true)) candidates.add(data);
+        }
+        if (candidates.size() > 1) return null;
+        return candidates.isEmpty() ? directory : candidates.get(0);
     }
 
     private static String overlayFingerprint(File directory, String previous) {

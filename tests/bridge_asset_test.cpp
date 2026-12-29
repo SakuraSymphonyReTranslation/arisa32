@@ -89,6 +89,15 @@ static int scenario_titles(const std::string& root) {
         return std::vector<uint8_t>{0,0,0,0,0x69,0x99, 0x42,'s','c','e','0',0,
             0x45,uint8_t(title),0, 0x35,'s','c','e','0',0, 0x2e,1,'a',0,0};
     };
+    auto marriage = [](const std::string& title) {
+        std::vector<uint8_t> bytes{0,0,0,0,0x72,0x9d,0, 0x3d,'s','c','e','0',0,
+            0x56,0x34,2,44,0,11,0,1,0, 0x44,'@','s',0x81,0x9f};
+        bytes.insert(bytes.end(), title.begin(), title.end());
+        bytes.insert(bytes.end(), {0, 0x44,'@','s','X',0, 0x34,'s','c','e','0',0,
+            0x62,3,0,4,0,7,0,0,0, 0x34,'s','e','t',0, 0x66,3,0,4,0,7,0,0,0,
+            0x38,'M','A','R','_','0','1','0','1','_','F','1',0,0});
+        return bytes;
+    };
     auto mount = [&] {
         return mount_bridge(root, manifest, [&](uint32_t id, uint64_t block, uint8_t* dst, size_t n, BridgeStream) {
             const auto offset = block * bridge_block_bytes;
@@ -102,12 +111,16 @@ static int scenario_titles(const std::string& root) {
     add("eng_data/MeS/sce_01.mes", script('E'));
     add("MES/sce_end.mes", script('X'));
     add("MES/unrelated.mes", script('X'));
+    add("MES/sce_mar.mes", marriage("Base"));
+    add("id_data/MES/sce_mar.mes", marriage("Permulaan yang baru"));
     CHECK(mount());
     CHECK(configure_resources(root, root + "/id_data"));
     CHECK(extract_overlay_scenario_titles(root)["a"] == "J");
     CHECK(extract_overlay_scenario_titles(root + "/id_data")["a"] == "I");
     CHECK(extract_overlay_scenario_titles(root + "/eng_data")["a"] == "E");
     CHECK(extract_overlay_scenario_titles(root + "/jp_data").empty());
+    CHECK(extract_overlay_scenario_titles(root)["mar_0101_f1"] == "Base");
+    CHECK(extract_overlay_scenario_titles(root + "/id_data")["mar_0101_f1"] == "Permulaan yang baru");
     unmount_bridge();
     files[2] = script('K');
     CHECK(mount());

@@ -6,8 +6,9 @@
 
 ### Bahasa Indonesia
 
-- **Pembaruan v0.8.9** tetap memakai `versionCode 37`. Jika sudah memasang v0.8.9 sebelumnya, unduh ulang APK rilis dari GitHub dan pasang tanpa menghapus aplikasi. Pemberitahuan otomatis tidak muncul untuk versi yang sama.
 - **Simpanan lintas bahasa** memakai slot yang sama saat berganti patch atau kembali ke bahasa asli. Remote Play mengambil progres terbaru per slot dan menyimpan salinan lama per bahasa. Judul slot mengikuti terjemahan yang tersedia. Quick Save diperbaiki untuk D.C. III dan Dal Segno, termasuk D.S. i.F.
+- **Judul Save/Load** D.C. II Dearest Marriage dan fandisk D.C. III memakai terjemahan patch aktif dan memperbarui judul saat berganti bahasa tanpa menulis ulang save. Judul yang belum diterjemahkan tetap memakai bahasa Jepang. Format judul D.C. II P.C. dan fandisk D.C. I dipertahankan.
+- **Paket patch bertingkat** dikenali jika folder MES ada di dalam `AdvData` paket bahasa. Paket yang ambigu tidak dipilih otomatis. Remote Play membutuhkan terjemahan judul di MES, sementara permainan lokal juga dapat membaca tabel INI dan EXE.
 - **Cloud Save** menjelaskan kegagalan masuk atau izin Google Drive dan menampilkan kode dari Google jika tersedia.
 - **Main dari PC** lewat [Arisa32 Bridge](https://github.com/SakuraSymphonyReTranslation/Arisa32-Bridge) kini tersedia sebagai pilihan. Masuk dengan akun Cloud Save yang sama, pindai QR atau ketik kode, lalu pilih game dan bahasa dari pustaka. Simpanan Remote Play tetap di HP dan bisa dicadangkan ke ZIP.
 - **Koneksi dan media** mendapat bilah progres pemeriksaan berkas, indikator ping yang bisa disembunyikan, serta pembacaan awal untuk video dan Music Replay.
@@ -16,8 +17,9 @@
 
 ### English
 
-- **Updated v0.8.9** keeps `versionCode 37`. If you installed the first v0.8.9, download the release APK again from GitHub and install it over your existing app. The update checker skips identical version numbers.
 - **Shared saves** keep the same slots when you switch patches or use the original language. Remote Play picks the newest save per slot and keeps the original files by language. Slot titles use available translations. This update also fixes Quick Save in D.C. III and Dal Segno, including D.S. i.F.
+- **Save/Load titles** in D.C. II Dearest Marriage and the D.C. III fandisks use active patch captions and refresh when you switch languages without rewriting saves. Missing translations keep their Japanese titles. D.C. II P.C. and the D.C. I fandisks retain their title formats.
+- **Nested patch packages** are recognized when their MES folder is inside the language package's `AdvData`. Ambiguous packages remain unselected. Remote Play needs MES title translations, while local playback can also read INI and EXE tables.
 - **Cloud Save** explains Google sign-in and Drive permission failures and shows the Google error code when available.
 - **Play from PC** is available through the optional [Arisa32 Bridge](https://github.com/SakuraSymphonyReTranslation/Arisa32-Bridge/blob/main/README.en.md). Sign in with your Cloud Save account, scan a QR code or enter a code, then choose a game and language in your library. Remote Play saves stay on your phone and support ZIP backups.
 - **Connection and media** updates include file check progress, an optional ping indicator and read-ahead buffering for movies and Music Replay.

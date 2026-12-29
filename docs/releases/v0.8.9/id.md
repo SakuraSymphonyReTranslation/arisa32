@@ -1,15 +1,16 @@
 **Bahasa Indonesia** | [English](en.md)
 
-# Arisa32 v0.8.9 untuk Android (revisi simpanan lintas bahasa)
+# Arisa32 v0.8.9 untuk Android
 
-> [!IMPORTANT]
-> **Sudah memasang v0.8.9 sebelumnya?** Unduh ulang [Arisa32-v0.8.9.apk](https://github.com/SakuraSymphonyReTranslation/arisa32/releases/download/v0.8.9/Arisa32-v0.8.9.apk) dan pasang langsung di atas APK rilis lama. **Jangan hapus aplikasi atau bersihkan datanya.** Nama versi dan `versionCode 37` tetap sama, jadi pemberitahuan pembaruan otomatis tidak muncul.
+## Perbaikan Save/Load dan bahasa game
 
-## Perbaikan dalam APK pengganti
-
-- **Save dan Quick Save** memakai slot yang sama untuk satu game dan edisi, baik saat memakai patch Indonesia, patch Inggris, maupun bahasa asli. Judul di layar Save/Load mengikuti bahasa game jika terjemahan tersedia. Quick Save juga diperbaiki pada D.C. III dan Dal Segno, termasuk D.S. i.F.
+- **Save dan Quick Save** memakai slot yang sama untuk satu game dan edisi, baik saat memakai patch Indonesia, patch Inggris, maupun bahasa asli. Quick Save juga diperbaiki pada D.C. III dan Dal Segno, termasuk D.S. i.F.
+- **Judul slot D.C. II Dearest Marriage dan fandisk D.C. III** mengikuti patch aktif jika terjemahan tersedia. Berganti bahasa memperbarui judul tanpa mengubah berkas save. Judul Jepang tetap ditampilkan jika belum ada terjemahan. Format judul D.C. II P.C. dan fandisk D.C. I tetap mengikuti game aslinya.
+- **Deteksi patch** mengenali folder `AdvData` di dalam paket patch Indonesia atau Inggris. Jika ada beberapa paket yang cocok, Arisa32 tidak memilihnya secara otomatis.
 - **Simpanan Remote Play lama** digabungkan saat pertama kali Anda membuka game atau mengelola berkas simpanannya. Jika beberapa bahasa memakai nomor slot yang sama, Arisa32 memilih progres terbaru di slot itu. Salinan asli tetap tersedia lewat **Kelola → Ekspor simpanan v0.8.9**.
 - **Cloud Save** menampilkan alasan jika proses masuk ke Google gagal atau izin Drive belum diberikan, beserta kode Google jika tersedia.
+
+Untuk Remote Play, terjemahan judul skenario dibaca dari skrip MES patch. Patch yang hanya menerjemahkan judul lewat INI atau EXE masih dapat menampilkan judul berbeda dari permainan lokal di HP.
 
 > [!TIP]
 > Saat tersambung ke PC, cadangkan progres lewat **Kelola → Simpanan Remote Play → Ekspor ZIP**. Pilih folder **Download** agar cadangan tetap ada jika aplikasi dihapus. **Pulihkan ZIP** menerima cadangan lama dari bahasa lain untuk akun dan game yang sama. Ekspor progres saat ini lebih dulu karena pemulihan mengganti slot yang sama beserta pratinjaunya.

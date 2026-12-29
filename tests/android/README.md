@@ -635,3 +635,34 @@ Load checks advance through authored input waits with a bounded retry. The save
 probe compares the preview before saving with the first preview after restoring,
 before advancing the animation clock. It also checks that the automatic
 checkpoint restores the fairy-light layer.
+
+## Save/Load scenario-title languages
+
+`ScenarioTitleChecks` exercises the Activity's actual slot-caption resolver with
+isolated synthetic saves. It covers ID, JP, EN, a return to ID, cached Quick Save
+captions, partial translations, explicit Japanese overlays, and MES/INI/EXE
+precedence. Every slot lookup must leave the fixture save bytes unchanged.
+`BridgeLibraryChecks` runs these fixtures in the isolated QA application. After
+building and installing the QA packages described above, run the focused suite.
+
+```powershell
+adb shell am instrument -w -e bridgeLibraryOnly true org.dc4engine.updateqa.test/org.dc4engine.UpdateDialogChecks
+```
+
+The class also provides an `app_process` entry point for testing without
+installing an APK or starting the player's Activity. Compile it against the
+built debug Java classes and Android SDK, then dex it with D8. Its arguments
+are the staged APK path, a writable fixture directory, and an optional real-data
+directory. Place the dex, APK, and matching ABI libraries in a unique directory
+under `/data/local/tmp`, with that directory on `LD_LIBRARY_PATH` and both the
+dex and APK on `CLASSPATH`. Use the APK's matching Java classes and JNI libraries.
+
+The optional real-data directory contains `dc2dm`, `dc3pp`, `dc3wy`, and/or
+`dc3dd`. Each selected profile needs read-only copies of its original
+`AdvData/MES/sce_*.mes`, active `id_data/MES/sce_*.mes`, and an independently
+checked UTF-8 `expected-id.tsv` table of script keys and translated captions.
+The probe uses bundled Japanese captions for untranslated entries. It checks
+both local and Remote Play resolver branches, without a network connection.
+Remove the device fixture and temporary asset copies when finished.
+See [the title-language verification](../../docs/save-slot-language-validation-2026-12-29.md)
+for measured coverage and the separate virtual Bridge transport check.

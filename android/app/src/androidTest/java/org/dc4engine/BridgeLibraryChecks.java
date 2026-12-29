@@ -44,6 +44,7 @@ final class BridgeLibraryChecks {
         File root = new File(activity.getFilesDir(), "games/" + game.id);
         SaveArchive.removeTree(root);
         try {
+            ScenarioTitleChecks.run(activity, new File(root, "scenario-titles"));
             checkSlotLanguages(root);
             ui(() -> {
                 library.connectPc(Collections.singletonList(game));

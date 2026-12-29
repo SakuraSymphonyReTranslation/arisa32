@@ -1955,6 +1955,10 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         scriptTitles.clear();
         jpToIdTitles.clear();
         String profileId = game.profile().getId();
+        if (usesBundledOriginalTitles(profileId)) {
+            loadLocalizedScenarioTitles(game, lang, overlay, encoding, script);
+            return;
+        }
         if (game.remote && !overlay.isEmpty()) {
             scriptTitles.putAll(extractMesScenarioTitles(new File(overlay), encoding));
             remoteBasePending = true;
@@ -1982,9 +1986,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
             }
         }
 
-        // DM patches can put translated titles in a new executable section.
-        // Other profiles can use the bundled table without scanning an EXE.
-        if (game.remote || (!scriptTitles.isEmpty() && !"dc2dm".equals(profileId))) return;
+        if (game.remote || !scriptTitles.isEmpty()) return;
 
         // 2. Scan for game executable (*.exe)
         List<File> exeCandidates = collectExeCandidates(base, parent);
@@ -1993,13 +1995,62 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         }
     }
 
+    private static boolean usesBundledOriginalTitles(String profileId) {
+        return "dc2dm".equals(profileId) || Dc3Profile.isFamily(profileId);
+    }
+
+    private void loadLocalizedScenarioTitles(GameLibrary.Entry game, String lang, String overlay,
+                                             String encoding, String script) {
+        loadBundledScenarioTitles(game.profile().getId());
+        File base = new File(game.path);
+        File overlayDir = overlay.isEmpty() ? null : new File(overlay);
+        if (!game.remote) {
+            // Installed patches can replace the base MES as well as the executable.
+            extractMesScenarioTitles(base, "windows-31j").forEach(scriptTitles::putIfAbsent);
+            if (!"jp".equalsIgnoreCase(lang)) {
+                loadLocalizedTitleFiles(base, overlayDir, lang);
+            }
+        }
+        Map<String, String> activeMes = extractMesScenarioTitles(overlayDir, encoding);
+        if ("jp".equalsIgnoreCase(lang)) scriptTitles.putAll(activeMes);
+        else jpToIdTitles.putAll(activeMes);
+        if (game.remote) {
+            remoteBasePending = true;
+            fillMissingRemoteTitle(game, script);
+        }
+    }
+
+    private void loadLocalizedTitleFiles(File base, File overlayDir, String lang) {
+        for (File ini : org.dc4engine.profile.ScenarioTitles.collectIniCandidates(
+                base, base.getParentFile(), overlayDir, lang)) {
+            org.dc4engine.profile.ScenarioTitles.parseScenarioIni(ini, lang, jpToIdTitles);
+            if (!jpToIdTitles.isEmpty()) break;
+        }
+        if (overlayDir == null) return;
+        File[] exes = overlayDir.listFiles((dir, name) -> name.toLowerCase(Locale.ROOT).endsWith(".exe"));
+        if (exes == null) return;
+        for (File exe : exes) {
+            try {
+                Map<String, String> titles = org.dc4engine.profile.ScenarioTitles.readExe(exe);
+                for (Map.Entry<String, String> title : titles.entrySet()) {
+                    if (!jpToIdTitles.containsKey(scriptTitles.get(title.getKey())))
+                        jpToIdTitles.putIfAbsent(title.getKey(), title.getValue());
+                }
+                if (!titles.isEmpty()) break;
+            } catch (IOException ignored) {}
+        }
+    }
+
     // Avoid a second set of PC reads when the patch covers all displayed slots.
     private void fillMissingRemoteTitle(GameLibrary.Entry game, String script) {
-        if (scriptTitles.containsKey(script.toLowerCase(Locale.ROOT))) return;
+        String key = script.toLowerCase(Locale.ROOT);
+        if (scriptTitles.containsKey(key) || jpToIdTitles.containsKey(key)) return;
         remoteBasePending = false;
         Map<String, String> patch = new HashMap<>(scriptTitles);
         loadBundledScenarioTitles(game.profile().getId());
-        scriptTitles.putAll(extractMesScenarioTitles(new File(game.path), "windows-31j"));
+        Map<String, String> base = extractMesScenarioTitles(new File(game.path), "windows-31j");
+        if (usesBundledOriginalTitles(game.profile().getId())) base.forEach(scriptTitles::putIfAbsent);
+        else scriptTitles.putAll(base);
         scriptTitles.putAll(patch);
     }
 

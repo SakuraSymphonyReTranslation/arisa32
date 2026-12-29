@@ -127,4 +127,41 @@ public final class BridgeLibraryTest {
         assertEquals(new File(translated.path, "eng_data"), new File(translated.overlay()));
         assertEquals(Collections.singletonList("jp"), remote("dcsv").languages());
     }
+
+    @Test public void packagedPatchUsesItsScriptsDespiteEmptyMesAndMovieFolders() throws Exception {
+        File root = files.newFolder("DC2DM");
+        File base = new File(root, "AdvData");
+        File patch = new File(root, "id_Data");
+        File nested = new File(patch, "Da Capo 2 Dearest Marriage INDO PATCH/AdvData");
+        Files.createDirectories(new File(base, "MES").toPath());
+        Files.createDirectories(new File(patch, "MES").toPath());
+        Files.createDirectories(new File(patch, "MOVIE").toPath());
+        writePatchScript(nested);
+        writePatchScript(new File(patch, "Original backup/AdvData"));
+        GameLibrary.Entry game = new GameLibrary.Entry();
+        game.path = base.getAbsolutePath();
+        GameLibrary.autoDetectOverlays(game);
+        assertEquals(nested.getAbsolutePath(), game.indonesian);
+        writePatchScript(patch);
+        GameLibrary.autoDetectOverlays(game);
+        assertEquals(patch.getAbsolutePath(), game.indonesian);
+    }
+
+    @Test public void packagedPatchDoesNotChooseBetweenTwoTranslations() throws Exception {
+        File root = files.newFolder("ambiguous");
+        File base = new File(root, "AdvData");
+        Files.createDirectories(new File(base, "MES").toPath());
+        writePatchScript(new File(root, "id_Data/First patch/AdvData"));
+        writePatchScript(new File(root, "id_Data/Second translation/AdvData"));
+        GameLibrary.Entry game = new GameLibrary.Entry();
+        game.path = base.getAbsolutePath();
+        GameLibrary.autoDetectOverlays(game);
+        assertEquals("", game.indonesian);
+    }
+
+    private static void writePatchScript(File data) throws Exception {
+        File script = new File(data, "MES/main.mes");
+        Files.createDirectories(script.getParentFile().toPath());
+        Files.write(script.toPath(), new byte[]{0, 0, 0, 0, 0x72, (byte) 0x9d, 0, 0});
+    }
 }

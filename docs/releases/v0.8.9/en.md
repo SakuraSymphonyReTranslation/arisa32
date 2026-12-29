@@ -1,15 +1,16 @@
 [Bahasa Indonesia](id.md) | **English**
 
-# Arisa32 v0.8.9 for Android (updated saves across languages)
+# Arisa32 v0.8.9 for Android
 
-> [!IMPORTANT]
-> **Already installed v0.8.9?** Download [Arisa32-v0.8.9.apk](https://github.com/SakuraSymphonyReTranslation/arisa32/releases/download/v0.8.9/Arisa32-v0.8.9.apk) again and install it over the previous release. **Keep the app installed and leave its data intact.** The version name and `versionCode 37` are unchanged, so the update checker will skip this release.
+## Save/Load and game language fixes
 
-## Fixes in the replacement APK
-
-- **Save and Quick Save** now share slots across Indonesian and English patches and the original language of the same game and edition. Save/Load shows titles in the active game language when translations are available. This update also fixes Quick Save in D.C. III and Dal Segno, including D.S. i.F.
+- **Save and Quick Save** now share slots across Indonesian and English patches and the original language of the same game and edition. This update also fixes Quick Save in D.C. III and Dal Segno, including D.S. i.F.
+- **Slot titles in D.C. II Dearest Marriage and the D.C. III fandisks** follow the active patch when translations are available. Switching languages refreshes titles without changing save files. Missing translations keep their Japanese titles. D.C. II P.C. and the D.C. I fandisks keep their original title formats.
+- **Patch detection** recognizes an `AdvData` folder nested inside an Indonesian or English patch package. Arisa32 leaves ambiguous packages unselected.
 - **Existing Remote Play saves** are combined the first time you open the game or transfer its saves. If you used the same slot in multiple languages, Arisa32 picks the newest save for that slot. The originals remain available under **Manage → Export v0.8.9 saves**.
 - **Cloud Save** explains Google sign-in failures and missing Drive permissions. It also displays the error code when Google provides one.
+
+Remote Play reads translated scenario titles from the patch's MES scripts. Patches that translate titles only through INI or EXE files can still show different titles from local playback on your phone.
 
 > [!TIP]
 > While connected to your PC, choose **Manage → Remote Play saves → Export ZIP**. Save the file in **Downloads** so you can keep it if you uninstall the app. **Restore ZIP** accepts earlier backups from other languages for the same account and game. Export your current progress first because restoring replaces matching slots and their previews.
