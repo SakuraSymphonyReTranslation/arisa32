@@ -5,7 +5,8 @@
 ## Save/Load and game language fixes
 
 - **Save and Quick Save** now share slots across Indonesian and English patches and the original language of the same game and edition. This update also fixes Quick Save in D.C. III and Dal Segno, including D.S. i.F.
-- **Slot titles in D.C. II Dearest Marriage and the D.C. III fandisks** follow the active patch when translations are available. Switching languages refreshes titles without changing save files. Missing translations keep their Japanese titles. D.C. II P.C. and the D.C. I fandisks keep their original title formats.
+- **Slot titles in D.C. II Dearest Marriage and the D.C. III fandisks** follow the active patch when translations are available. Switching languages refreshes titles without changing save files. Missing translations keep their Japanese titles. This change preserves the title rules for D.C. I and the other D.C. II games.
+- **D.C.4 Plus Harmony** reads Save/Load titles from the active language's MES catalogue, including your edits. Reopen the game after editing its MES files. `scenario.ini` is optional. D.C.4 all-age keeps its existing title rules.
 - **Patch detection** recognizes an `AdvData` folder nested inside an Indonesian or English patch package. Arisa32 leaves ambiguous packages unselected.
 - **Existing Remote Play saves** are combined the first time you open the game or transfer its saves. If you used the same slot in multiple languages, Arisa32 picks the newest save for that slot. The originals remain available under **Manage → Export v0.8.9 saves**.
 - **Cloud Save** explains Google sign-in failures and missing Drive permissions. It also displays the error code when Google provides one.
@@ -27,6 +28,8 @@ Remote Play reads translated scenario titles from the patch's MES scripts. Patch
 3. On your phone, choose **Add game → Play from PC**. Scan the QR code or enter 16 digits in four boxes. Pick a **Remote Play** card and leave Bridge running while you play.
 
 While connected, you can return to the library and launch a game again without scanning another code. Remote Play cards disappear when you disconnect. Arisa32 keeps your progress in private app storage on your phone, separate from local and PC saves. Games stored on your phone work without Bridge or a Google account.
+
+Remote Play saves are separate for each Google account. Switching accounts or disconnecting keeps the previous account's progress. Back it up with **Export ZIP**. These saves do not sync automatically to Drive, and the Remote Play menu does not yet have a save deletion button.
 
 - Use **Manage → Game language** to choose a language for each game. The available languages depend on your edition and the patches on your PC.
 - A progress bar shows how many files and folders Arisa32 has checked. In the game, open the three-dot menu and use **Show ping** to toggle the indicator in the lower right.

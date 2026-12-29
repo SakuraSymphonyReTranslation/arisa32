@@ -6,8 +6,9 @@
 
 ### Bahasa Indonesia
 
-- **Simpanan lintas bahasa** memakai slot yang sama saat berganti patch atau kembali ke bahasa asli. Remote Play mengambil progres terbaru per slot dan menyimpan salinan lama per bahasa. Judul slot mengikuti terjemahan yang tersedia. Quick Save diperbaiki untuk D.C. III dan Dal Segno, termasuk D.S. i.F.
-- **Judul Save/Load** D.C. II Dearest Marriage dan fandisk D.C. III memakai terjemahan patch aktif dan memperbarui judul saat berganti bahasa tanpa menulis ulang save. Judul yang belum diterjemahkan tetap memakai bahasa Jepang. Format judul D.C. II P.C. dan fandisk D.C. I dipertahankan.
+- **Simpanan lintas bahasa** memakai slot yang sama saat berganti patch atau kembali ke bahasa asli. Remote Play mengambil progres terbaru per slot dan menyimpan salinan lama per bahasa. Judul slot mengikuti aturan tiap game. Quick Save diperbaiki untuk D.C. III dan Dal Segno, termasuk D.S. i.F.
+- **Judul Save/Load** D.C. II Dearest Marriage dan fandisk D.C. III memakai terjemahan patch aktif dan memperbarui judul saat berganti bahasa tanpa menulis ulang save. Judul yang belum diterjemahkan tetap memakai bahasa Jepang. Aturan judul D.C. I dan seri D.C. II lainnya dipertahankan.
+- **D.C.4 Plus Harmony** membaca judul slot dari katalog MES bahasa aktif, termasuk edit pengguna, dengan INI/EXE sebagai cadangan opsional. Buka ulang game setelah mengedit MES. Aturan judul D.C.4 all-age tidak berubah.
 - **Paket patch bertingkat** dikenali jika folder MES ada di dalam `AdvData` paket bahasa. Paket yang ambigu tidak dipilih otomatis. Remote Play membutuhkan terjemahan judul di MES, sementara permainan lokal juga dapat membaca tabel INI dan EXE.
 - **Cloud Save** menjelaskan kegagalan masuk atau izin Google Drive dan menampilkan kode dari Google jika tersedia.
 - **Main dari PC** lewat [Arisa32 Bridge](https://github.com/SakuraSymphonyReTranslation/Arisa32-Bridge) kini tersedia sebagai pilihan. Masuk dengan akun Cloud Save yang sama, pindai QR atau ketik kode, lalu pilih game dan bahasa dari pustaka. Simpanan Remote Play tetap di HP dan bisa dicadangkan ke ZIP.
@@ -17,8 +18,9 @@
 
 ### English
 
-- **Shared saves** keep the same slots when you switch patches or use the original language. Remote Play picks the newest save per slot and keeps the original files by language. Slot titles use available translations. This update also fixes Quick Save in D.C. III and Dal Segno, including D.S. i.F.
-- **Save/Load titles** in D.C. II Dearest Marriage and the D.C. III fandisks use active patch captions and refresh when you switch languages without rewriting saves. Missing translations keep their Japanese titles. D.C. II P.C. and the D.C. I fandisks retain their title formats.
+- **Shared saves** keep the same slots when you switch patches or use the original language. Remote Play picks the newest save per slot and keeps the original files by language. Slot titles follow each game's rules. This update also fixes Quick Save in D.C. III and Dal Segno, including D.S. i.F.
+- **Save/Load titles** in D.C. II Dearest Marriage and the D.C. III fandisks use active patch captions and refresh when you switch languages without rewriting saves. Missing translations keep their Japanese titles. D.C. I and the other D.C. II games retain their title rules.
+- **D.C.4 Plus Harmony** reads slot titles from the active language's MES catalogue, including user edits, with optional INI/EXE fallbacks. Reopen the game after editing MES files. D.C.4 all-age title rules remain unchanged.
 - **Nested patch packages** are recognized when their MES folder is inside the language package's `AdvData`. Ambiguous packages remain unselected. Remote Play needs MES title translations, while local playback can also read INI and EXE tables.
 - **Cloud Save** explains Google sign-in and Drive permission failures and shows the Google error code when available.
 - **Play from PC** is available through the optional [Arisa32 Bridge](https://github.com/SakuraSymphonyReTranslation/Arisa32-Bridge/blob/main/README.en.md). Sign in with your Cloud Save account, scan a QR code or enter a code, then choose a game and language in your library. Remote Play saves stay on your phone and support ZIP backups.

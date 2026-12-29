@@ -1978,7 +1978,8 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         if (!baseMesTitles.isEmpty()) scriptTitles.putAll(baseMesTitles);
 
         if (overlayDir != null || !"jp".equalsIgnoreCase(lang)) {
-            boolean appliedOverlay = loadOverlayScenarioTitles(base, parent, overlayDir, lang, encoding);
+            boolean appliedOverlay = loadOverlayScenarioTitles(base, parent, overlayDir, lang, encoding,
+                    "dc4ph".equals(profileId) ? baseMesTitles : null);
             // If Dal Segno runs in English with an overlay that lacks sce_*.mes/INI/EXE
             // titles on top of Japanese AdvData, keep bundled English titles as fallback.
             if (!appliedOverlay && "en".equalsIgnoreCase(lang) && DalSegnoProfile.isBaseEdition(profileId)) {
@@ -2066,18 +2067,12 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         } catch (IOException ignored) {}
     }
 
-    private boolean loadOverlayScenarioTitles(File base, File parent, File overlayDir, String lang, String encoding) {
-        boolean applied = false;
-        // 1. Extract localized titles directly from the active patch's MES/sce_*.mes scripts.
-        if (overlayDir != null) {
-            Map<String, String> overlayMes = extractMesScenarioTitles(overlayDir, encoding);
-            if (!overlayMes.isEmpty()) {
-                scriptTitles.putAll(overlayMes);
-                applied = true;
-            }
-        }
+    private boolean loadOverlayScenarioTitles(File base, File parent, File overlayDir, String lang, String encoding,
+                                               Map<String, String> activeBaseTitles) {
+        Map<String, String> overlayMes = extractMesScenarioTitles(overlayDir, encoding);
+        scriptTitles.putAll(overlayMes);
+        boolean applied = !overlayMes.isEmpty();
         if ("jp".equalsIgnoreCase(lang) || !base.isDirectory()) return applied;
-        // 2. Supplement with scenario_titles.ini / scenario.ini when available for this patch language.
         List<File> iniCandidates = org.dc4engine.profile.ScenarioTitles.collectIniCandidates(base, parent, overlayDir, lang);
         for (File iniFile : iniCandidates) {
             if (!iniFile.isFile()) continue;
@@ -2087,19 +2082,25 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                 break;
             }
         }
-        // 3. If an overlay provides a patched executable (e.g. Eng/Id patch without INI), read its titles.
         if (overlayDir != null && jpToIdTitles.isEmpty()) {
-            File[] overlayExes = overlayDir.listFiles((dir, name) -> name.toLowerCase(Locale.ROOT).endsWith(".exe"));
-            if (overlayExes != null) {
-                for (File exe : overlayExes) {
-                    if (extractTitlesFromExe(exe)) {
-                        applied = true;
-                        break;
-                    }
-                }
-            }
+            applied |= loadOverlayExecutableTitles(overlayDir);
+        }
+        // Plus Harmony's active MES captions override optional INI/EXE title tables.
+        if (activeBaseTitles != null) {
+            Map<String, String> active = overlayDir == null ? activeBaseTitles : overlayMes;
+            scriptTitles.putAll(active);
+            jpToIdTitles.putAll(active);
         }
         return applied;
+    }
+
+    private boolean loadOverlayExecutableTitles(File overlayDir) {
+        File[] exes = overlayDir.listFiles((dir, name) -> name.toLowerCase(Locale.ROOT).endsWith(".exe"));
+        if (exes == null) return false;
+        for (File exe : exes) {
+            if (extractTitlesFromExe(exe)) return true;
+        }
+        return false;
     }
 
     private Map<String, String> extractMesScenarioTitles(File dataDir, String encoding) {

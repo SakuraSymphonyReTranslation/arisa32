@@ -2,6 +2,12 @@
 
 ## Result on December 29, 2026
 
+D.C.4 Plus Harmony now reads Save/Load titles from the active language's MES
+catalogue. Its `0x00ABB6` scripts store captions in a `0x5D` string after
+`CONTROL_CAPTION`. The extractor previously missed this pattern. The selected
+MES captions now override stale optional INI/EXE tables. Reopen the game after
+editing MES files to refresh the title cache. D.C.4 all-age handling is unchanged.
+
 D.C. II Dearest Marriage already had partial translated-title support. The
 Save/Load caption path missed its MES caption opcode, and the executable table
 could overwrite a caption from the active patch. The supplied Indonesian data
@@ -11,11 +17,12 @@ when Indonesian is selected. Japanese displays `新しいはじまり`.
 This change resolves captions when displaying a slot. Existing saves require
 no rewrite. Save paths, save formats, language sharing, and profile-specific
 slot numbering remain unchanged. The shared Remote Play save directory
-remains the phone's private `files/games/bridge-<ID>/saves/` directory.
+remains the phone's private `files/games/bridge-<ID>/saves/shared/` directory.
 
-The working baseline was commit
-`b600541c442d49d835c32e0b708b5fb5bf81be0a`, tagged `v0.8.9`. Initial caption
-verification preceded the user's authorization to replace the GitHub release.
+The initial caption work started at commit
+`b600541c442d49d835c32e0b708b5fb5bf81be0a`. The Plus Harmony follow-up started
+at `253a457220b401e41103b3340f6bfd5ffed805e3`, then tagged `v0.8.9`. The user
+authorized replacing the public GitHub release.
 Release packaging retained version name `0.8.9` and version code `37`. No APK
 was installed over the player's application. The Rust Bridge repository was
 unchanged.
@@ -25,6 +32,9 @@ unchanged.
 - The C++ scenario-title extractor recognizes Dearest Marriage's raw `0x44`
   caption opcode. The gameplay opcode mapping remains unchanged. Classic
   D.C. II still uses `0x45` in its scene catalogue.
+- Plus Harmony recognizes a raw `0x5D` string only after `CONTROL_CAPTION`
+  in MES version `0x00ABB6`. Standalone strings and D.C.4 all-age scripts
+  do not use this rule.
 - Dearest Marriage and the supported D.C. III fandisks retain bundled Japanese
   originals. Base MES entries fill missing original keys, so a patched base
   installation cannot replace the known Japanese table in Japanese mode.
@@ -49,9 +59,9 @@ unchanged.
 | Android debug unit tests | All 41 passed |
 | Android debug APK | Built for ARM64 and ARMv7 |
 | Android instrumentation test APK | Built after the final test-source changes |
-| Java profile checks with supplied game executables | All 994 passed |
-| Isolated Android slot-caption checks | All 23,269 passed, including 109 synthetic assertions |
-| Actual MES through virtual Bridge file reads | Four profiles matched local extraction exactly |
+| Java profile checks with supplied game executables | All 1,130 passed |
+| Isolated Android slot-caption checks | All 35,195 passed, including 203 synthetic assertions |
+| Actual MES through virtual Bridge file reads | Five profiles matched local extraction exactly |
 | Whitespace validation | `git diff --check` passed |
 
 The first desktop run passed 51 tests and skipped the two asset-dependent
@@ -68,17 +78,35 @@ without skips.
 | D.C. III Platinum Partner | 307 | 307 | Passed |
 | D.C. III With You | 189 | 179 | Passed, including 10 JP fallback titles |
 | D.C. III Dream Days | 190 | 190 | Passed |
+| D.C.4 Plus Harmony | 493 | 492 | Passed, including one JP fallback title |
 
 Each resolver branch was checked in the order ID, JP, EN, ID. Real English
-patch assets were unavailable for these samples, so EN checked Japanese
-fallback. Synthetic fixtures separately checked actual English captions.
-Every lookup checked that the isolated save bytes remained unchanged.
+patch assets were unavailable. DM and the D.C. III samples checked Japanese
+fallback in EN mode. Plus Harmony used its supplied patched base catalogue.
+Synthetic fixtures separately checked actual English captions. Every lookup
+checked that the isolated save bytes remained unchanged.
 
 The virtual Bridge check compared complete base and patch MES maps against
 local reads. Matching map sizes were 279/279 for DM, 307/307 for PP, 179/179
 for WY, and 190/190 for DD. WY's additional 10 Japanese fallback entries come
 from the bundled table. The maintained `bridge_asset_test` includes a DM
-fixture for its caption opcode and translated overlay.
+fixture for its caption opcode and translated overlay. Plus Harmony's local
+and virtual Bridge base/patch maps matched at 492/492 entries. Its fixtures
+check contextual captions, nested patches, English captions, unrelated
+scripts, and the separate all-age version.
+
+The supplied Plus Harmony base and Indonesian SCE catalogues are byte-identical
+and already translated. All 492 extracted titles matched an independent INI
+oracle. Production title extraction does not depend on that INI. This sample
+cannot establish clean Japanese base behaviour. Separate synthetic Japanese
+and English MES fixtures cover language switching and user edits, including
+conflicts with valid stale INI/EXE tables. Each lookup checks save bytes and
+the cached Quick Save result.
+
+The bundled Plus Harmony table includes `dc4_nin20190410c` with the title
+`気持ちは本物`. That key is absent from the extracted sample catalogue. Its
+menu assignment uses 539 while the comparison and transfer use 53. The
+resolver retains the bundled Japanese fallback. No game assets were changed.
 
 The DM patch sample was nested at
 `id_Data/Da Capo 2 Dearest Marriage INDO PATCH/AdvData`. Its outer MES and
@@ -95,8 +123,31 @@ save files were untouched.
 
 Bridge currently exposes MES assets, without local INI or EXE title tables.
 Remote titles therefore need translated MES captions. A patch that translates
-titles only in an INI or EXE can still differ from local playback. The four
-real patch samples above supply their translated titles through MES.
+titles only in an INI or EXE can still differ from local playback. The five
+real patch samples above supply their translated titles through MES. Native
+PC Save/Load behaviour for the classic games was not rechecked at runtime.
+The Plus Harmony change preserves their existing resolver rules.
+
+### Remote Play save storage
+
+The active directory is
+`/data/user/0/org.dc4engine/files/games/bridge-<ID>/saves/shared/`. The Bridge
+save ID includes the Google account owner, game profile, and MAIN.MES hash.
+Different accounts therefore use different directories. Returning to the
+same account and game reuses its save ID. Patch language does not change it.
+JP, EN, and ID share slots within that account and game. Old language
+directories remain available for export after migration.
+
+Disconnecting hides Remote Play cards without deleting saves. Signing out
+also preserves them. The current Remote Play menu has Export ZIP and Restore
+ZIP, with no delete action. The existing local-save deletion commands skip
+Remote Play. No save was deleted and no automatic cleanup policy was added.
+
+Remote games bypass the Cloud Save launch and exit hooks. Google sign-in
+alone therefore does not back up these saves to Drive. Export ZIP remains
+the available Remote Play backup action. Native asset caches and compressed
+streaming buffers inspected here are memory-backed and released when the
+session ends. They do not copy the entire game into app storage.
 
 ### Debug artifact
 
@@ -104,7 +155,7 @@ The verified APK is
 `android/app/build/outputs/apk/debug/app-debug.apk`.
 
 Its SHA-256 is
-`30e1ece56c4613dfde283703eadd7e78fbdff3d763223c6b7693c1d379edb9bc`.
+`c2d75b5fcc4ca0ace7c1a98b34cdb7424b0d172961b9942245984db1ffcc3c89`.
 
 ### Replacement release packaging
 
@@ -123,8 +174,8 @@ The debug APK retains the separate debug key.
 
 | Published asset name | Bytes | SHA-256 |
 | --- | --- | --- |
-| `Arisa32-v0.8.9.apk` | 19,740,849 | `a13f07d449fbc82d631eeead1836bad9bbfbfc8fc8d85c681ff5e6e6e0a4112e` |
-| `Arisa32-v0.8.9-debug.apk` | 22,282,957 | `30e1ece56c4613dfde283703eadd7e78fbdff3d763223c6b7693c1d379edb9bc` |
+| `Arisa32-v0.8.9.apk` | 19,741,155 | `33813c37043294b163cc7b450a30319e53f353a9b2607bd7394900a7fdc341d5` |
+| `Arisa32-v0.8.9-debug.apk` | 23,487,962 | `c2d75b5fcc4ca0ace7c1a98b34cdb7424b0d172961b9942245984db1ffcc3c89` |
 
 Build logs, the previous release metadata, and the prior APK used to check
 certificate continuity are in `%TEMP%/arisa32-rerelease-089`. APK signing
@@ -133,11 +184,12 @@ credentials and game assets are excluded from the commit.
 ### Temporary fixtures
 
 Automatic approval review rejected the cleanup command with `blocked by policy`.
-It provided no more specific reason. The task-owned PC directory remains at
-`%TEMP%/arisa32-save-title-089`, containing about 13.6 MB of logs, copied game
-samples, and test tools. The device fixture remains at
-`/data/local/tmp/arisa32-save-title-3211282f77`. Neither directory is used by
-the player's application. No deletion was performed after that rejection.
+It provided no more specific reason. The task-owned PC directories remain at
+`%TEMP%/arisa32-save-title-089` and `%TEMP%/arisa32-rerelease-089`, containing
+logs, copied game samples, test tools, and release artifacts. The device
+fixture remains at `/data/local/tmp/arisa32-save-title-3211282f77`. These
+fixtures are separate from the player's application data. No deletion was
+performed after that rejection.
 
 ## Scoped antislop delivery gate
 

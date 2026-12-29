@@ -657,12 +657,17 @@ directory. Place the dex, APK, and matching ABI libraries in a unique directory
 under `/data/local/tmp`, with that directory on `LD_LIBRARY_PATH` and both the
 dex and APK on `CLASSPATH`. Use the APK's matching Java classes and JNI libraries.
 
-The optional real-data directory contains `dc2dm`, `dc3pp`, `dc3wy`, and/or
-`dc3dd`. Each selected profile needs read-only copies of its original
+The optional real-data directory contains any of `dc2dm`, `dc3pp`, `dc3wy`,
+`dc3dd`, and `dc4ph`. Each selected profile needs read-only copies of its original
 `AdvData/MES/sce_*.mes`, active `id_data/MES/sce_*.mes`, and an independently
 checked UTF-8 `expected-id.tsv` table of script keys and translated captions.
+If the installed base catalogues are already patched, provide an independently
+checked `expected-base.tsv` as well. The probe merges it over bundled fallback
+titles. It must describe the supplied base files, even when JP is selected.
 The probe uses bundled Japanese captions for untranslated entries. It checks
 both local and Remote Play resolver branches, without a network connection.
+Plus Harmony fixtures also cover MES edits, stale INI/EXE conflicts, a patched
+base installation, and preservation of D.C.4 all-age title handling.
 Remove the device fixture and temporary asset copies when finished.
 See [the title-language verification](../../docs/save-slot-language-validation-2026-12-29.md)
 for measured coverage and the separate virtual Bridge transport check.

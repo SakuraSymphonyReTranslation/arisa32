@@ -80,13 +80,81 @@ public final class ScenarioTitleChecks {
             selected.set(activity, previous);
             clearCache();
         }
+        plusHarmony(root);
         System.out.println("Scenario title fixtures passed, " + checks + " checks");
+    }
+
+    private void plusHarmony(File root) throws Exception {
+        String first = "dc4_kyo20190204a1", second = "dc4_sen20181214a2", third = "dc4_sen20181214b";
+        File base = new File(root, "DC4PH/AdvData"), id = new File(root, "DC4PH/id_Data");
+        File en = new File(root, "DC4PH/eng_data"), slot = new File(root, "ph-slot.dat");
+        File active = new File(id, "MES/sce_com.mes");
+        write(new File(base, "MES/sce_com.mes"), harmonyMes(0xab,
+                first, "これはただの夢？", second, "いつもの朝"));
+        write(active, harmonyMes(0xab, first, "Apakah Ini Hanya Mimpi?", second, "Pagi Seperti Biasanya"));
+        write(new File(en, "MES/sce_com.mes"), harmonyMes(0xab, first, "Is this just a dream?"));
+        File englishExe = new File(en, "patch.exe");
+        write(englishExe, exe(first, "古い実行ファイルのタイトル", third, "実行ファイルの予備タイトル"));
+        check("実行ファイルの予備タイトル".equals(ScenarioTitles.readExe(englishExe).get(third)),
+                "valid Plus Harmony executable fixture");
+        write(new File(id, "scenario_titles.ini"), ("[ScenarioTitles_ID]\n" + first
+                + "=Older INI title\n" + third + "=INI fallback title\n").getBytes(StandardCharsets.UTF_8));
+        write(new File(id, "patch.exe"), exe(first, "Older executable title"));
+        GameLibrary.Entry game = entry(base, id, en, "dc4ph");
+        Object previous = selected.get(activity);
+        try {
+            selected.set(activity, game);
+            for (boolean remote : new boolean[]{false, true}) {
+                game.remote = remote;
+                clearCache();
+                for (String language : new String[]{"id", "jp", "en", "id"}) {
+                    game.language = language;
+                    caption(slot, first, language.equals("id") ? "Apakah Ini Hanya Mimpi?"
+                            : language.equals("en") ? "Is this just a dream?" : "これはただの夢？");
+                    caption(slot, second, language.equals("id") ? "Pagi Seperti Biasanya" : "いつもの朝");
+                    String fallback = "日常的学園生活";
+                    if (!remote && language.equals("id")) fallback = "INI fallback title";
+                    if (!remote && language.equals("en")) fallback = "実行ファイルの予備タイトル";
+                    caption(slot, third, fallback);
+                }
+                write(active, harmonyMes(0xab, first, "Judul hasil edit MES", second, "Pagi Seperti Biasanya"));
+                clearCache();
+                caption(slot, first, "Judul hasil edit MES");
+                write(active, harmonyMes(0xab, first, "Apakah Ini Hanya Mimpi?", second, "Pagi Seperti Biasanya"));
+            }
+            game.remote = false;
+            game.indonesian = "";
+            write(new File(base, "MES/sce_com.mes"), harmonyMes(0xab, first, "Edited installed MES title"));
+            write(new File(base, "scenario_titles.ini"), ("[ScenarioTitles_ID]\n" + first
+                    + "=Stale installed INI\n").getBytes(StandardCharsets.UTF_8));
+            clearCache();
+            caption(slot, first, "Edited installed MES title");
+            game.language = "jp";
+            caption(slot, first, "Edited installed MES title");
+            game.remote = true;
+            clearCache();
+            caption(slot, first, "Edited installed MES title");
+            File standard = new File(root, "DC4/AdvData"), standardId = new File(root, "DC4/id_Data");
+            write(new File(standard, "MES/sce_com.mes"), harmonyMes(0xaa, first, "Ignored PH-style caption"));
+            write(new File(standardId, "MES/sce_com.mes"), harmonyMes(0xaa, first, "Ignored patch caption"));
+            game = entry(standard, standardId, new File(root, "DC4/eng_data"), "dc4");
+            game.language = "id";
+            selected.set(activity, game);
+            for (boolean remote : new boolean[]{false, true}) {
+                game.remote = remote;
+                clearCache();
+                caption(slot, first, "これはただの夢？");
+            }
+        } finally {
+            selected.set(activity, previous);
+            clearCache();
+        }
     }
 
     private void real(File root) throws Exception {
         Object previous = selected.get(activity);
         try {
-            for (String profile : new String[]{"dc2dm", "dc3pp", "dc3wy", "dc3dd"}) {
+            for (String profile : new String[]{"dc2dm", "dc3pp", "dc3wy", "dc3dd", "dc4ph"}) {
                 File sample = new File(root, profile);
                 if (!sample.isDirectory()) continue;
                 File base = new File(sample, "AdvData"), id = new File(sample, "id_data");
@@ -97,18 +165,9 @@ public final class ScenarioTitleChecks {
                     String line;
                     while ((line = reader.readLine()) != null) putRow(original, line);
                 }
-                Map<String, String> translated = new HashMap<>();
-                String previousKey = null;
-                for (String line : Files.readAllLines(new File(sample, "expected-id.tsv").toPath())) {
-                    int tab = line.indexOf('\t');
-                    if (tab > 0) {
-                        previousKey = line.substring(0, tab);
-                        translated.put(previousKey, line.substring(tab + 1));
-                    } else if (previousKey != null) {
-                        translated.put(previousKey, translated.get(previousKey) + "\n" + line);
-                    }
-                }
-                translated.replaceAll((key, title) -> ScenarioTitles.cleanDecodedCaption(title));
+                File baseExpected = new File(sample, "expected-base.tsv");
+                if (baseExpected.isFile()) original.putAll(readExpectedTitles(baseExpected));
+                Map<String, String> translated = readExpectedTitles(new File(sample, "expected-id.tsv"));
                 Map<String, String> idExpected = new HashMap<>(original);
                 idExpected.putAll(translated);
                 System.out.println("Checking " + profile + " with " + translated.size() + " patch titles");
@@ -124,12 +183,28 @@ public final class ScenarioTitleChecks {
                         System.out.println(profile + (remote ? " remote " : " local ") + language + " passed");
                     }
                 }
-                System.out.println(profile + ": " + original.size() + " original, " + translated.size() + " translated titles passed locally and remotely");
+                System.out.println(profile + ": " + original.size() + " base/fallback, " + translated.size() + " patch titles passed locally and remotely");
             }
         } finally {
             selected.set(activity, previous);
             clearCache();
         }
+    }
+
+    private static Map<String, String> readExpectedTitles(File file) throws Exception {
+        Map<String, String> titles = new HashMap<>();
+        String previousKey = null;
+        for (String line : Files.readAllLines(file.toPath(), StandardCharsets.UTF_8)) {
+            int tab = line.indexOf('\t');
+            if (tab > 0) {
+                previousKey = line.substring(0, tab);
+                titles.put(previousKey, line.substring(tab + 1));
+            } else if (previousKey != null) {
+                titles.put(previousKey, titles.get(previousKey) + "\n" + line);
+            }
+        }
+        titles.replaceAll((key, title) -> ScenarioTitles.cleanDecodedCaption(title));
+        return titles;
     }
 
     private void caption(File slot, String script, String expected) throws Exception {
@@ -201,6 +276,27 @@ public final class ScenarioTitleChecks {
             out.putInt(3004 + i * 4, 0x401000 + title - 512);
         }
         return out.array();
+    }
+
+    private static byte[] harmonyMes(int version, String... pairs) throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(new byte[]{0,0,0,0,(byte)0xb6,(byte)version,0});
+        for (int i = 0; i < pairs.length; i += 2) {
+            byte[] label = ("sce" + i).getBytes(StandardCharsets.US_ASCII);
+            byte[] script = pairs[i].getBytes(StandardCharsets.US_ASCII);
+            out.write(0x54); out.write(label); out.write(0);
+            out.write(new byte[]{0x5d,'N','o','t',' ','a',' ','t','i','t','l','e',0});
+            out.write(new byte[]{0x76,8,2,46,0,(byte)135,0,1,0,0x5d,'@','s',(byte)0x81,(byte)0x9f});
+            out.write(pairs[i + 1].getBytes(SJIS));
+            out.write(new byte[]{(byte)0x81,(byte)0x9f,0,0x4b});
+            out.write(label); out.write(0);
+            out.write(new byte[]{(byte)0x82,99,0,100,0,(byte)i,0,0,0,0x4b,'s','e','t',0,
+                    (byte)0x86,99,0,100,0,(byte)i,0,0,0,0x3c,0});
+            out.write(script); out.write(0);
+            out.write(0x4f); out.write(script); out.write(0);
+        }
+        out.write(0);
+        return out.toByteArray();
     }
 
     private static void write(File file, byte[] bytes) throws Exception {

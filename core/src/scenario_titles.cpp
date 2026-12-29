@@ -130,11 +130,16 @@ void extract_from_sce_file(const std::filesystem::path& path,
 
     MesStream stream(mes);
     MesCommand raw;
+    Opcode previous_op = Opcode::UNKNOWN;
     while (stream.next(&raw)) {
         const MesCommand cmd = mes_engine_command(raw);
         // Dearest Marriage uses 0x44 for scene captions. In classic D.C. II it denotes a choice.
-        const bool scene_caption = (raw.dc2dm && raw.op == 0x44) || (raw.classic_dc2() && raw.op == 0x45);
+        // Plus Harmony's 0x5D string is a caption only after CONTROL_CAPTION.
+        const bool scene_caption = (raw.dc2dm && raw.op == 0x44) || (raw.classic_dc2() && raw.op == 0x45) ||
+            (mes.version == 0x00ABB6 && raw.op == 0x5D && raw.kind == CmdKind::Str &&
+             previous_op == Opcode::CONTROL_CAPTION);
         const auto op = scene_caption ? Opcode::CAPTION : cmd.opcode();
+        previous_op = cmd.opcode();
         switch (op) {
         case Opcode::LIST_TAG:
         case Opcode::JUMP:

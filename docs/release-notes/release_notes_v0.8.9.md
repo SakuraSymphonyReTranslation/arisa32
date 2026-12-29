@@ -5,7 +5,8 @@
 ## Perbaikan Save/Load dan bahasa game
 
 - **Save dan Quick Save** memakai slot yang sama untuk satu game dan edisi, baik saat memakai patch Indonesia, patch Inggris, maupun bahasa asli. Quick Save juga diperbaiki pada D.C. III dan Dal Segno, termasuk D.S. i.F.
-- **Judul slot D.C. II Dearest Marriage dan fandisk D.C. III** mengikuti patch aktif jika terjemahan tersedia. Berganti bahasa memperbarui judul tanpa mengubah berkas save. Judul Jepang tetap ditampilkan jika belum ada terjemahan. Format judul D.C. II P.C. dan fandisk D.C. I tetap mengikuti game aslinya.
+- **Judul slot D.C. II Dearest Marriage dan fandisk D.C. III** mengikuti patch aktif jika terjemahan tersedia. Berganti bahasa memperbarui judul tanpa mengubah berkas save. Judul Jepang tetap ditampilkan jika belum ada terjemahan. Perubahan ini mempertahankan aturan judul D.C. I dan seri D.C. II lainnya.
+- **D.C.4 Plus Harmony** membaca judul Save/Load dari katalog MES bahasa aktif, termasuk edit Anda. Buka ulang game setelah mengedit berkas MES. `scenario.ini` bersifat opsional. Aturan judul D.C.4 all-age tetap dipertahankan.
 - **Deteksi patch** mengenali folder `AdvData` di dalam paket patch Indonesia atau Inggris. Jika ada beberapa paket yang cocok, Arisa32 tidak memilihnya secara otomatis.
 - **Simpanan Remote Play lama** digabungkan saat pertama kali Anda membuka game atau mengelola berkas simpanannya. Jika beberapa bahasa memakai nomor slot yang sama, Arisa32 memilih progres terbaru di slot itu. Salinan asli tetap tersedia lewat **Kelola → Ekspor simpanan v0.8.9**.
 - **Cloud Save** menampilkan alasan jika proses masuk ke Google gagal atau izin Drive belum diberikan, beserta kode Google jika tersedia.
@@ -27,6 +28,8 @@ Untuk Remote Play, terjemahan judul skenario dibaca dari skrip MES patch. Patch 
 3. Di HP, pilih **Tambah game → Main dari PC**. Pindai QR atau ketik 16 angka dalam empat kotak. Pilih kartu **Remote Play** dan biarkan Bridge berjalan selama bermain.
 
 Selama tersambung, Anda bisa kembali ke pustaka dan membuka game lagi tanpa memindai ulang. Saat koneksi berakhir, kartu Remote Play hilang. Progres tetap tersimpan di ruang privat Arisa32 di HP, terpisah dari simpanan game lokal dan PC. Untuk game yang sudah ada di HP, Anda bisa bermain tanpa Bridge atau akun Google.
+
+Simpanan Remote Play terpisah per akun Google. Berganti akun atau memutus koneksi tidak menghapus progres akun sebelumnya. Cadangkan melalui **Ekspor ZIP**. Simpanan ini belum tersinkron otomatis ke Drive, dan menu Remote Play belum menyediakan tombol hapus save.
 
 - Pilih bahasa per game di **Kelola → Bahasa game**. Pilihan mengikuti edisi dan patch yang tersedia di PC.
 - Saat game disiapkan, bilah progres menunjukkan jumlah berkas dan folder yang diperiksa. Saat bermain, buka menu titik tiga untuk mengaktifkan atau menyembunyikan **Tampilkan ping** di kanan bawah.
