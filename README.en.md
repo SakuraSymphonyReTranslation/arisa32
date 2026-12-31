@@ -6,7 +6,7 @@
 
 Play **Da Capo** and **Dal Segno** on Android with your own game files. Once the files are on your phone, you can play offline without a PC or a Google account.
 
-[Download the Android APK](https://github.com/SakuraSymphonyReTranslation/arisa32/releases/latest) · [What's new in v0.8.9](docs/releases/v0.8.9/en.md) · [Version history](CHANGELOG.md)
+[Download the Android APK](https://github.com/SakuraSymphonyReTranslation/arisa32/releases/latest) · [v0.9.0 New Year Update](docs/releases/v0.9.0/en.md) · [Version history](CHANGELOG.md)
 
 ## Contents
 
@@ -21,16 +21,16 @@ Play **Da Capo** and **Dal Segno** on Android with your own game files. Once the
 
 You'll need Android 5.0 or later (ARM64 or ARMv7) and a legal copy of a supported game. Supply your own game files and any translation patches.
 
-1. Open **Assets** on the [releases page](https://github.com/SakuraSymphonyReTranslation/arisa32/releases/latest). Download and install **Arisa32-v0.8.9.apk**. The file ending in `-debug.apk` is for testing.
+1. Open **Assets** on the [releases page](https://github.com/SakuraSymphonyReTranslation/arisa32/releases/latest). Download and install **Arisa32-v0.9.0.apk**. The file ending in `-debug.apk` is for testing.
 2. Copy the entire game folder to your phone. If the game is already on a microSD card or a USB OTG drive, choose **External Storage** from the menu in the next step.
 3. Open Arisa32 and tap **+ Select Game Folder**. If you already have games in your library, tap **+ Add game**.
 4. Pick your game and edition, then tap **Choose folder (Document Picker / SAF)**. Open `AdvData` and grant Arisa32 access to that folder.
 5. When the game appears in your library, tap **Launch**.
 
 > [!IMPORTANT]
-> **Already on v0.8.9?** Download **Arisa32-v0.8.9.apk** again from the [release page](https://github.com/SakuraSymphonyReTranslation/arisa32/releases/tag/v0.8.9) and install it over the existing app. The version name and code are unchanged, so the app won’t offer this update automatically. The replacement APK fixes saves across languages and shows a message if Google sign-in fails.
+> **The 0.9.0 New Year Update** adds D.C. After Seasons, Cloud Save for Remote Play, PC save imports without manifests, and D.C.1 gallery and menu fixes. Read the [release notes](docs/releases/v0.9.0/en.md) for details and support limits.
 
-You can also update release v0.8.6 through v0.8.8 directly. If you're on v0.8.5 or earlier, or switching from debug to release, [back up your saves](#back-up-and-restore-saves) outside the app folder before uninstalling the old version.
+You can update official release v0.8.6 through v0.8.9 directly without uninstalling. If you're on v0.8.5 or earlier, or switching from debug to release, [back up your saves](#back-up-and-restore-saves) outside the app folder before uninstalling the old version.
 
 ## Supported games
 
@@ -45,7 +45,7 @@ Arisa32 recognizes 26 titles on your phone. Choose the edition you own so the ap
 | D.S. | Dal Segno (MangaGamer 18+, Steam 18+ or Steam All Ages), Dal Segno in Future (D.S. i.F.) |
 | Collab / Alt | C.D. Christmas Days \~Circus Disc Christmas Days\~, Circus Disk Christmas Days 2, T.P. Sakura \~Time Paladin Sakura\~ |
 
-Feature support varies by title. **D.C.4 Fortunate Departures** and **D.C.4 Sweet Harmony** use a different engine and are currently unsupported.
+Feature support varies by title. Catalog titles using the Generic Circus fallback do not have save validation equivalent to dedicated profiles. **D.C.4 Fortunate Departures** and **D.C.4 Sweet Harmony** use a different engine and are currently unsupported.
 
 ## Choose a game language
 
@@ -68,11 +68,12 @@ When a story choice or map appears, open the side menu and choose **Save**. On s
 
 - **Create a backup** with **Manage → Export saves**. Keep the ZIP outside the app folder. Include `.dat.arisa` files when available to preserve more of the scene.
 - **Restore a backup** with **Manage → Import saves** for the same game and edition.
-- **Cloud Save** is optional. Sign in with Google to back up your progress to Google Drive. See the [privacy policy](PRIVACY.md#english).
+- PC ZIPs without manifests can be recognized using the destination profile and supported native files. File counts changed by PC play follow the actual import contents. System-only data still requires a matching structure.
+- **Cloud Save** is optional and covers the local collection and Remote Play saves recorded for the active account. Moving a backup between them asks for approval. See the [privacy policy](PRIVACY.md#english).
 
 ## Play from PC
 
-Short on phone storage? [Arisa32 Bridge](https://github.com/SakuraSymphonyReTranslation/Arisa32-Bridge/blob/main/README.en.md) lets your phone read game files from Windows, Linux or macOS. The game runs on your phone. **Bridge requires Arisa32 on Android** and supports [23 game profiles](https://github.com/SakuraSymphonyReTranslation/Arisa32-Bridge/blob/main/README.en.md#supported-games).
+Short on phone storage? [Arisa32 Bridge](https://github.com/SakuraSymphonyReTranslation/Arisa32-Bridge/blob/main/README.en.md) lets your phone read game files from Windows, Linux or macOS. The game runs on your phone. **Bridge requires Arisa32 on Android**. See the [Bridge profile list](https://github.com/SakuraSymphonyReTranslation/Arisa32-Bridge/blob/main/README.en.md#supported-games). Android cannot yet accept Onsen Hen, Featuring Yun2!, Christmas Days 1 and 2, or T.P. Sakura as Remote Play profiles.
 
 1. Connect both devices to the same home network. Your PC can use Ethernet while your phone uses Wi-Fi.
 2. Sign in to **Cloud Save** on your phone. In Bridge, add your games and sign in with the same Google account.
@@ -82,6 +83,8 @@ Short on phone storage? [Arisa32 Bridge](https://github.com/SakuraSymphonyReTran
 The cards stay in your library after you exit a game while connected. If you disconnect, reconnect with the same account and game to access your saves again.
 
 **Where is my progress?** Arisa32 keeps Remote Play saves and quick saves in the app’s private storage on your phone, separate from local and PC saves. All languages share the same slots. While connected, use **Manage → Remote Play saves → Export ZIP** and save the file in **Downloads** before uninstalling the app or clearing its data.
+
+That menu also provides **Cloud Save** and **Delete saves on this phone**. **Sync all games** covers local and Remote Play saves recorded for the active account even while Bridge is disconnected.
 
 If you used the same slot in several languages in the first v0.8.9 release, Arisa32 picks the newest save for each slot. Use **Manage → Export v0.8.9 saves** to retrieve the originals by language. Back up your current progress before choosing **Restore ZIP**, which replaces matching slots and their previews.
 

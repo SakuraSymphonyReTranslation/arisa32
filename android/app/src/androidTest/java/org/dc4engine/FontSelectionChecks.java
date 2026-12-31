@@ -17,6 +17,7 @@ import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicReference;
+import org.dc4engine.profile.GameFonts;
 
 final class FontSelectionChecks {
     private final Instrumentation host;
@@ -48,22 +49,25 @@ final class FontSelectionChecks {
         ui(() -> { set("uiLanguage", "en"); invoke("persistLibrary"); });
         open(game);
         check(count("Pretendard JP Bold") == 1, "bundled and imported copies use one font option");
-        check(count("default.ttf") == 0, "legacy filename is replaced by the verified font name");
-        check(checked() == 2, "legacy selection maps to the bundled option");
+        check(count("default.ttf") == 1, "imported font remains available by its filename");
+        check(checked() == index("default.ttf"), "imported selection retains its own option");
         check(game.font.equals(legacy.getAbsolutePath()), "opening the picker does not migrate the selected path");
         ui(() -> dialog().getButton(AlertDialog.BUTTON_NEGATIVE).performClick());
         check(game.font.equals(legacy.getAbsolutePath()), "Cancel preserves the imported selection");
         open(game); select(2);
-        File bundled = new File(game.font);
-        check(bundled.getName().equals("PretendardJP-Bold.ttf"), "bundled selection persists its extracted path");
-        check(Arrays.equals(Files.readAllBytes(legacy.toPath()), Files.readAllBytes(bundled.toPath())),
+        String bundled = GameFonts.BUNDLED_PRETENDARD;
+        check(game.font.equals(bundled), "bundled selection persists its APK asset URI");
+        check(Arrays.equals(Files.readAllBytes(legacy.toPath()), activity.readAssetBytes("fonts/PretendardJP-Bold.ttf")),
                 "bundled bytes match the supplied font");
-        check(Typeface.createFromFile(bundled).isBold(), "Android reads the supplied Bold face");
+        check(Typeface.createFromAsset(activity.getAssets(), "fonts/PretendardJP-Bold.ttf").isBold(),
+                "Android reads the supplied Bold face directly from the APK");
+        check(!new File(fontDir, "bundled/PretendardJP-Bold.ttf").exists(), "bundled font is not duplicated on storage");
+        check(!new File(fontDir, "MSGOTHIC.TTC").exists(), "default font is not duplicated on storage");
         check(effective(game).equals(game.font), "engine configuration resolves the bundled selection");
         open(game); check(checked() == 2, "bundled choice survives reopening");
         host.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK); host.waitForIdleSync();
         GameLibrary restored = new GameLibrary(activity.getFilesDir());
-        check(restored.entries.get(0).font.equals(bundled.getAbsolutePath()), "font choice survives library reload");
+        check(restored.entries.get(0).font.equals(bundled), "font choice survives library reload");
         check(restored.entries.get(1).font.equals("SYSTEM_DEFAULT"), "another profile's choice is unchanged");
         open(game); select(1); check(effective(game).isEmpty(), "System default still resolves to no custom font");
         open(game); select(0); check(effective(game).endsWith("MSGOTHIC.TTC"), "game default still resolves to MS Gothic");
@@ -82,11 +86,13 @@ final class FontSelectionChecks {
             });
             open(game);
             focusWithKeyboard(2, language);
-            host.waitForIdleSync(); SystemClock.sleep(4000);
+            host.waitForIdleSync();
             ui(() -> {
                 ListView list = dialog().getListView();
                 check(list.hasFocus() && list.getSelectedItemPosition() == 2,
-                        "keyboard focus reaches the named font");
+                        "keyboard focus reaches the named font, selected=" + list.getSelectedItemPosition()
+                                + " focused=" + list.hasFocus() + " touchMode=" + list.isInTouchMode()
+                                + " language=" + language);
                 View row = list.getChildAt(2 - list.getFirstVisiblePosition());
                 check(row != null && row.getHeight() >= 44 * activity.getResources().getDisplayMetrics().density,
                         "bundled font has a visible 44dp target");
@@ -96,7 +102,7 @@ final class FontSelectionChecks {
             });
             screenshot(language + "-font-picker");
             host.sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER); host.waitForIdleSync();
-            check(game.font.equals(bundled.getAbsolutePath()), "keyboard selects the named font in " + language);
+            check(game.font.equals(bundled), "keyboard selects the named font in " + language);
         }
         check(legacy.isFile() && custom.isFile(), "font selection preserves all imported files");
         ui(() -> activity.finish());
@@ -153,7 +159,7 @@ final class FontSelectionChecks {
                 "keyboard focuses the font list in " + language);
         for (int index = 0; index < target; ++index) {
             host.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN); host.waitForIdleSync();
-            keys.append("Down ");
+            ui(() -> keys.append("Down, selected=").append(list.getSelectedItemPosition()).append('\n'));
         }
         Files.write(new File(output, language + "-keyboard.txt").toPath(),
                 (keys + "Enter\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));

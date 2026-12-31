@@ -37,15 +37,22 @@ final class CloudSavePackager {
         final String titleId;
         final String profileId;
         final String language;
+        final String origin;
         final long updatedAt;
         final String treeHash;
         final Map<String, FileMeta> files;
 
         Snapshot(String titleId, String profileId, String language, long updatedAt,
                  String treeHash, Map<String, FileMeta> files) {
+            this(titleId, profileId, language, updatedAt, treeHash, files, CloudSaveTarget.UNKNOWN);
+        }
+
+        Snapshot(String titleId, String profileId, String language, long updatedAt,
+                 String treeHash, Map<String, FileMeta> files, String origin) {
             this.titleId = titleId;
             this.profileId = profileId;
             this.language = language;
+            this.origin = CloudSaveTarget.normalizeOrigin(origin);
             this.updatedAt = updatedAt;
             this.treeHash = treeHash;
             this.files = files;
@@ -171,11 +178,18 @@ final class CloudSavePackager {
 
     static PackedArchive packEncrypted(File savesDir, String titleId, GameProfile profile,
                                        String language, int encryptionMode, char[] passphrase) throws IOException {
+        return packEncrypted(savesDir, titleId, profile, language, encryptionMode, passphrase, CloudSaveTarget.UNKNOWN);
+    }
+
+    static PackedArchive packEncrypted(File savesDir, String titleId, GameProfile profile,
+                                       String language, int encryptionMode, char[] passphrase, String origin) throws IOException {
         List<File> files = listSaveFiles(savesDir, profile);
         if (files.isEmpty()) {
             throw new IOException("No save files found in this game folder to upload.");
         }
-        Snapshot snapshot = scanLocal(savesDir, titleId, profile, language);
+        Snapshot scanned = scanLocal(savesDir, titleId, profile, language);
+        Snapshot snapshot = new Snapshot(scanned.titleId, scanned.profileId, scanned.language,
+                scanned.updatedAt, scanned.treeHash, scanned.files, origin);
         ByteArrayOutputStream zipBytes = new ByteArrayOutputStream(65536);
         try (ZipOutputStream zip = new ZipOutputStream(new BufferedOutputStream(zipBytes))) {
             zip.setLevel(Deflater.DEFAULT_COMPRESSION);
@@ -184,6 +198,7 @@ final class CloudSavePackager {
             props.setProperty("titleId", snapshot.titleId);
             props.setProperty("profileId", snapshot.profileId);
             props.setProperty("language", snapshot.language);
+            props.setProperty("origin", snapshot.origin);
             props.setProperty("updatedAt", Long.toString(snapshot.updatedAt));
             props.setProperty("treeHash", snapshot.treeHash);
             props.setProperty("fileCount", Integer.toString(snapshot.files.size()));
@@ -249,7 +264,7 @@ final class CloudSavePackager {
                 manifest.getProperty("language", "jp"),
                 parseLong(manifest.getProperty("updatedAt"), System.currentTimeMillis()),
                 treeHash,
-                metas);
+                metas, manifest.getProperty("origin", CloudSaveTarget.UNKNOWN));
         return new UnpackedArchive(snapshot, payloads);
     }
 
@@ -262,6 +277,10 @@ final class CloudSavePackager {
                                String expectedLanguage, boolean allowDifferentLanguage) throws IOException {
         if (remote == null) throw new IOException("Missing cloud save snapshot.");
         String expProfileId = expectedProfile != null ? expectedProfile.getId() : GenericCircusProfile.ID;
+        if (!expProfileId.equals(remote.profileId) && !GenericCircusProfile.ID.equals(expProfileId)
+                && !GenericCircusProfile.ID.equals(remote.profileId) && !remote.profileId.isEmpty()) {
+            throw new IOException("Cloud backup belongs to a different game profile (" + remote.profileId + ").");
+        }
         if (DalSegnoProfile.isFamily(expProfileId) || DalSegnoProfile.isFamily(remote.profileId)) {
             if (!expProfileId.equals(remote.profileId)) {
                 throw new IOException("Cloud backup belongs to a different Dal Segno edition.");
@@ -301,13 +320,22 @@ final class CloudSavePackager {
         return dest;
     }
 
+    static int deleteSafetyBackup(File filesDir, CloudSaveTarget target) {
+        File root = new File(filesDir, "cloud_backups");
+        String key = sanitizeKey(CloudSyncManager.backupKey(target));
+        int deleted = 0;
+        for (String suffix : new String[]{"-pre-sync-backup.zip", "-pre-sync-backup.tmp"}) {
+            File backup = new File(root, key + suffix);
+            if (backup.isFile() && backup.delete()) deleted++;
+        }
+        return deleted;
+    }
+
     static int applyUnpacked(UnpackedArchive archive, File savesDir, GameProfile profile,
                              boolean mergeReadLines) throws IOException {
         SaveArchive.recover(savesDir);
-        if (!savesDir.isDirectory() && !savesDir.mkdirs()) {
-            throw new IOException("Cannot create save folder: " + savesDir.getAbsolutePath());
-        }
-        int restored = 0;
+        Map<String, byte[]> payloads = new LinkedHashMap<>();
+        Map<String, Long> times = new HashMap<>();
         for (Map.Entry<String, byte[]> entry : archive.payloads.entrySet()) {
             String name = entry.getKey();
             if (!isCloudSaveFile(name, profile)) continue;
@@ -316,12 +344,11 @@ final class CloudSavePackager {
             if (mergeReadLines && "read-lines.txt".equalsIgnoreCase(name) && target.isFile()) {
                 data = mergeReadLinesBytes(readAllBytes(target), data);
             }
-            writeAtomic(target, data);
+            payloads.put(name, data);
             FileMeta meta = archive.snapshot.files.get(name);
-            if (meta != null && meta.modified > 0) target.setLastModified(meta.modified);
-            restored++;
+            if (meta != null && meta.modified > 0) times.put(name, meta.modified);
         }
-        return restored;
+        return SaveArchive.restorePayloads(payloads, times, savesDir, profile);
     }
 
     static byte[] mergeReadLinesBytes(byte[] localBytes, byte[] remoteBytes) {
@@ -355,24 +382,6 @@ final class CloudSavePackager {
 
     static String sanitizeKey(String raw) {
         return raw.replaceAll("[^a-zA-Z0-9._-]", "_");
-    }
-
-    private static void writeAtomic(File destination, byte[] data) throws IOException {
-        File tmp = File.createTempFile(".cloud-restore-", ".tmp", destination.getParentFile());
-        try {
-            try (FileOutputStream out = new FileOutputStream(tmp)) {
-                out.write(data);
-                out.getFD().sync();
-            }
-            if (destination.exists() && !destination.delete()) {
-                // On POSIX/Android rename overwrites atomically; on Windows delete first.
-            }
-            if (!tmp.renameTo(destination)) {
-                throw new IOException("Cannot write restored save: " + destination.getName());
-            }
-        } finally {
-            tmp.delete();
-        }
     }
 
     private static byte[] readAllBytes(File file) throws IOException {

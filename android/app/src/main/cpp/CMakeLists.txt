@@ -61,6 +61,9 @@ add_library(arisa32 SHARED
     arisa32_jni.cpp
 )
 
+# RelWithDebInfo adds -O2 after Gradle's flags, so set the size option on the target.
+target_compile_options(arisa32 PRIVATE -Os)
+
 target_include_directories(arisa32 PRIVATE
     ${DC4_CORE}/include
     ${DC4_ROOT}/third_party/miniz

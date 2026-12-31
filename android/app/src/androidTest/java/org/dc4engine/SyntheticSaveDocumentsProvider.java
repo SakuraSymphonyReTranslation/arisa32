@@ -188,7 +188,11 @@ public final class SyntheticSaveDocumentsProvider extends ContentProvider {
         Node e2eDc4 = addDir(e2e, "DC4_Sub");
         Node e2eGame = addDir(e2eDc4, "SaveGame");
         addFile(e2eGame, "DC402.dat", "e2e-dc4-savegame");
-        addFailing(e2eGame, "DC403.dat", Mode.MIDSTREAM_EIO);
+
+        Node rollback = root("activity_e2e_rollback");
+        addFile(rollback, "DC401.dat", "must-not-replace-first");
+        addFile(rollback, "DC402.dat", "must-not-replace-second");
+        addFailing(rollback, "DC403.dat", Mode.MIDSTREAM_EIO);
 
         Node fallback = root("direct_fallback");
         Node fbAdv = addDir(fallback, "AdvData");

@@ -6,6 +6,7 @@ Untuk catatan rilis resmi dua bahasa (**Bahasa Indonesia** dan **English**) yang
 
 | Versi | Berkas arsip | Bahasa Indonesia | English |
 | --- | --- | --- | --- |
+| v0.9.0 | [release_notes_v0.9.0.md](release_notes_v0.9.0.md) | [id.md](../releases/v0.9.0/id.md) | [en.md](../releases/v0.9.0/en.md) |
 | v0.8.9 | [release_notes_v0.8.9.md](release_notes_v0.8.9.md) | [id.md](../releases/v0.8.9/id.md) | [en.md](../releases/v0.8.9/en.md) |
 | v0.8.8 | [GitHub](https://github.com/SakuraSymphonyReTranslation/arisa32/releases/tag/v0.8.8) | [id.md](../releases/v0.8.8/id.md) | [en.md](../releases/v0.8.8/en.md) |
 | v0.8.7 | [GitHub](https://github.com/SakuraSymphonyReTranslation/arisa32/releases/tag/v0.8.7) | [id.md](../releases/v0.8.7/id.md) | [en.md](../releases/v0.8.7/en.md) |

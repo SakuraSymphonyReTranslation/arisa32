@@ -85,7 +85,6 @@ final class SaveArchive {
 
     static void write(OutputStream output, File saves, String game, String content,
                       boolean includeCompanions, Progress progress, GameProfile profile) throws IOException {
-        boolean dalSegno = profile != null && DalSegnoProfile.isFamily(profile.getId());
         boolean remote = GameLibrary.isRemoteId(game);
         recover(saves);
         File[] available = saves != null ? saves.listFiles() : null;
@@ -99,17 +98,7 @@ final class SaveArchive {
         files.sort(Comparator.comparing(File::getName));
 
         try (ZipOutputStream zip = new ZipOutputStream(new BufferedOutputStream(output))) {
-            Properties manifest = new Properties();
-            manifest.setProperty("format", FORMAT);
-            if (game != null) manifest.setProperty("game", game);
-            if (content != null) manifest.setProperty("content", content);
-            if (remote) manifest.setProperty("file_count", Integer.toString(files.size()));
-            if (profile != null && !GenericCircusProfile.ID.equals(profile.getId())) {
-                manifest.setProperty("profile", profile.getId());
-            }
-            if (dalSegno) manifest.setProperty("edition", profile.getId());
-            manifest.setProperty("arisa_companions", String.valueOf(includeCompanions));
-            manifest.setProperty("export_time", String.valueOf(System.currentTimeMillis()));
+            Properties manifest = createManifest(game, content, profile, includeCompanions, files.size());
             zip.putNextEntry(new ZipEntry("manifest.properties"));
             manifest.store(zip, "Arisa32 / ADV32 Save Archive");
             zip.closeEntry();
@@ -130,6 +119,24 @@ final class SaveArchive {
             }
         }
         if (progress != null) progress.update(null, files.size(), files.size());
+    }
+
+    private static Properties createManifest(String game, String content, GameProfile profile,
+                                             boolean includeCompanions, int count) {
+        Properties manifest = new Properties();
+        manifest.setProperty("format", FORMAT);
+        if (game != null) manifest.setProperty("game", game);
+        if (content != null) manifest.setProperty("content", content);
+        manifest.setProperty("file_count", Integer.toString(count));
+        if (profile != null && !GenericCircusProfile.ID.equals(profile.getId())) {
+            manifest.setProperty("profile", profile.getId());
+        }
+        if (profile != null && DalSegnoProfile.isFamily(profile.getId())) {
+            manifest.setProperty("edition", profile.getId());
+        }
+        manifest.setProperty("arisa_companions", String.valueOf(includeCompanions));
+        manifest.setProperty("export_time", String.valueOf(System.currentTimeMillis()));
+        return manifest;
     }
 
     static int read(InputStream input, File saves, String game, String content) throws IOException {
@@ -158,28 +165,55 @@ final class SaveArchive {
 
     static int readForProfile(InputStream input, File saves, String game, String content,
                               GameProfile profile) throws IOException {
-        try (SaveImport imported = new SaveImport(saves, profile);
-             ZipInputStream zip = new ZipInputStream(new BufferedInputStream(input))) {
-            Properties manifest = null;
+        try (SaveImport imported = new SaveImport(saves, profile)) {
             Set<String> seen = new HashSet<>();
-            ZipEntry entry;
-            while ((entry = zip.getNextEntry()) != null) {
-                if (entry.isDirectory()) continue;
-                String name = new File(entry.getName().replace('\\', '/')).getName();
-                if (name.equalsIgnoreCase("manifest.properties")) {
-                    if (manifest != null) throw new IOException("Duplicate save archive manifest.");
-                    manifest = readManifest(zip);
-                } else if (imported.accepts(name)) {
-                    if (!seen.add(name.toLowerCase(Locale.ROOT))) throw new IOException("Duplicate save: " + name);
-                    imported.storeFile(name, zip);
-                }
-                zip.closeEntry();
+            Properties manifest = readArchive(input, imported, seen);
+            if (manifest == null && imported.identifiesProfile()) {
+                manifest = createManifest(game, content, profile, true, imported.count);
             }
             checkRemoteBackup(manifest, game, content, profile.getId(), imported.count);
             boolean identified = matchesProfile(manifest, game, profile.getId());
             return imported.result("The archive contains no valid save files.", identified,
                     GameLibrary.isRemoteId(game) ? seen : Collections.emptySet());
         }
+    }
+
+    private static Properties readArchive(InputStream input, SaveImport imported, Set<String> seen) throws IOException {
+        File archive = File.createTempFile(".save-archive-", ".zip", imported.saves);
+        try (InputStream source = input) {
+            try (OutputStream output = new BufferedOutputStream(new FileOutputStream(archive))) {
+                copy(source, output, Long.MAX_VALUE);
+            }
+            // The central directory detects truncation even after the last complete save entry.
+            try (ZipFile complete = new ZipFile(archive);
+                 ZipInputStream zip = new ZipInputStream(new BufferedInputStream(new FileInputStream(archive)))) {
+                return readEntries(zip, imported, seen, complete.size());
+            }
+        } finally {
+            if (!archive.delete() && archive.exists()) throw new IOException("Cannot remove the staged save archive.");
+        }
+    }
+
+    private static Properties readEntries(ZipInputStream zip, SaveImport imported, Set<String> seen,
+                                          int expectedEntries) throws IOException {
+        Properties manifest = null;
+        int entries = 0;
+        ZipEntry entry;
+        while ((entry = zip.getNextEntry()) != null) {
+            entries++;
+            if (entry.isDirectory()) continue;
+            String name = new File(entry.getName().replace('\\', '/')).getName();
+            if (name.equalsIgnoreCase("manifest.properties")) {
+                if (manifest != null) throw new IOException("Duplicate save archive manifest.");
+                manifest = readManifest(zip);
+            } else if (imported.accepts(name)) {
+                if (!seen.add(name.toLowerCase(Locale.ROOT))) throw new IOException("Duplicate save: " + name);
+                imported.storeFile(name, zip);
+            }
+            zip.closeEntry();
+        }
+        if (entries != expectedEntries) throw new IOException("Incomplete save archive.");
+        return manifest;
     }
 
     private static void checkRemoteBackup(Properties manifest, String game, String content, String profile,
@@ -190,8 +224,7 @@ final class SaveArchive {
         }
         if (manifest == null || !FORMAT.equals(manifest.getProperty("format")) || count == 0
                 || !game.equals(manifest.getProperty("game")) || !profile.equals(manifest.getProperty("profile"))
-                || !game.equals(content) || !matchesRemoteContent(game, manifest.getProperty("content"))
-                || !Integer.toString(count).equals(manifest.getProperty("file_count"))) {
+                || !game.equals(content) || !matchesRemoteContent(game, manifest.getProperty("content"))) {
             throw new RemoteBackupMismatch(false);
         }
     }
@@ -283,7 +316,6 @@ final class SaveArchive {
 
     static int importTree(ContentResolver resolver, Uri treeUri, File directPath, File saves,
                           GameProfile profile) throws IOException {
-        if (profile != null && !DalSegnoProfile.isFamily(profile.getId())) profile = null;
         if (directPath != null && directPath.isDirectory()) {
             try {
                 return importDirectory(directPath, saves, profile);
@@ -423,6 +455,25 @@ final class SaveArchive {
         }
     }
 
+    static int restorePayloads(Map<String, byte[]> payloads, Map<String, Long> times, File destination,
+                               GameProfile profile) throws IOException {
+        Set<String> names = new HashSet<>();
+        try (SaveImport imported = new SaveImport(destination, profile)) {
+            for (Map.Entry<String, byte[]> entry : payloads.entrySet()) {
+                String name = entry.getKey();
+                if (!new File(name).getName().equals(name) || name.indexOf('\\') >= 0) {
+                    throw new IOException("Invalid cloud save filename.");
+                }
+                if (!imported.accepts(name)) continue;
+                if (!names.add(name.toLowerCase(Locale.ROOT))) throw new IOException("Duplicate cloud save filename.");
+                imported.storeFile(name, new ByteArrayInputStream(entry.getValue()));
+                Long modified = times.get(name);
+                if (modified != null && modified > 0) new File(imported.saves, name).setLastModified(modified);
+            }
+            return imported.result("No matching saves in the cloud backup.", true, names);
+        }
+    }
+
     private static final class SaveImport implements AutoCloseable {
         final File saves;
         private final File destination;
@@ -480,6 +531,21 @@ final class SaveArchive {
             }
         }
 
+        boolean identifiesProfile() throws IOException {
+            if (profile == null) return false;
+            if (matchedFilename) return true;
+            File[] staged = saves.listFiles();
+            if (staged == null) throw new IOException("Cannot read the staged saves.");
+            boolean compatible = false;
+            for (File file : staged) {
+                Set<String> candidates = GameProfileRegistry.nativeSystemProfileIds(file);
+                if (candidates.isEmpty()) continue;
+                if (!candidates.contains(profile.getId())) throw new SaveGameMismatch(file.getName(), false);
+                compatible = true;
+            }
+            return compatible;
+        }
+
         int result(String emptyMessage, boolean allowUnidentified) throws IOException {
             return result(emptyMessage, allowUnidentified, Collections.emptySet());
         }
@@ -488,7 +554,7 @@ final class SaveArchive {
             if (failure != null && (profile != null || count == 0)) throw failure;
             if (count == 0) throw new IOException(emptyMessage);
             if (profile == null) return count;
-            if (!allowUnidentified && !matchedFilename) {
+            if (!identifiesProfile() && !allowUnidentified) {
                 if (DalSegnoProfile.isBaseEdition(profile.getId())) {
                     throw new IOException("Cannot identify the Dal Segno edition. Include a native save from this edition.");
                 }

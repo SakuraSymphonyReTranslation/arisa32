@@ -46,7 +46,7 @@ struct Script {
 };
 // Tiny literal-only CRX fixture: RGB quadrants expose framing and stale layers
 // without depending on proprietary assets or another image library.
-void write_image(const fs::path& path, int width, int height) {
+void write_image(const fs::path& path, int width, int height, bool colored_rows = false) {
     std::vector<uint8_t> bytes{'C','R','X','G',0,0,0,0};
     auto word = [&](uint16_t value) { bytes.push_back(uint8_t(value)); bytes.push_back(uint8_t(value >> 8)); };
     word(uint16_t(width)); word(uint16_t(height)); word(1); word(0); word(0); word(0);
@@ -55,7 +55,7 @@ void write_image(const fs::path& path, int width, int height) {
     for (int y = 0; y < height; ++y) for (int x = 0; x < width; ++x) {
         const size_t at = size_t(y) * stride + x * 3;
         pixels[at] = uint8_t(y < height / 2 ? 40 : 240);
-        pixels[at + 1] = 50;
+        pixels[at + 1] = colored_rows ? uint8_t(y / 2) : 50;
         pixels[at + 2] = uint8_t(x < width / 2 ? 240 : 40);
     }
     for (size_t i = 0; i < pixels.size(); i += 8) {
@@ -3029,7 +3029,7 @@ void dcpc_replay_progress_regression(const fs::path& root) {
 
     std::vector<uint8_t> bundled(0x6D4);
     bundled[0x2D4 + 200] = 1;
-    write_file(saves / "system.dat", bundled);
+    write_file(game / "system.dat", bundled);
 
     std::vector<uint8_t> pc(0x6D4);
     pc[0xD4] = pc[0xD4 + 9] = 1;
@@ -3148,7 +3148,7 @@ void dcpc_route_clear_regression(const fs::path& root) {
     std::vector<uint8_t> bundled(0x6D4);
     std::fill_n(bundled.begin() + 0x70, 13, 1);
     bundled[0x70 + 58] = 1;
-    write_file(saves / "system.dat", bundled);
+    write_file(game / "system.dat", bundled);
     const auto check_routes = [](const dc4scene::SceneRunner& scene, int count) {
         for (uint16_t index = 0; index < 13; ++index)
             CHECK((scene.variable(100, index) != 0) == (index < count));
@@ -3252,6 +3252,49 @@ void dcpc_replay_page_regression(const fs::path& root) {
     scene.draw(-1);
     CHECK(red_at(197, 50) == 0);
     CHECK(red_at(203, 50) == 240);
+}
+
+void dc1_fandisk_replay_page_regression(const fs::path& root) {
+    for (uint16_t version : {dc4::kDcwsMesVersion, dc4::kDcsvMesVersion, dc4::kDcasMesVersion}) {
+        const auto data = root / std::to_string(version);
+        write_image(data / "GRP/system/numbers.crx", 32, 32);
+        const bool dcas = version == dc4::kDcasMesVersion;
+        Script menu;
+        menu.bytes = {1, 0, 0, 0, 2, 0, 0, 0, uint8_t(version), uint8_t(version >> 8)};
+        menu.string(dcas ? 0x31 : 0x34, "system/numbers");
+        const auto chip = [&](int x, int y) {
+            menu.words(dcas ? 0x53 : 0x56, x, y, 0, 0);
+            menu.words(dcas ? 0x52 : 0x55, 32, 32, 6, 1);
+        };
+        const auto pause = [&](char value) {
+            menu.bytes.insert(menu.bytes.end(), {0x0D, 1, 0});
+            menu.bytes.insert(menu.bytes.end(), {uint8_t(dcas ? 0x4C : 0x4F),
+                uint8_t(value - 0x20), 0, 0x07, 0, 0});
+        };
+        chip(30, 40);
+        chip(30, 80);
+        pause('1');
+        menu.bytes.insert(menu.bytes.end(), {0x17, 0, 0, 0x21, 0, 0});
+        chip(100, 40);
+        pause('2');
+        menu.bytes.insert(menu.bytes.end(), {0, 0, 0});
+        const auto path = data / "MES/mem_test.mes";
+        write_file(path, menu.bytes);
+        dc4scene::SceneRunner scene(data.string());
+        scene.set_animation_enabled(false);
+        CHECK(scene.load_ui_script(path.string()));
+        CHECK(scene.load_script(path.string()));
+        CHECK(scene.advance_to_next_text() && scene.current_line() == "1");
+        scene.draw(-1);
+        const auto red_at = [&](int x, int y) {
+            return scene.frame()[(y * dc4scene::kScreenW + x) * 4];
+        };
+        CHECK(red_at(197, 50) == 240 && red_at(197, 100) == 240);
+        CHECK(scene.advance_to_next_text() && scene.current_line() == "2");
+        scene.draw(-1);
+        CHECK(red_at(197, 50) == 0 && red_at(197, 100) == 0);
+        CHECK(red_at(282, 50) == 240);
+    }
 }
 
 void dcpc_native_choice_regression(const fs::path& root) {
@@ -3831,6 +3874,229 @@ void dcpc_config_panel_regression(const fs::path& root) {
     CHECK(scene.frame() == full);
 }
 
+bool dc1_has_config_control(const dc4scene::SceneRunner& scene, const std::string& target) {
+    for (int y = 0; y < dc4scene::kScreenH; y += 8) {
+        for (int x = 160; x < 1120; x += 8) {
+            const auto* hit = scene.hit_test(x, y);
+            if (hit && *hit == target) return true;
+        }
+    }
+    return false;
+}
+
+bool dc1_activate_config_control(dc4scene::SceneRunner& scene, const std::string& target) {
+    if (!dc1_has_config_control(scene, target) || !scene.jump_to_label(target)) return false;
+    scene.advance_to_next_text();
+    return scene.last_error().empty();
+}
+
+bool dc1_same_outside_popup(const std::vector<uint8_t>& before, const std::vector<uint8_t>& after,
+                           int popup_y) {
+    if (before.size() != after.size()) return false;
+    const int left = 520, right = 846;
+    const int top = int(std::lround(popup_y * 1.2));
+    const int bottom = int(std::lround((popup_y + 128) * 1.2));
+    for (int y = 0; y < dc4scene::kScreenH; ++y) {
+        for (int x = 0; x < dc4scene::kScreenW; ++x) {
+            if (x >= left && x < right && y >= top && y < bottom) continue;
+            const size_t at = (size_t(y) * dc4scene::kScreenW + x) * 4;
+            if (!std::equal(before.begin() + at, before.begin() + at + 4, after.begin() + at)) return false;
+        }
+    }
+    return true;
+}
+
+void dc1_check_config_confirmation(dc4scene::SceneRunner& scene, int synopsis_default,
+                                   int popup_y) {
+    CHECK(dc1_has_config_control(scene, "init"));
+    scene.set_variable(99, 7, 3);
+    scene.set_variable(99, 17, 1 - synopsis_default);
+    scene.set_variable(100, 0, 2);
+    scene.set_variable(97, 5, 1);
+    scene.set_variable(98, 5, 1);
+    CHECK(scene.jump_to_label("menu2"));
+    scene.advance_to_next_text();
+    scene.set_pointer(-1, -1, false);
+    scene.draw(-1);
+    const auto settings_frame = scene.frame();
+
+    CHECK(dc1_activate_config_control(scene, "init"));
+    CHECK(scene.waiting_for_time());
+    CHECK(dc1_has_config_control(scene, "init1"));
+    CHECK(dc1_has_config_control(scene, "menu2"));
+    CHECK(!dc1_has_config_control(scene, "init"));
+    CHECK(scene.variable(99, 7) == 3);
+    CHECK(scene.variable(99, 17) == 1 - synopsis_default);
+    scene.draw(-1);
+    CHECK(scene.frame() != settings_frame);
+    CHECK(dc1_same_outside_popup(settings_frame, scene.frame(), popup_y));
+    const int button_x = int(std::lround(500 * 1.2)) + 160;
+    const int yes_y = int(std::lround((popup_y + 64) * 1.2));
+    const int no_y = int(std::lround((popup_y + 104) * 1.2));
+    const auto* yes = scene.hit_test(button_x, yes_y);
+    const auto* no = scene.hit_test(button_x, no_y);
+    CHECK(yes && *yes == "init1");
+    CHECK(no && *no == "menu2");
+    CHECK(!scene.hit_test(544, int(std::lround((popup_y + 104) * 1.2))));
+    const auto normal = scene.frame();
+    scene.set_pointer(button_x, yes_y, false);
+    scene.draw(-1);
+    const auto hover = scene.frame();
+    CHECK(hover != normal);
+    scene.set_pointer(button_x, yes_y, true);
+    scene.draw(-1);
+    CHECK(scene.frame() != hover && scene.frame() != normal);
+    scene.set_pointer(-1, -1, false);
+    scene.draw(-1);
+    CHECK(scene.frame() == normal);
+    if (!dc1_has_config_control(scene, "init1")) return;
+
+    CHECK(dc1_activate_config_control(scene, "menu2"));
+    CHECK(dc1_has_config_control(scene, "init"));
+    CHECK(scene.variable(99, 7) == 3);
+    CHECK(scene.variable(99, 17) == 1 - synopsis_default);
+    scene.draw(-1);
+    CHECK(scene.frame() == settings_frame);
+
+    CHECK(dc1_activate_config_control(scene, "init"));
+    CHECK(scene.handle_dc2pc_back());
+    scene.advance_to_next_text();
+    CHECK(dc1_has_config_control(scene, "init"));
+    CHECK(scene.variable(99, 7) == 3);
+    scene.draw(-1);
+    CHECK(scene.frame() == settings_frame);
+    for (int i = 0; i < 3; ++i) {
+        CHECK(dc1_activate_config_control(scene, "init"));
+        scene.draw(-1);
+        CHECK(scene.frame() == normal);
+        CHECK(!scene.handle_slider_touch(0, 670, 96));
+        CHECK(scene.handle_dc2pc_back());
+        scene.advance_to_next_text();
+        scene.draw(-1);
+        CHECK(scene.frame() == settings_frame);
+    }
+
+    CHECK(dc1_activate_config_control(scene, "init"));
+    CHECK(dc1_activate_config_control(scene, "init1"));
+    CHECK(dc1_has_config_control(scene, "init"));
+    CHECK(scene.variable(99, 7) == 25);
+    CHECK(scene.variable(99, 17) == synopsis_default);
+    CHECK(scene.variable(100, 0) == 2);
+    CHECK(scene.variable(97, 5) == 1);
+    CHECK(scene.variable(98, 5) == 1);
+    CHECK(scene.last_error().empty());
+}
+
+void dc1_config_confirmation_regressions(const fs::path& root) {
+    struct Dialect {
+        const char* name;
+        uint16_t version;
+        uint8_t label, background, control, jump, yes, no, prompt, assign, position, chip;
+        int synopsis_default;
+    };
+    const Dialect dialects[] = {
+        {"DCPC", 0x2163, 0x32, 0x2E, 0x4F, 0x3B, 0x40, 0x41, 0x44, 0x58, 0x50, 0x52, 1},
+        {"DCWS", 0x656C, 0x38, 0x33, 0x52, 0x3D, 0x42, 0x43, 0x46, 0x5F, 0x53, 0x55, 0},
+        {"DCSV", 0x636C, 0x38, 0x33, 0x52, 0x3D, 0x42, 0x43, 0x46, 0x5F, 0x53, 0x55, 0},
+        {"DCAS", 0x4E69, 0x35, 0x30, 0x4F, 0x3A, 0x3F, 0x40, 0x43, 0x5C, 0x50, 0x52, 0},
+    };
+    for (const auto& dialect : dialects) {
+        const auto data = root / dialect.name;
+        write_image(data / "GRP/SYSTEM/config.crx", 64, 36);
+        write_image(data / "GRP/SYSTEM/conchip.crx", 32, 32);
+        write_image(data / "GRP/SYSTEM/messwin.crx", 576, 512, true);
+        const bool dcpc = dialect.version == 0x2163;
+        const int sheet = dcpc ? 4 : 11;
+        const int panel_y = (dialect.version == 0x656C || dialect.version == 0x4E69) ? 376 : 384;
+        Script ui;
+        ui.bytes = {0, 0, 0, 0, uint8_t(dialect.version), uint8_t(dialect.version >> 8)};
+        if (dcpc) {
+            ui.bytes.insert(ui.bytes.end(), {0x25, 0, 0});
+            ui.string(0x46, R"(system\messwin)");
+        } else {
+            ui.bytes.insert(ui.bytes.end(), {uint8_t(dialect.version == 0x4E69 ? 0x2A : 0x2D), 0});
+            const std::string path = R"(system\messwin)";
+            ui.bytes.insert(ui.bytes.end(), path.begin(), path.end());
+            ui.bytes.push_back(0);
+        }
+        ui.bytes.insert(ui.bytes.end(), {0x04, 1, 0, 0x17, 0, 0});
+        auto chip = [&](int x, int y, int sx, int sy, int w, int h, int state) {
+            ui.words(dialect.position, uint16_t(x), uint16_t(y), uint16_t(x - sx), uint16_t(y - sy));
+            ui.words(dialect.chip, uint16_t(w), uint16_t(h), uint16_t(sheet), uint16_t(state));
+        };
+        ui.words(dialect.control, 0, 0, 272, 128);
+        ui.string(dialect.jump, "");
+        chip(0, 0, 0, panel_y, 272, 128, dcpc ? 99 : 9);
+        if (dcpc || dialect.version == 0x636C) {
+            ui.words(dcpc ? 0x51 : 0x54, 8, 8, 135, dcpc ? 99 : 9);
+        } else chip(8, 8, 0, 0, 0, 0, 9);
+        for (int i = 0; i < 2; ++i) {
+            const int y = 48 + i * 40;
+            ui.words(dialect.control, 128, uint16_t(y), 272, uint16_t(y + 32));
+            ui.string(dialect.jump, i == 0 ? ":y" : ":n");
+            for (int state = 0; state < 3; ++state)
+                chip(128, y, 272 + 144 * i, panel_y + state * 32, 144, 32,
+                     state == 0 ? (dcpc ? 99 : 9) : state);
+        }
+        ui.bytes.insert(ui.bytes.end(), {0x17, 2, 0, 0x04, 2, 0, 0});
+        write_file(data / "MES/start.mes", ui.bytes);
+        Script option;
+        option.bytes = {0, 0, 0, 0, uint8_t(dialect.version), uint8_t(dialect.version >> 8)};
+        option.string(dialect.label, "menu2");
+        option.string(dialect.background, R"(system\config)");
+        option.string(uint8_t(dialect.background + 1), R"(system\conchip)");
+        option.words(dialect.control, 400, 64, 520, 96);
+        option.string(dialect.jump, "menu2");
+        option.words(dialect.position, 410, 500, 31, 99);
+        option.words(dialect.chip, 7, 0, 0, dcpc ? 5 : 20);
+        option.words(dialect.position, 410, 80, 410, 80);
+        option.words(dialect.chip, 24, 4, 1, dcpc ? 2 : 22);
+        option.words(dialect.position, 410, 76, 410, 76);
+        option.words(dialect.chip, 8, 16, 1, dcpc ? 6 : 23);
+        option.words(dialect.control, 560, 440, 712, 472);
+        option.string(dialect.jump, "init");
+        option.bytes.insert(option.bytes.end(), {0x0A, 0, 0});
+        option.string(dialect.label, "init");
+        option.string(dialect.yes, "init1");
+        option.string(dialect.no, "menu2");
+        if (!dcpc) option.words(dialect.version == 0x4E69 ? 0x54 : 0x57, 300, 280, 0, 0);
+        option.string(dialect.prompt, "Return Settings To Default?");
+        option.string(dialect.label, "init1");
+        option.words(dialect.assign, 99, 7, 25, 0);
+        option.words(dialect.assign, 99, 17, uint16_t(dialect.synopsis_default), 0);
+        option.string(dialect.jump, "menu2");
+        write_file(data / "MES/OPTION.mes", option.bytes);
+        dc4::configure_resources(data.string());
+        dc4scene::SceneRunner scene(data.string());
+        scene.set_animation_enabled(false);
+        CHECK(scene.load_ui_script((data / "MES/start.mes").string()));
+        CHECK(scene.load_script((data / "MES/OPTION.mes").string()));
+        scene.advance_to_next_text();
+        std::cout << "Config confirmation " << dialect.name << '\n';
+        dc1_check_config_confirmation(scene, dialect.synopsis_default, dcpc ? 200 : 280);
+    }
+    dc4::configure_resources("", "");
+}
+
+void dc1_game_config_confirmation(const fs::path& data, const std::string& overlay) {
+    dc4::configure_resources(data.string(), overlay);
+    dc4scene::SceneRunner scene(data.string());
+    scene.set_animation_enabled(false);
+    CHECK(scene.load_ui_script((data / "MES/start.mes").string()));
+    CHECK(scene.load_script((data / "MES/OPTION.mes").string()));
+    scene.advance_to_next_text();
+    dc4::MesFile option;
+    CHECK(option.load_file((data / "MES/OPTION.mes").string()));
+    if (option.dialect == dc4::MesDialect::DCWS && !dc1_has_config_control(scene, "init")) {
+        std::cout << "Winter Season OPTION.mes has no reset control\n";
+        dc4::configure_resources("", "");
+        return;
+    }
+    const bool dcpc = option.dialect == dc4::MesDialect::DCPC;
+    dc1_check_config_confirmation(scene, dcpc ? 1 : 0, dcpc ? 200 : 280);
+    dc4::configure_resources("", "");
+}
+
 void dcpc_game_startup(const fs::path& data, const std::string& overlay) {
     dc4::configure_resources(data.string(), overlay);
     dc4::set_language(overlay.empty() ? dc4::Language::Japanese : dc4::Language::Indonesian);
@@ -4345,6 +4611,12 @@ int main(int argc, char** argv) {
     try {
         const fs::path root = fs::current_path() / "scene-test-data" /
             std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+        if (argc > 1 && std::string(argv[1]) == "--dc1-config") {
+            dc1_config_confirmation_regressions(root / "dc1-config");
+            if (argc > 2) dc1_game_config_confirmation(argv[2], argc > 3 ? argv[3] : "");
+            std::cout << (failures ? "D.C. config confirmation FAILED\n" : "D.C. config confirmation passed\n");
+            return failures ? 1 : 0;
+        }
         if (argc > 2 && std::string(argv[1]) == "--dcpc-startup") {
             dcpc_game_startup(argv[2], argc > 3 ? argv[3] : "");
             std::cout << (failures ? "D.C.P.C. startup FAILED\n" : "D.C.P.C. startup passed\n");
@@ -4398,12 +4670,14 @@ int main(int argc, char** argv) {
         dcpc_replay_progress_regression(root / "dcpc-replay-progress");
         dcpc_route_clear_regression(root / "dcpc-route-clear");
         dcpc_replay_page_regression(root / "dcpc-replay-page");
+        dc1_fandisk_replay_page_regression(root / "dc1-fandisk-replay-pages");
         dcpc_native_choice_regression(root / "dcpc-native-choice");
         dcpc_map_save_regression(root / "dcpc-map");
         dcpc_dialogue_history_regression(root / "dcpc-dialogue-history");
         dcpc_title_transition_regression(root / "dcpc-title-transition");
         dcpc_petal_regression(root / "dcpc-petals");
         dcpc_config_panel_regression(root / "dcpc-config-panel");
+        dc1_config_confirmation_regressions(root / "dc1-config");
         dc1_fandisk_native_save_regressions(root / "dc1-fandisk-saves");
         sakuramusubi_text_regressions(root);
         if (const char* data = std::getenv("DC2DM_DATA")) dc2dm_game_regressions(data, root);

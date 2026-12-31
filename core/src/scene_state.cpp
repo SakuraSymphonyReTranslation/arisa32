@@ -39,6 +39,7 @@ constexpr char kDalSegnoProfileMagic[8] = {'A','R','I','S','A','D','S','\0'};
 constexpr size_t kDcpcSystemDataSize = 1748;
 constexpr size_t kDc1FdSystemDataSize = 0x714;
 constexpr size_t kDcasSystemDataSize = 0x724;
+constexpr size_t kDcasSystemClearCount = 13;
 constexpr size_t kDcpcSystemGivenNameOffset = 0x5C;
 constexpr size_t kDcpcSystemGivenNameFieldSize = 20;
 constexpr std::string_view kDcpcJapaneseGivenName = "\x8F\x83\x88\xEA";
@@ -1485,16 +1486,21 @@ bool SceneRunner::DcpcGalleryProgress::merge(const DcpcGalleryProgress& source) 
     merge_flags(cg, source.cg);
     merge_flags(replay, source.replay);
     merge_flags(routes, source.routes);
+    for (size_t i = 0; i < clears.size(); ++i) {
+        changed |= source.clears[i] > clears[i];
+        clears[i] = std::max(clears[i], source.clears[i]);
+    }
     return changed;
 }
 
-SceneRunner::DcpcGalleryProgress SceneRunner::read_dcpc_gallery_system(const std::string& path) {
+SceneRunner::DcpcGalleryProgress SceneRunner::read_dcpc_gallery_system(const std::string& path) const {
     DcpcGalleryProgress progress;
     std::vector<uint8_t> bytes;
     if (!read_bytes(path, &bytes)) return progress;
-    const bool is_dcpc = bytes.size() == kDcpcSystemDataSize;
-    const bool is_fd = bytes.size() == kDc1FdSystemDataSize;
-    const bool is_dcas = bytes.size() == kDcasSystemDataSize;
+    const bool is_dcpc = mes_.dialect == dc4::MesDialect::DCPC && bytes.size() == kDcpcSystemDataSize;
+    const bool is_fd = (mes_.dialect == dc4::MesDialect::DCWS || mes_.dialect == dc4::MesDialect::DCSV) &&
+        bytes.size() == kDc1FdSystemDataSize;
+    const bool is_dcas = mes_.dialect == dc4::MesDialect::DCAS && bytes.size() == kDcasSystemDataSize;
     if (!is_dcpc && !is_fd && !is_dcas) return progress;
     const size_t cg_count = is_fd ? kDc1FdSystemCgCount : progress.cg.size();
     const size_t replay_off = is_fd ? kDc1FdSystemReplayOffset : kDcpcSystemReplayOffset;
@@ -1509,6 +1515,15 @@ SceneRunner::DcpcGalleryProgress SceneRunner::read_dcpc_gallery_system(const std
     std::copy_n(bytes.begin() + replay_off, replay_count, progress.replay.begin());
     for (size_t i = 0; i < kDcpcReplayRouteIndices.size(); ++i)
         progress.routes[i] = bytes[kDcpcSystemRoutesOffset + kDcpcReplayRouteIndices[i]] != 0;
+    const size_t clear_count = is_dcpc ? 59 : is_dcas ? kDcasSystemClearCount
+        : is_fd && mes_.dialect == dc4::MesDialect::DCSV ? 25 : 0;
+    if (clear_count) {
+        for (size_t i = 0; i < kDcpcClearIndices.size(); ++i) {
+            const auto index = kDcpcClearIndices[i];
+            if (index < clear_count && dcpc_tracks_clear(index))
+                progress.clears[i] = bytes[kDcpcSystemRoutesOffset + index];
+        }
+    }
     return progress;
 }
 
@@ -4040,8 +4055,10 @@ bool SceneRunner::update_dcpc_clear_save(const std::filesystem::path& path) {
     std::vector<uint8_t> record, snapshot;
     if (!read_bytes(path.u8string(), &record)) return false;
     std::filesystem::path companion_path;
-    if (dcpc_native_record(record)) {
-        if (record[kDcpcNativeVariables + 9 * 100 + 7] != 0) return false;
+    const bool fandisk = dc1_fandisk_native_record(record);
+    if (dcpc_native_record(record) || fandisk) {
+        const size_t variables = fandisk ? 0xFF0 : kDcpcNativeVariables;
+        if (record[variables + 9 * 100 + 7] != 0) return false;
         companion_path = dc4::save_named_target(path.parent_path(), path.filename().u8string() + ".arisa");
         std::vector<uint8_t> companion;
         if (!read_bytes(companion_path.u8string(), &companion) || !unpack_pc_companion(record, companion, &snapshot)) {
@@ -4050,8 +4067,9 @@ bool SceneRunner::update_dcpc_clear_save(const std::filesystem::path& path) {
             checkpoint.dcpc_native_given_name_ = dcpc_inherited_given_name();
             checkpoint.dcpc_native_given_name_loaded_ = true;
             checkpoint.dcpc_given_name_override_ = dcpc_given_name_override_;
-            if (!checkpoint.restore_dcpc_pc_save(record, nullptr) || !checkpoint.capture_state(&snapshot, nullptr))
-                return false;
+            const bool restored = fandisk ? checkpoint.restore_dc1_fandisk_pc_save(record, nullptr)
+                : checkpoint.restore_dcpc_pc_save(record, nullptr);
+            if (!restored || !checkpoint.capture_state(&snapshot, nullptr)) return false;
         }
     } else {
         snapshot = std::move(record);
@@ -4071,6 +4089,7 @@ bool SceneRunner::update_dcpc_clear_save(const std::filesystem::path& path) {
 
         bool changed = false;
         for (size_t i = 0; i < kDcpcClearIndices.size(); ++i) {
+            if (!dcpc_tracks_clear(kDcpcClearIndices[i])) continue;
             const int earned = dcpc_gallery_progress_.clears[i];
             if (earned == 0) continue;
             auto& saved = vm.variables[{100, kDcpcClearIndices[i]}];
@@ -4272,15 +4291,15 @@ bool SceneRunner::load_dcpc_gallery_progress(const std::string& directory, std::
     const char* auto_slot = mes_.dialect == dc4::MesDialect::DCWS ? "dcws00.dat"
         : mes_.dialect == dc4::MesDialect::DCSV ? "dcsv00.dat"
         : mes_.dialect == dc4::MesDialect::DCAS ? "dcas00.dat" : "dcpc00.dat";
-    const auto native_flags = [&](const std::string& dir) {
+    const auto native_flags = [&](const std::string& dir, bool active_saves) {
         auto progress = read_dcpc_gallery_system(dc4::resolve_original_asset(dir, native_sys));
-        if (is_fd) dcpc_gallery_progress_.merge(progress);
+        if (is_fd || active_saves) dcpc_gallery_progress_.merge(progress);
         else dcpc_legacy_gallery_flags_.merge(progress);
     };
     dcpc_legacy_gallery_flags_ = {};
-    native_flags(root.u8string());
-    native_flags(data_);
-    native_flags(directory);
+    native_flags(root.u8string(), false);
+    native_flags(data_, false);
+    native_flags(directory, true);
 
     std::error_code ec;
     const auto saves = std::filesystem::u8path(directory);
@@ -4317,7 +4336,7 @@ bool SceneRunner::load_dcpc_gallery_progress(const std::string& directory, std::
                 const auto [bank, index] = key;
                 if (value == 1 && (bank == 97 || bank == 98)) vm_.write_variable(bank, index, 1);
                 if (bank != 100 || value <= 0 || value > 255) continue;
-                if (std::find(kDcpcClearIndices.begin(), kDcpcClearIndices.end(), index) != kDcpcClearIndices.end())
+                if (dcpc_tracks_clear(index))
                     vm_.write_variable(bank, index, std::max(value, vm_.read_variable(bank, index)));
                 if (std::find(kDcpcReplayRouteIndices.begin(), kDcpcReplayRouteIndices.end(), index) != kDcpcReplayRouteIndices.end())
                     vm_.write_variable(bank, index, 1);

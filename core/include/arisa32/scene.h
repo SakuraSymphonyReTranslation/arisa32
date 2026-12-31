@@ -771,6 +771,7 @@ private:
                                      int icon = -1, const dc4::MesCommand* autosave = nullptr);
     bool restore_dc1_fandisk_pc_save(const std::vector<uint8_t>& bytes, std::string* error);
     void set_dcpc_story_date(bool use_script_date);
+    void set_dcas_calendar_season();
     void track_dcpc_checkpoint(const dc4::MesCommand& marker);
     void stage_dcpc_autosave(const dc4::MesCommand& marker);
     void write_dcpc_autosave();
@@ -781,6 +782,7 @@ private:
     bool dispatch_dcpc_command(const dc4::MesCommand& c);
     bool dispatch_dc1_fandisk_command(const dc4::MesCommand& c);
     std::u16string format_dc1_caption(const std::string& raw, bool* small_font) const;
+    void load_dc1_confirm_controls(dc4::MesStream& stream);
     void open_dc1_confirm_prompt(const std::string& raw_prompt);
     void draw_dc1_confirm_prompt();
     uint16_t dcpc_system_voice_index() const {
@@ -793,7 +795,14 @@ private:
         return kDcpcLastSystemVoice;
     }
     static constexpr std::array<uint16_t, 3> kDcpcReplayRouteIndices{26, 31, 32};
-    static constexpr std::array<uint16_t, 14> kDcpcClearIndices{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 58};
+    static constexpr std::array<uint16_t, 26> kDcpcClearIndices{
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+        13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 58
+    };
+    bool dcpc_tracks_clear(uint16_t index) const {
+        return index <= 12 || index == 58 ||
+            (mes_.dialect == dc4::MesDialect::DCSV && index >= 13 && index <= 24);
+    }
     struct DcpcGalleryProgress {
         std::array<uint8_t, 512> cg{};
         std::array<uint8_t, dc4::kDcpcReplayFlagCount> replay{};
@@ -816,7 +825,7 @@ private:
     bool update_dcpc_clear_save(const std::filesystem::path& path);
     void merge_dcpc_gallery_progress();
     void clear_dcpc_legacy_gallery_flags(dc4::MesVmSnapshot& vm) const;
-    static DcpcGalleryProgress read_dcpc_gallery_system(const std::string& path);
+    DcpcGalleryProgress read_dcpc_gallery_system(const std::string& path) const;
     void set_dcpc_petals(int mode, int density);
     bool dcpc_petals_visible() const;
     void update_dcpc_petals(uint32_t elapsed_ms);
@@ -1096,6 +1105,8 @@ private:
         std::string yes_label, no_label;
         std::u16string prompt;
     } dc1_confirm_;
+    std::vector<UiButton> dc1_confirm_controls_;
+    int dc1_confirm_text_x_ = 8, dc1_confirm_text_y_ = 8;
     bool dcpc_gallery_script_ = false;
     bool dcpc_gallery_active_ = false;
     uint32_t dcpc_gallery_revision_ = 0, dcpc_gallery_image_revision_ = 0;

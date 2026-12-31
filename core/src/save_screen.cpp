@@ -243,14 +243,15 @@ std::u16string dc2dm_timestamp(const std::u16string& text) {
 
 bool SaveScreen::load(const std::string& data_dir, std::string* error) {
     cancel_confirm();confirm_enabled_=true;
-    const bool dcpc_game = dc4::is_dcpc_game(data_dir) || dc4::is_dcsv_game(data_dir) ||
-                           dc4::is_dcas_game(data_dir);
+    const bool dcas_game = dc4::is_dcas_game(data_dir);
+    const bool dcpc_game = dc4::is_dcpc_game(data_dir) || dc4::is_dcsv_game(data_dir) || dcas_game;
     const bool dcws_game = dc4::is_dcws_game(data_dir);
     confirm_dialog_.load(data_dir);
     confirm_dialog_.set_language(language_);
     loaded_ = false;
     dcpc_ = false;
     dcws_ = false;
+    dcas_ = false;
     save_back_ = {};
     load_back_ = {};
     save_back_later_ = {};
@@ -301,6 +302,7 @@ bool SaveScreen::load(const std::string& data_dir, std::string* error) {
             !read_crx(data_dir, "savechip.CRX", 696, 455, &chip_, error) ||
             !read_crx(data_dir, "saveicon.CRX", 448, 400, &system_goto_, error)) return false;
         dcpc_ = loaded_ = true;
+        dcas_ = dcas_game;
         page_ = std::clamp(page_, 0, page_count() - 1);
         return true;
     }
@@ -1156,8 +1158,9 @@ void SaveScreen::draw_dcpc(const std::vector<SaveSlot>& slots, int mx, int my, b
         } else {
             blit(chip_, 0, highlight ? kDcpcSlotH : 0, kDcpcSlotW, kDcpcSlotH, kDcpcSlotX, y, frame);
         }
+        if (special && !dcws_ && (dcas_ || (slot && slot->occupied)))
+            text(row == 0 ? u"自動" : u"最新", 481, y + 8, 48, 25, dcas_ ? 0 : 0x14515B);
         if (!slot || !slot->occupied) continue;
-        if (special && !dcws_) text(row == 0 ? u"自動" : u"最新", 481, y + 8, 48, 25, 0x14515B);
         const int icon = slot->character_icon;
         if (dcws_ && !special && icon >= 0 && icon <= 16) {
             blit(chip_, 288 + (icon % 6) * 64, 144 + (icon / 6) * 64,
@@ -1184,6 +1187,12 @@ void SaveScreen::draw_dcpc(const std::vector<SaveSlot>& slots, int mx, int my, b
                         strip_zero(stamp[8], stamp[9]) + u"日 " +
                         strip_zero(stamp[11], stamp[12]) + u"時" +
                         strip_zero(stamp[14], stamp[15]) + u"分";
+            } else if (dcas_) {
+                // DCAS.exe 0x442F10 formats timestamps as 【%4d%2d/%2d %02d:%02d】.
+                std::u16string mmdd = stamp.substr(5, 11);
+                if (mmdd[0] == u'0') mmdd[0] = u' ';
+                if (mmdd[3] == u'0') mmdd[3] = u' ';
+                stamp = u"【" + stamp.substr(0, 4) + mmdd + u"】";
             } else {
                 stamp = stamp.substr(5, 11);
                 if (stamp[0] == u'0') stamp[0] = u' ';
@@ -1192,6 +1201,7 @@ void SaveScreen::draw_dcpc(const std::vector<SaveSlot>& slots, int mx, int my, b
             }
         }
         if (dcws_) text(stamp, 546, y + 46, 208, 17);
+        else if (dcas_) text(stamp, 542, y + 39, 208, 24);
         else text(stamp, 582, y + 40, 157, 22);
     }
     const int hovered_button = modal ? -1 : dcpc_page_button_at(nx, ny);

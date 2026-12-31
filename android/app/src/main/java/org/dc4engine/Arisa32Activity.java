@@ -114,6 +114,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     private static native void dc4SetDiagLogPath(String path);
     private native boolean dc4Init(String dataDir);
     private native void dc4Quit();
+    private native void dc4RelocateSaveDirectory(String saveDir);
     private native boolean dc4ReplayFailed();
     private static native String dc4MigrateDcpcSaves(String dataDir, String saveDir, String internalDir);
     private native void dc4Configure(String saveDir, String overlayDir, String textEncoding, String fontPath, String language);
@@ -477,9 +478,19 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
 
     private File savesDir(GameLibrary.Entry game, String language) throws IOException {
         if (game == null) return new File(getFilesDir(), "saves");
+        if (initialized && selected != null && game.id.equals(selected.id)
+                && language.equals(selected.language) && activeSaveDir != null) return activeSaveDir;
+        try (SaveFileAccess.Lease ignored = SaveFileAccess.acquireForPausedGame(
+                privateSaveRoot(game), initialized ? null : this)) {
+            return resolveSavesDir(game, language);
+        }
+    }
+
+    private File resolveSavesDir(GameLibrary.Entry game, String language) throws IOException {
         File internalDir = SharedSaves.prepare(privateSaveRoot(game), game.profile());
         if (game.remote) return internalDir;
         File gamePath = gamePath(game);
+        if (GameLibrary.probeDir(gamePath) == null) return internalDir;
         if (usesDcpcSaveData(game)) {
             File target = GameSaveDirectory.dcpcSaveDirectory(gamePath);
             SaveArchive.recover(target);
@@ -729,9 +740,11 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
             }
             @Override public String displayTitle(GameLibrary.Entry game) { return Arisa32Activity.this.displayTitle(game); }
             @Override public List<GameLibrary.Entry> libraryEntries() {
-                return library != null ? library.entries : Collections.emptyList();
+                return library != null ? library.visibleEntries() : Collections.emptyList();
             }
-            @Override public AlertDialog.Builder dialog() { return Arisa32Activity.this.dialog(); }
+            @Override public AlertDialog.Builder dialog() {
+                return new ArisaUi.DialogBuilder(Arisa32Activity.this, dialog -> settingsDialog = dialog);
+            }
             @Override public void showSheet(String title, LinearLayout body) {
                 if (settingsDialog != null) settingsDialog.dismiss();
                 sheet(title, body);
@@ -739,6 +752,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
             @Override public void dismissSettings() {
                 if (settingsDialog != null) { settingsDialog.dismiss(); settingsDialog = null; }
             }
+            @Override public void trackDialog(AlertDialog dialog) { settingsDialog = dialog; }
         });
         retainSession = preferences.getBoolean("retainSession", true);
         showFps = preferences.getBoolean("showFps", true);
@@ -1214,10 +1228,18 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     // native lifecycle access happens only before start or after a full join.
     private void startRendering() {
         if (!resumed || inLibrary || ioBusy || selected == null || !surfaceReady || renderThread != null || initializationFailed) return;
+        if (!selected.remote && GameLibrary.probeDir(gamePath(selected)) == null) {
+            leaveGame(true);
+            notifyUser(tr("Game files are unavailable. Your saves remain in Arisa32. Add the game folder again to play.",
+                    "Berkas game tidak tersedia. Simpanan tetap disimpan di Arisa32. Tambahkan kembali folder game untuk bermain.",
+                    "ゲームデータを読み取れません。セーブはArisa32に保持されています。ゲームフォルダーを再追加してください。"));
+            return;
+        }
         if (!initialized) {
             dataDir = selected.path;
             try {
                 activeSaveDir = savesDir(selected, selected.language);
+                if (!SaveFileAccess.beginGame(this, activeSaveDir, privateSaveRoot(selected))) throw new SaveFileAccess.BusyException();
                 SaveArchive.recover(activeSaveDir);
                 activeSaveDir.mkdirs();
                 pauseCheckpoint = checkpointFile(selected, activeSaveDir).getAbsolutePath();
@@ -1234,6 +1256,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                 Log.e(TAG, "Could not prepare saves for " + dataDir, error);
             }
             if (!initialized) {
+                SaveFileAccess.endGame(this);
                 initializationFailed = true;
                 Log.e(TAG, "dc4Init failed: " + dataDir);
                 if (selected.remote) {
@@ -1455,7 +1478,30 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         menuCommands.clear();
         activePointerId = -1;
         updateGalleryBack(false);
-        if (initialized) notifyUser(dc4SetPaused(true, saveCheckpoint && retainSession ? pauseCheckpoint : ""));
+        if (initialized) {
+            preserveSavesWhenGameMissing();
+            notifyUser(dc4SetPaused(true, saveCheckpoint && retainSession ? pauseCheckpoint : ""));
+        }
+    }
+
+    private void preserveSavesWhenGameMissing() {
+        if (selected == null || selected.remote || activeSaveDir == null
+                || GameLibrary.probeDir(gamePath(selected)) != null) return;
+        try (SaveFileAccess.Lease ignored = SaveFileAccess.acquireForPausedGame(privateSaveRoot(selected), this)) {
+            File fallback = SharedSaves.prepare(privateSaveRoot(selected), selected.profile());
+            if (!fallback.equals(activeSaveDir) && activeSaveDir.isDirectory()) {
+                SharedSaves.migrateMissing(activeSaveDir, fallback, selected.profile());
+            }
+            dc4RelocateSaveDirectory(fallback.getAbsolutePath());
+            activeSaveDir = fallback;
+            pauseCheckpoint = internalCheckpoint(selected).getAbsolutePath();
+            SaveFileAccess.beginGame(this, fallback, privateSaveRoot(selected));
+        } catch (IOException error) {
+            Log.e(TAG, "Could not preserve saves after game folder disappeared", error);
+            dc4RelocateSaveDirectory("");
+            pauseCheckpoint = "";
+            notifyUser(error.getMessage());
+        }
     }
 
     // ------------------------------------------------------------------ input
@@ -1955,6 +2001,10 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         scriptTitles.clear();
         jpToIdTitles.clear();
         String profileId = game.profile().getId();
+        if ("dcas".equals(profileId)) {
+            loadBundledScenarioTitles(profileId);
+            return;
+        }
         if (usesBundledOriginalTitles(profileId)) {
             loadLocalizedScenarioTitles(game, lang, overlay, encoding, script);
             return;
@@ -3222,7 +3272,10 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     }
     private void persistGameSettings(GameLibrary.Entry game) {
         if (!game.remote) persistLibrary();
-        else if (library.pcIndex(game) >= 0) BridgePreferences.save(this, game);
+        else if (library.pcIndex(game) >= 0) {
+            BridgePreferences.save(this, game);
+            if (cloudSaveUi != null) cloudSaveUi.rememberRemoteGames(Collections.singletonList(game));
+        }
     }
     void showBridge() {
         if (destroyed || !inLibrary || ioBusy || initialized || renderThread != null) return;
@@ -3252,6 +3305,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         if (destroyed || bridge != source) { source.close(); return; }
         for (GameLibrary.Entry game : games) BridgePreferences.restore(this, game);
         library.connectPc(games);
+        if (cloudSaveUi != null) cloudSaveUi.rememberRemoteGames(games);
         Log.i("Arisa32Bridge", "Connected to PC, remote games=" + games.size());
         refreshRemoteLibrary();
     }
@@ -3337,6 +3391,18 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         }
         if (initialized || renderThread != null) leaveGame(false);
         Runnable proceed = () -> {
+            try {
+                if (!SaveFileAccess.beginGame(this, savesDir(game, game.language), privateSaveRoot(game))) {
+                    notifyUser(tr("Wait for the save operation to finish, then launch again.",
+                            "Tunggu proses simpanan selesai, lalu buka game kembali.",
+                            "セーブ処理が完了してから、もう一度起動してください。"));
+                    if (game.remote && bridge != null) bridge.returnGame();
+                    return;
+                }
+            } catch (IOException error) {
+                notifyUser(error.getMessage());
+                return;
+            }
             // Emulate Japanese system environment (Locale Emulator)
             Locale.setDefault(Locale.JAPAN);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -3349,20 +3415,21 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
             lastLineSerial = -1; wasEnded = wasRevealed = choiceNotified = false; pickerLatestFile = pickerLatestCopy = null;
             createGameSurface();
         };
-        if (!game.remote && cloudSaveUi != null) cloudSaveUi.checkBeforeLaunch(game, proceed);
+        if (cloudSaveUi != null) cloudSaveUi.checkBeforeLaunch(game, proceed);
         else proceed.run();
     }
     private void leaveGame(boolean show) {
         final GameLibrary.Entry closingGame = selected;
-        final File closingSaves = activeSaveDir;
         quitAfterMenuVoice = false;
         if (navigation != null) { navigation.dispose(); navigation = null; }
         if (bridge != null && closingGame != null && closingGame.remote) bridge.endPlayback();
         stopRendering(!isDcpc());
+        final File closingSaves = activeSaveDir;
         restorePausedSession = false;
         preferences.edit().remove("pausedGame").remove("pausedLanguage").apply();
         if (pauseCheckpoint != null) new File(pauseCheckpoint).delete();
         if (initialized) dc4Quit();
+        SaveFileAccess.endGame(this);
         if (closingGame != null && closingGame.remote) {
             if (bridge != null) bridge.returnGame();
             selected = null;
@@ -3375,7 +3442,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         if (surface != null) { surface.setVisibility(View.GONE); surface = null; }
         if (gameLayout != null) { gameLayout.removeAllViews(); gameLayout = null; }
         if (show) showLibrary();
-        if (show && cloudSaveUi != null && closingGame != null && !closingGame.remote && closingSaves != null) {
+        if (cloudSaveUi != null && closingGame != null && closingSaves != null && (show || closingGame.remote)) {
             cloudSaveUi.onGameClosed(closingGame, closingSaves);
         }
     }
@@ -3868,8 +3935,14 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         });
     }
 
-    private int deleteLocalSavesForGame(GameLibrary.Entry game) {
+    private int deleteLocalSavesForGame(GameLibrary.Entry game) throws IOException {
         if (game == null || game.remote) return 0;
+        try (SaveFileAccess.Lease ignored = SaveFileAccess.acquireForPausedGame(privateSaveRoot(game), this)) {
+            return deleteLocalSavesForGameLocked(game);
+        }
+    }
+
+    private int deleteLocalSavesForGameLocked(GameLibrary.Entry game) throws IOException {
         GameProfile profile = game.profile();
         HashSet<String> cleanedDirs = new HashSet<>();
         int deleted = 0;
@@ -3880,6 +3953,10 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
             try {
                 File activeDir = savesDir(game, lang);
                 deleted += cleanSaveDirOnce(activeDir, profile, cleanedDirs);
+                CloudSaveTarget target = new CloudSaveTarget(game.id, activeDir,
+                        game.gameTitle != null ? game.gameTitle.id : profile.getId(), profile, lang);
+                deleted += CloudSavePackager.deleteSafetyBackup(getFilesDir(), target);
+                if (cloudSaveUi != null) cloudSaveUi.manager().clearSyncStateFor(target);
             } catch (IOException ignored) { }
             File pause = new File(getFilesDir(), "games/" + game.id + "/pause-" + lang + ".dc4save");
             if (pause.isFile() && pause.delete()) deleted++;
@@ -3895,17 +3972,17 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
             preferences.edit().remove("pausedGame").remove("pausedLanguage").apply();
         }
         String titleId = game.gameTitle != null ? game.gameTitle.id : profile.getId();
-        deleteCloudBackupFilesForPrefix(titleId);
+        deleteLegacyCloudBackupFiles(titleId);
         if (cloudSaveUi != null) {
             for (String lang : langs) {
-                cloudSaveUi.manager().clearSyncStateFor(titleId, profile.getId(), lang);
-                cloudSaveUi.manager().removePending(game.id, lang);
+                cloudSaveUi.manager().clearSyncStateFor(new CloudSaveTarget(game.id,
+                        SharedSaves.directory(privateSaveRoot(game)), titleId, profile, lang));
             }
         }
         return deleted;
     }
 
-    private int deleteAllLocalSavesOnDevice() {
+    private int deleteAllLocalSavesOnDevice() throws IOException {
         int deleted = 0;
         if (library != null) {
             for (GameLibrary.Entry game : new ArrayList<>(library.entries)) {
@@ -3935,32 +4012,31 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
                 }
             }
         }
-        File cloudBackups = new File(getFilesDir(), "cloud_backups");
-        if (cloudBackups.isDirectory()) SaveArchive.removeTree(cloudBackups);
-        preferences.edit().remove("pausedGame").remove("pausedLanguage").apply();
-        if (cloudSaveUi != null) {
-            cloudSaveUi.manager().clearPendingQueue();
-            cloudSaveUi.manager().clearAllSyncStateForCurrentAccount();
+        if (!GameLibrary.isRemoteId(preferences.getString("pausedGame", ""))) {
+            preferences.edit().remove("pausedGame").remove("pausedLanguage").apply();
         }
         return deleted;
     }
 
-    private int cleanSaveDirOnce(File dir, GameProfile profile, HashSet<String> seen) {
+    private int cleanSaveDirOnce(File dir, GameProfile profile, HashSet<String> seen) throws IOException {
         if (dir == null || !dir.isDirectory()) return 0;
         String key;
         try { key = dir.getCanonicalPath(); } catch (IOException e) { key = dir.getAbsolutePath(); }
         if (!seen.add(key)) return 0;
-        return CloudSavePackager.deleteLocalSaveFiles(dir, profile);
+        try (SaveFileAccess.Lease ignored = SaveFileAccess.acquireForPausedGame(dir, this)) {
+            return CloudSavePackager.deleteLocalSaveFiles(dir, profile);
+        }
     }
 
-    private void deleteCloudBackupFilesForPrefix(String titleId) {
+    private void deleteLegacyCloudBackupFiles(String titleId) {
         if (titleId == null || titleId.isEmpty()) return;
-        File backupRoot = new File(getFilesDir(), "cloud_backups");
-        File[] files = backupRoot.isDirectory() ? backupRoot.listFiles() : null;
-        if (files == null) return;
-        String prefix = CloudSavePackager.sanitizeKey(titleId) + "_";
-        for (File f : files) {
-            if (f.isFile() && f.getName().startsWith(prefix)) f.delete();
+        File root = new File(getFilesDir(), "cloud_backups");
+        for (String language : new String[]{"jp", "en", "id"}) {
+            String key = CloudSavePackager.sanitizeKey(titleId + "_" + language);
+            for (String suffix : new String[]{"-pre-sync-backup.zip", "-pre-sync-backup.tmp"}) {
+                File backup = new File(root, key + suffix);
+                if (backup.isFile()) backup.delete();
+            }
         }
     }
 
@@ -4300,11 +4376,76 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         if (!available) message += "\n\n" + tr("No saves to export yet. Save in the game or restore a ZIP backup.",
                 "Belum ada simpanan untuk diekspor. Simpan progres di dalam game atau pulihkan cadangan ZIP.",
                 "保存できるデータがありません。ゲーム内でセーブするか、ZIPから復元してください。");
-        AlertDialog.Builder menu = dialog().setTitle(title).setMessage(message)
+        LinearLayout body = ArisaUi.column(this);
+        body.setPadding(dp(20), dp(8), dp(20), dp(8));
+        body.addView(ArisaUi.text(this, message, 14, ArisaUi.TEXT));
+        ArisaUi.gap(body, 12);
+        if (cloudSaveUi != null) {
+            body.addView(ArisaUi.button(this, "Cloud Save (Google Drive)", false, () -> {
+                if (settingsDialog != null) settingsDialog.dismiss();
+                cloudSaveUi.showGameCloudDialog(game);
+            }));
+            ArisaUi.gap(body, 8);
+        }
+        body.addView(ArisaUi.dangerButton(this,
+                tr("Delete saves on this phone", "Hapus simpanan di HP ini", "この端末のセーブを削除"),
+                () -> confirmDeleteRemoteSaves(game)));
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(body);
+        AlertDialog.Builder menu = dialog().setTitle(title).setView(scroll)
                 .setNeutralButton(tr("Restore ZIP", "Pulihkan ZIP", "ZIPから復元"), (d, w) -> confirmRemoteRestore(game))
                 .setNegativeButton(android.R.string.cancel, null);
         if (available) menu.setPositiveButton(tr("Export ZIP", "Ekspor ZIP", "ZIPに保存"), (d, w) -> pickSaveExport(game, true));
         settingsDialog = menu.show();
+    }
+
+    private void confirmDeleteRemoteSaves(GameLibrary.Entry game) {
+        if (game == null || !game.remote || !inLibrary) return;
+        if (settingsDialog != null) settingsDialog.dismiss();
+        settingsDialog = dialog()
+                .setTitle(tr("Delete Remote Play saves?", "Hapus simpanan Remote Play?", "リモートプレイのセーブを削除しますか？"))
+                .setMessage(tr(
+                        "Delete all Remote Play saves for " + displayTitle(game) + " on this phone, including progress, slots, previews and previous language copies? PC saves, local collection saves and Google Drive backups will be kept.",
+                        "Hapus semua simpanan Remote Play untuk " + displayTitle(game) + " di HP ini, termasuk progres, slot, pratinjau dan salinan bahasa lama? Simpanan di PC, koleksi game lokal dan cadangan Google Drive tetap ada.",
+                        "この端末にある「" + displayTitle(game) + "」のリモートプレイの進行状況、スロット、プレビュー、旧言語別セーブを削除しますか？PC、ローカルゲーム、Googleドライブのセーブは保持されます。"))
+                .setPositiveButton(tr("Delete", "Hapus", "削除"), (dialog, which) -> runDeleteRemoteSaves(game))
+                .setNegativeButton(tr("Cancel", "Batal", "キャンセル"), null).show();
+    }
+
+    private void runDeleteRemoteSaves(GameLibrary.Entry game) {
+        if (!inLibrary || ioBusy) return;
+        if (cloudSaveUi != null && cloudSaveUi.isBusy()) {
+            notifyUser(tr("Wait for Cloud Save to finish before deleting saves.",
+                    "Tunggu Cloud Save selesai sebelum menghapus simpanan.", "クラウド同期が完了してから削除してください。"));
+            return;
+        }
+        final int[] removed = {0};
+        runFileTask(tr("Deleting Remote Play saves…", "Menghapus simpanan Remote Play…", "リモートプレイのセーブを削除中…"), () -> {
+            try (SaveFileAccess.Lease ignored = SaveFileAccess.acquire(privateSaveRoot(game))) {
+                removed[0] = deleteRemoteSavesAndState(game);
+            }
+        }, () -> {
+            notifyUser(tr("Deleted " + removed[0] + " Remote Play save file(s) from this phone.",
+                    removed[0] + " berkas simpanan Remote Play dihapus dari HP ini.",
+                    "端末のリモートプレイ用セーブを" + removed[0] + "件削除しました。"));
+            if (inLibrary) showLibrary();
+        });
+    }
+
+    private int deleteRemoteSavesAndState(GameLibrary.Entry game) throws IOException {
+        int removed = RemoteSaveFiles.deleteOnDevice(getFilesDir(), game);
+        for (String language : new String[]{"jp", "en", "id"}) {
+            if (cloudSaveUi == null) continue;
+            for (String folder : new String[]{"shared", language}) {
+                cloudSaveUi.manager().clearSyncStateFor(new CloudSaveTarget(game.id,
+                        new File(privateSaveRoot(game), folder),
+                        game.gameTitle != null ? game.gameTitle.id : game.profile().getId(), game.profile(), language));
+            }
+        }
+        if (game.id.equals(preferences.getString("pausedGame", ""))) {
+            preferences.edit().remove("pausedGame").remove("pausedLanguage").apply();
+        }
+        return removed;
     }
 
     private void choosePreviousExport(GameLibrary.Entry game, List<File> folders, String title) {
@@ -4765,6 +4906,13 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
 
     private void executeSaveTransfer(int request, Uri uri, File saves, GameLibrary.Entry game, String content,
                                      boolean includeCompanions, String mode) throws IOException {
+        try (SaveFileAccess.Lease ignored = SaveFileAccess.acquireForPausedGame(saves, this)) {
+            executeSaveTransferLocked(request, uri, saves, game, content, includeCompanions, mode);
+        }
+    }
+
+    private void executeSaveTransferLocked(int request, Uri uri, File saves, GameLibrary.Entry game, String content,
+                                           boolean includeCompanions, String mode) throws IOException {
         GameProfile profile = game.profile();
         if (request == EXPORT_SAVES) {
             try (java.io.OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
@@ -4945,6 +5093,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         stopRendering();
         stopMovie();
         if (initialized) dc4Quit();
+        SaveFileAccess.endGame(this);
         closeBridge();
         initialized = false;
         destroyed = true;

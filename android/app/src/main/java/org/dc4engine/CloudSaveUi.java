@@ -20,6 +20,9 @@ import java.text.DateFormat;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.function.Consumer;
 import java.util.Locale;
 import org.dc4engine.profile.GameProfile;
 
@@ -40,26 +43,128 @@ final class CloudSaveUi {
         AlertDialog.Builder dialog();
         void showSheet(String title, LinearLayout body);
         void dismissSettings();
+        void trackDialog(AlertDialog dialog);
     }
 
     private final Host host;
     private final CloudSyncManager manager;
+    private final RemoteSaveCatalog remoteCatalog;
     private volatile boolean syncBusy;
     private String pendingAuthEmail;
     private boolean pendingReconnect;
     private volatile Runnable pendingConsentRetry;
 
     CloudSaveUi(Host host) {
+        this(host, new CloudSyncManager(host.activity()));
+    }
+
+    CloudSaveUi(Host host, CloudSyncManager manager) {
         this.host = host;
-        this.manager = new CloudSyncManager(host.activity());
+        this.manager = manager;
+        remoteCatalog = new RemoteSaveCatalog(host.activity().getFilesDir());
     }
 
     CloudSyncManager manager() { return manager; }
 
+    boolean isBusy() { return syncBusy; }
+
+    void rememberRemoteGames(List<GameLibrary.Entry> games) {
+        GoogleDriveCloudClient.AccountInfo account = manager.currentAccount();
+        if (account == null) return;
+        try { remoteCatalog.remember(account.key(), games); }
+        catch (IOException error) { host.notifyUser(error.getMessage()); }
+    }
+
+    private List<GameLibrary.Entry> cloudGames() {
+        Map<String, GameLibrary.Entry> games = new LinkedHashMap<>();
+        for (GameLibrary.Entry game : host.libraryEntries()) games.put(game.id, game);
+        GoogleDriveCloudClient.AccountInfo account = manager.currentAccount();
+        if (account != null) {
+            try {
+                for (GameLibrary.Entry game : remoteCatalog.entries(account.key())) games.putIfAbsent(game.id, game);
+            } catch (IOException error) { host.notifyUser(error.getMessage()); }
+        }
+        return new ArrayList<>(games.values());
+    }
+
+    private String collectionName(GameLibrary.Entry game) {
+        return originName(game.remote ? CloudSaveTarget.REMOTE_PLAY : CloudSaveTarget.LOCAL);
+    }
+
+    private String originName(String origin) {
+        switch (CloudSaveTarget.normalizeOrigin(origin)) {
+            case CloudSaveTarget.LOCAL: return host.tr("Local collection", "Koleksi game lokal", "ローカルコレクション");
+            case CloudSaveTarget.REMOTE_PLAY: return "Remote Play";
+            default: return host.tr("Unrecorded origin (older backup)", "Asal belum tercatat (cadangan lama)", "保存元の記録なし（旧バックアップ）");
+        }
+    }
+
+    private CloudSyncManager.PendingTarget pendingTarget(GameLibrary.Entry game, File savesDir) {
+        return new CloudSyncManager.PendingTarget(game.id, titleIdFor(game), game.profile().getId(),
+                game.language, savesDir.getAbsolutePath());
+    }
+
+    private AlertDialog confirmOrigin(GameLibrary.Entry game, File savesDir,
+                               CloudSyncManager.OriginConfirmationRequired request,
+                               Consumer<CloudSyncManager.RestoreApproval> proceed) {
+        manager.enqueueReview(pendingTarget(game, savesDir));
+        host.refreshLibraryIfVisible();
+        String source = originName(request.backup.origin), destination = collectionName(game);
+        boolean unknown = CloudSaveTarget.UNKNOWN.equals(request.backup.origin);
+        String message = unknown ? host.tr(
+                "This older backup does not record its source collection. Restore it to " + destination
+                        + " for " + host.displayTitle(game) + "? Existing saves will be backed up first.",
+                "Cadangan lama ini belum mencatat asal koleksinya. Unduh ke simpanan " + destination
+                        + " untuk " + host.displayTitle(game) + "? Simpanan yang ada akan dicadangkan lebih dulu.",
+                "この旧バックアップには保存元の記録がありません。「" + host.displayTitle(game)
+                        + "」の「" + destination + "」に復元しますか？現在のセーブは先にバックアップします。") : host.tr(
+                "This backup comes from " + source + ". Restore it to " + destination + " for "
+                        + host.displayTitle(game) + "? Existing saves will be backed up first.",
+                "Cadangan ini berasal dari " + source + ". Unduh ke simpanan " + destination
+                        + " untuk " + host.displayTitle(game) + "? Simpanan yang ada akan dicadangkan lebih dulu.",
+                "このバックアップの保存元は「" + source + "」です。「" + host.displayTitle(game) + "」の「"
+                        + destination + "」に復元しますか？現在のセーブは先にバックアップします。");
+        host.dismissSettings();
+        AlertDialog dialog = host.dialog()
+                .setTitle(host.tr("Confirm save destination", "Konfirmasi tujuan simpanan", "セーブの復元先を確認"))
+                .setMessage(message)
+                .setPositiveButton(host.tr("Download here", "Unduh ke sini", "ここに復元"),
+                        (clicked, which) -> proceed.accept(request.approval))
+                .setNegativeButton(host.tr("Cancel", "Batal", "キャンセル"), null).show();
+        host.trackDialog(dialog);
+        return dialog;
+    }
+
+    private void showReviewQueue() {
+        Map<String, GameLibrary.Entry> available = new LinkedHashMap<>();
+        for (GameLibrary.Entry game : cloudGames()) available.put(game.id, game);
+        List<GameLibrary.Entry> games = new ArrayList<>();
+        List<String> labels = new ArrayList<>();
+        for (CloudSyncManager.PendingTarget target : manager.reviewTargets()) {
+            GameLibrary.Entry game = available.get(target.gameId);
+            if (game == null) continue;
+            games.add(game);
+            labels.add(host.displayTitle(game) + " · " + collectionName(game));
+        }
+        if (games.isEmpty()) {
+            host.notifyUser(host.tr("Reconnect or add the game to review its queued saves.",
+                    "Hubungkan kembali atau tambahkan game untuk meninjau antrean simpanannya.",
+                    "保留中のセーブを確認するにはゲームを再接続または追加してください。"));
+            return;
+        }
+        host.dialog().setTitle(host.tr("Review queued saves", "Tinjau antrean simpanan", "保留中のセーブを確認"))
+                .setItems(labels.toArray(new String[0]), (dialog, which) -> {
+                    GameLibrary.Entry game = games.get(which);
+                    try { runTwoWaySync(game, host.resolveSavesDir(game), null); }
+                    catch (IOException error) { host.notifyUser(error.getMessage()); }
+                })
+                .setNegativeButton(host.tr("Close", "Tutup", "閉じる"), null).show();
+    }
+
     /** Creates the CLOUD SAVE button matching ArisaUi with live status indicator. */
     Button createLibraryButton() {
         int pending = manager.pendingCount();
-        boolean active = manager.isEnabled() && manager.drive().isSignedIn();
+        boolean active = manager.isEnabled() && manager.isSignedIn();
         String label = pending > 0
                 ? host.tr("Cloud (" + pending + ")", "Cloud (" + pending + ")", "クラウド(" + pending + ")")
                 : host.tr("Cloud Save", "Cloud Save", "クラウド");
@@ -125,7 +230,7 @@ final class CloudSaveUi {
             if (login.getException() instanceof ApiException error) status = error.getStatusCode();
             if (login.isSuccessful() && login.getResult() != null) email = login.getResult().getEmail();
         }
-        var current = manager.drive().currentAccount();
+        var current = manager.currentAccount();
         String problem = CloudSignIn.problem(host, result == Activity.RESULT_OK, status, email,
                 reconnect, current == null ? null : current.email);
         if (problem != null) {
@@ -136,48 +241,70 @@ final class CloudSaveUi {
     }
 
     void onLibraryResumed() {
-        if (syncBusy || !manager.isEnabled() || !manager.drive().isSignedIn()) return;
-        if (manager.pendingCount() <= 0 || !manager.isNetworkEligible()) return;
+        if (syncBusy || !manager.isEnabled() || !manager.isSignedIn()) return;
+        if (manager.retryCount() <= 0 || !manager.isNetworkEligible()) return;
+        syncBusy = true;
         new Thread(() -> {
             int synced = manager.drainPendingQueue();
-            if (synced > 0) {
-                host.activity().runOnUiThread(() -> {
+            host.activity().runOnUiThread(() -> {
+                syncBusy = false;
+                if (synced > 0) {
                     host.notifyUser(host.tr(
                             "Synced " + synced + " queued game(s) to Google Drive.",
                             synced + " antrean game berhasil disinkronkan ke Google Drive.",
                             synced + "件の保留セーブをGoogleドライブに同期しました。"));
-                    host.refreshLibraryIfVisible();
-                });
-            }
+                }
+                if (!manager.reviewTargets().isEmpty()) host.notifyUser(host.tr(
+                        "Cloud Save needs your confirmation. Open Review queued saves.",
+                        "Cloud Save membutuhkan konfirmasi Anda. Buka Tinjau antrean simpanan.",
+                        "クラウドセーブの確認が必要です。保留中のセーブを開いてください。"));
+                host.refreshLibraryIfVisible();
+            });
         }, "arisa32-cloud-drain").start();
     }
 
     void onGameClosed(GameLibrary.Entry game, File savesDir) {
         if (game == null || savesDir == null) return;
-        if (!manager.isEnabled() || !manager.drive().isSignedIn()) return;
+        if (!manager.isEnabled() || !manager.isSignedIn()) return;
         if (manager.schedule() == CloudSyncManager.SCHEDULE_MANUAL) return;
         if (!manager.isGameAutoSyncEnabled(game.id)) return;
-        final String titleId = titleIdFor(game);
-        final GameProfile profile = game.profile();
-        final String language = game.language;
+        if (syncBusy) {
+            manager.enqueuePending(pendingTarget(game, savesDir));
+            return;
+        }
+        syncBusy = true;
         new Thread(() -> {
-            CloudSyncManager.SyncResult res = manager.syncOnGameExit(
-                    game.id, savesDir, titleId, profile, language);
-            host.activity().runOnUiThread(() -> {
-                if (res.outcome == CloudSyncManager.Outcome.UPLOADED) {
-                    host.notifyUser(host.tr("Cloud Save synced.", "Cloud Save tersinkron.", "クラウド同期完了。"));
-                } else if (res.outcome == CloudSyncManager.Outcome.QUEUED_OFFLINE) {
-                    host.notifyUser(queuedExitMessage(res.message));
-                } else if (res.outcome == CloudSyncManager.Outcome.CONFLICT) {
-                    showConflictDialog(game, savesDir, res, null);
-                }
-                host.refreshLibraryIfVisible();
-            });
+            try {
+                CloudSyncManager.SyncResult result = manager.syncOnGameExit(CloudSaveTarget.forGame(game, savesDir));
+                host.activity().runOnUiThread(() -> {
+                    syncBusy = false;
+                    switch (result.outcome) {
+                        case UPLOADED:
+                        case DOWNLOADED: host.notifyUser(localizedOutcome(result)); break;
+                        case QUEUED_OFFLINE: host.notifyUser(queuedExitMessage(result.message)); break;
+                        case CONFLICT: showConflictDialog(game, savesDir, result, null); break;
+                        case SKIPPED:
+                            if (!manager.reviewTargets().isEmpty()) host.notifyUser(host.tr(
+                                    "Cloud Save needs review. Open Review queued saves.",
+                                    "Cloud Save perlu ditinjau. Buka Tinjau antrean simpanan.",
+                                    "クラウドセーブの確認が必要です。保留中のセーブを開いてください。"));
+                            break;
+                        default: break;
+                    }
+                    host.refreshLibraryIfVisible();
+                });
+            } catch (CloudSyncManager.OriginConfirmationRequired request) {
+                host.activity().runOnUiThread(() -> {
+                    syncBusy = false;
+                    confirmOrigin(game, savesDir, request, approval ->
+                            runDownloadSpecific(request.backup, game, savesDir, null, true, null, approval));
+                });
+            }
         }, "arisa32-cloud-exit").start();
     }
 
     void checkBeforeLaunch(GameLibrary.Entry game, Runnable proceedLaunch) {
-        if (game == null || !manager.isEnabled() || !manager.drive().isSignedIn()
+        if (game == null || !manager.isEnabled() || !manager.isSignedIn()
                 || manager.schedule() != CloudSyncManager.SCHEDULE_ON_START_AND_EXIT
                 || !manager.isGameAutoSyncEnabled(game.id) || !manager.isNetworkEligible()) {
             proceedLaunch.run();
@@ -187,7 +314,7 @@ final class CloudSaveUi {
             try {
                 File savesDir = host.resolveSavesDir(game);
                 CloudSyncManager.SyncResult check = manager.checkRemoteNewerBeforeLaunch(
-                        savesDir, titleIdFor(game), game.profile(), game.language);
+                        CloudSaveTarget.forGame(game, savesDir));
                 if (check.outcome == CloudSyncManager.Outcome.CONFLICT) {
                     host.activity().runOnUiThread(() -> host.dialog()
                             .setTitle(host.tr("Newer Cloud Save found", "Ada Cloud Save lebih baru", "新しいクラウドセーブがあります"))
@@ -200,7 +327,7 @@ final class CloudSaveUi {
                                             + formatTime(check.remoteUpdatedAt) + "）。起動前にダウンロードしますか？"))
                             .setPositiveButton(host.tr("Download & Launch", "Unduh & Mainkan", "ダウンロードして起動"),
                                     (d, w) -> runDownload(game, savesDir, null, true, proceedLaunch))
-                            .setNegativeButton(host.tr("Keep Local & Launch", "Pakai Lokal & Mainkan", "ローカルのまま起動"),
+                            .setNegativeButton(host.tr("Keep device saves & launch", "Pakai simpanan HP & mainkan", "端末のセーブで起動"),
                                     (d, w) -> proceedLaunch.run())
                             .show());
                     return;
@@ -222,7 +349,7 @@ final class CloudSaveUi {
         Arisa32Activity act = host.activity();
         if (act.isFinishing() || act.isDestroyed()) return;
         LinearLayout body = ArisaUi.column(act);
-        GoogleDriveCloudClient.AccountInfo account = manager.drive().currentAccount();
+        GoogleDriveCloudClient.AccountInfo account = manager.currentAccount();
         int pending = manager.pendingCount();
 
         addSection(body, host.tr("GOOGLE ACCOUNT", "AKUN GOOGLE", "GOOGLE アカウント"));
@@ -284,19 +411,25 @@ final class CloudSaveUi {
                             "Lihat daftar game yang tersimpan di Google Drive & hapus sebagian atau semua",
                             "Googleドライブに保存済みのタイトル一覧表示・選択削除・全削除"),
                     this::openCloudBackupsManager);
-            if (!host.libraryEntries().isEmpty()) {
+            if (!cloudGames().isEmpty()) {
                 String pendingText = pending > 0
                         ? host.tr(pending + " game(s) queued offline · tap to sync now",
                                   pending + " game di antrean offline · ketuk untuk sync sekarang",
                                   pending + "件の保留あり · タップで今すぐ同期")
-                        : host.tr("Two-way sync for all games in your library",
-                                  "Sinkronisasi dua arah semua game di daftar",
-                                  "ライブラリ内の全ゲームを双方向同期");
+                        : host.tr("Two-way sync for local and Remote Play collections",
+                                  "Sinkronisasi dua arah koleksi lokal dan Remote Play",
+                                  "ローカルとリモートプレイを双方向同期");
                 addSettingRow(body,
                         host.tr("Sync all games now", "Sinkronkan semua game", "全ゲームを今すぐ同期"),
                         pendingText,
                         this::syncAllGamesNow);
             }
+            int reviewCount = manager.reviewTargets().size();
+            if (reviewCount > 0) addSettingRow(body,
+                    host.tr("Review queued saves", "Tinjau antrean simpanan", "保留中のセーブを確認"),
+                    host.tr(reviewCount + " game(s) need confirmation or conflict review",
+                            reviewCount + " game membutuhkan konfirmasi atau penyelesaian konflik",
+                            reviewCount + "件の確認が必要です"), this::showReviewQueue);
         }
 
         addSection(body, host.tr("CLOUD SYNC SETTINGS", "PENGATURAN CLOUD SYNC", "クラウド同期設定"));
@@ -361,9 +494,9 @@ final class CloudSaveUi {
         }
         final Arisa32Activity act = host.activity();
         final String titleId = titleIdFor(game);
-        final long lastSync = manager.lastSyncTime(titleId, game.profile().getId(), game.language);
+        final long lastSync = manager.lastSyncTime(CloudSaveTarget.forGame(game, savesDir));
         final boolean autoOn = manager.isGameAutoSyncEnabled(game.id);
-        final GoogleDriveCloudClient.AccountInfo account = manager.drive().currentAccount();
+        final GoogleDriveCloudClient.AccountInfo account = manager.currentAccount();
 
         LinearLayout body = ArisaUi.column(act);
         String statusLine = account == null
@@ -371,27 +504,27 @@ final class CloudSaveUi {
                 : host.tr("Account: ", "Akun: ", "アカウント：") + account.label()
                   + "\n" + host.tr("Last sync: ", "Sinkron terakhir: ", "最終同期：")
                   + (lastSync > 0 ? formatTime(lastSync) : host.tr("Never", "Belum pernah", "未同期"));
-        body.addView(ArisaUi.text(act, statusLine, 13, ArisaUi.MUTED));
+        body.addView(ArisaUi.text(act, collectionName(game) + "\n" + statusLine, 13, ArisaUi.MUTED));
         ArisaUi.gap(body, 10);
 
         addSection(body, host.tr("SYNC ACTIONS", "AKSI SINKRONISASI", "同期操作"));
         addSettingRow(body,
                 host.tr("Two-way Sync (Smart)", "Sinkronisasi Dua Arah", "双方向同期"),
-                host.tr("Compare local & cloud and sync whichever is newer",
-                        "Bandingkan lokal & cloud lalu sinkronkan yang lebih baru",
-                        "ローカルとクラウドを比較して新しい方を同期"),
+                host.tr("Compare this collection with cloud saves and review conflicts",
+                        "Bandingkan simpanan koleksi ini dengan cloud dan tinjau konflik",
+                        collectionName(game) + "とクラウドを比較して競合を確認"),
                 () -> requireSignedInThen(account, () -> runTwoWaySync(game, savesDir, null)));
         addSettingRow(body,
-                host.tr("Upload to Cloud (Local -> Cloud)", "Upload ke Cloud (Lokal -> Cloud)", "クラウドへアップロード（端末→クラウド）"),
-                host.tr("Encrypt and upload local saves from this phone to Google Drive",
-                        "Enkripsi dan unggah save lokal dari HP ini ke Google Drive",
-                        "端末のセーブを暗号化してGoogleドライブへ保存"),
+                host.tr("Upload to Cloud", "Unggah ke Cloud", "クラウドへアップロード"),
+                host.tr("Upload saves from " + collectionName(game) + " to Google Drive",
+                        "Unggah simpanan " + collectionName(game) + " di HP ini ke Google Drive",
+                        collectionName(game) + "のセーブをGoogleドライブへ保存"),
                 () -> requireSignedInThen(account, () -> runUpload(game, savesDir, null)));
         addSettingRow(body,
-                host.tr("Download from Cloud (Cloud -> Local)", "Ambil dari Cloud (Cloud -> Lokal)", "クラウドから取得（クラウド→端末）"),
-                host.tr("Restore cloud saves to this phone (backs up local saves first)",
-                        "Pulihkan save cloud ke HP ini (save lokal dicadangkan dulu)",
-                        "クラウドのセーブを端末へ復元（ローカルは自動退避）"),
+                host.tr("Download from Cloud", "Ambil dari Cloud", "クラウドから取得"),
+                host.tr("Restore to " + collectionName(game) + " with a safety backup",
+                        "Pulihkan ke " + collectionName(game) + " dengan cadangan sebelum pemulihan",
+                        collectionName(game) + "へ復元（現在のセーブは自動退避）"),
                 () -> requireSignedInThen(account, () -> confirmDownload(game, savesDir)));
 
         addSection(body, host.tr("GAME OPTIONS", "OPSI GAME", "ゲーム設定"));
@@ -428,7 +561,7 @@ final class CloudSaveUi {
 
     private void reconnectAccount(GoogleDriveCloudClient.AccountInfo account) {
         host.dismissSettings();
-        if (!manager.drive().isCurrent(account)) { showCloudPanel(); return; }
+        if (!manager.isCurrentAccount(account)) { showCloudPanel(); return; }
         startGoogleSignIn(account.email);
     }
 
@@ -515,11 +648,11 @@ final class CloudSaveUi {
         host.dialog()
                 .setTitle(host.tr("Download Cloud Save?", "Ambil Save dari Cloud?", "クラウドから取得しますか？"))
                 .setMessage(host.tr(
-                        "Local saves for " + host.displayTitle(game)
+                        "Saves in " + collectionName(game) + " for " + host.displayTitle(game)
                                 + " will be backed up automatically before restoring the cloud backup.",
-                        "Save lokal untuk " + host.displayTitle(game)
+                        "Simpanan " + collectionName(game) + " untuk " + host.displayTitle(game)
                                 + " akan otomatis dicadangkan terlebih dahulu sebelum memulihkan cadangan cloud.",
-                        host.displayTitle(game) + "のローカルセーブは自動バックアップ後に復元されます。"))
+                        host.displayTitle(game) + "の「" + collectionName(game) + "」のセーブは自動バックアップ後に復元されます。"))
                 .setPositiveButton(host.tr("Download", "Ambil", "ダウンロード"),
                         (d, w) -> runDownload(game, savesDir, null, false, null))
                 .setNegativeButton(host.tr("Cancel", "Batal", "キャンセル"), null)
@@ -536,8 +669,9 @@ final class CloudSaveUi {
         new Thread(() -> {
             try {
                 CloudSyncManager.SyncResult res = manager.syncTwoWay(
-                        savesDir, titleIdFor(game), game.profile(), game.language, passphrase);
-                manager.removePending(game.id, game.language);
+                        CloudSaveTarget.forGame(game, savesDir), passphrase);
+                if (res.outcome == CloudSyncManager.Outcome.CONFLICT) manager.enqueueReview(pendingTarget(game, savesDir));
+                else manager.removePending(game.id, game.language);
                 host.activity().runOnUiThread(() -> {
                     syncBusy = false;
                     if (res.outcome == CloudSyncManager.Outcome.CONFLICT) {
@@ -558,6 +692,12 @@ final class CloudSaveUi {
                     syncBusy = false;
                     promptPassphraseForAction(e.getMessage(), pass -> runTwoWaySync(game, savesDir, pass));
                 });
+            } catch (CloudSyncManager.OriginConfirmationRequired request) {
+                host.activity().runOnUiThread(() -> {
+                    syncBusy = false;
+                    confirmOrigin(game, savesDir, request, approval ->
+                            runDownload(game, savesDir, passphrase, true, null, approval));
+                });
             } catch (IOException e) {
                 host.activity().runOnUiThread(() -> {
                     syncBusy = false;
@@ -577,7 +717,7 @@ final class CloudSaveUi {
         new Thread(() -> {
             try {
                 CloudSyncManager.SyncResult res = manager.uploadForce(
-                        savesDir, titleIdFor(game), game.profile(), game.language, passphrase);
+                        CloudSaveTarget.forGame(game, savesDir), passphrase);
                 manager.removePending(game.id, game.language);
                 host.activity().runOnUiThread(() -> {
                     syncBusy = false;
@@ -606,6 +746,11 @@ final class CloudSaveUi {
 
     private void runDownload(GameLibrary.Entry game, File savesDir, char[] passphrase,
                              boolean mergeReadLines, Runnable afterSuccess) {
+        runDownload(game, savesDir, passphrase, mergeReadLines, afterSuccess, null);
+    }
+
+    private void runDownload(GameLibrary.Entry game, File savesDir, char[] passphrase,
+                             boolean mergeReadLines, Runnable afterSuccess, CloudSyncManager.RestoreApproval approval) {
         if (syncBusy) {
             host.notifyUser(host.tr("Cloud sync is already running.", "Sinkronisasi sedang berjalan.", "同期処理中です。"));
             return;
@@ -615,7 +760,7 @@ final class CloudSaveUi {
         new Thread(() -> {
             try {
                 CloudSyncManager.SyncResult res = manager.downloadForce(
-                        savesDir, titleIdFor(game), game.profile(), game.language, passphrase, mergeReadLines);
+                        CloudSaveTarget.forGame(game, savesDir), passphrase, mergeReadLines, approval);
                 manager.removePending(game.id, game.language);
                 host.activity().runOnUiThread(() -> {
                     syncBusy = false;
@@ -626,14 +771,14 @@ final class CloudSaveUi {
             } catch (GoogleDriveCloudClient.ConsentRequiredException e) {
                 host.activity().runOnUiThread(() -> {
                     syncBusy = false;
-                    pendingConsentRetry = () -> runDownload(game, savesDir, passphrase, mergeReadLines, afterSuccess);
+                    pendingConsentRetry = () -> runDownload(game, savesDir, passphrase, mergeReadLines, afterSuccess, approval);
                     host.activity().startActivityForResult(e.consentIntent, REQUEST_DRIVE_CONSENT);
                 });
             } catch (CloudSaveCrypto.PassphraseRequiredException | CloudSaveCrypto.WrongPassphraseException e) {
                 host.activity().runOnUiThread(() -> {
                     syncBusy = false;
                     promptPassphraseForAction(e.getMessage(),
-                            pass -> runDownload(game, savesDir, pass, mergeReadLines, afterSuccess));
+                            pass -> runDownload(game, savesDir, pass, mergeReadLines, afterSuccess, approval));
                 });
             } catch (CloudSyncManager.NoExactBackupException e) {
                 host.activity().runOnUiThread(() -> {
@@ -646,6 +791,12 @@ final class CloudSaveUi {
                                 "Tidak ada cadangan cloud untuk " + host.displayTitle(game) + ".",
                                 host.displayTitle(game) + " のクラウドバックアップが見つかりません。"));
                     }
+                });
+            } catch (CloudSyncManager.OriginConfirmationRequired request) {
+                host.activity().runOnUiThread(() -> {
+                    syncBusy = false;
+                    confirmOrigin(game, savesDir, request, nextApproval ->
+                            runDownload(game, savesDir, passphrase, mergeReadLines, afterSuccess, nextApproval));
                 });
             } catch (IOException e) {
                 host.activity().runOnUiThread(() -> {
@@ -696,6 +847,12 @@ final class CloudSaveUi {
 
     private void runDownloadSpecific(CloudSyncManager.RemoteBackupInfo backup, GameLibrary.Entry game, File savesDir,
                                      char[] passphrase, boolean mergeReadLines, Runnable afterSuccess) {
+        runDownloadSpecific(backup, game, savesDir, passphrase, mergeReadLines, afterSuccess, null);
+    }
+
+    private void runDownloadSpecific(CloudSyncManager.RemoteBackupInfo backup, GameLibrary.Entry game, File savesDir,
+                                     char[] passphrase, boolean mergeReadLines, Runnable afterSuccess,
+                                     CloudSyncManager.RestoreApproval approval) {
         if (syncBusy) {
             host.notifyUser(host.tr("Cloud sync is already running.", "Sinkronisasi sedang berjalan.", "同期処理中です。"));
             return;
@@ -705,7 +862,7 @@ final class CloudSaveUi {
         new Thread(() -> {
             try {
                 CloudSyncManager.SyncResult res = manager.downloadSpecificBackup(
-                        backup, savesDir, titleIdFor(game), game.profile(), game.language, passphrase, mergeReadLines);
+                        backup, CloudSaveTarget.forGame(game, savesDir), passphrase, mergeReadLines, approval);
                 manager.removePending(game.id, game.language);
                 host.activity().runOnUiThread(() -> {
                     syncBusy = false;
@@ -716,14 +873,20 @@ final class CloudSaveUi {
             } catch (GoogleDriveCloudClient.ConsentRequiredException e) {
                 host.activity().runOnUiThread(() -> {
                     syncBusy = false;
-                    pendingConsentRetry = () -> runDownloadSpecific(backup, game, savesDir, passphrase, mergeReadLines, afterSuccess);
+                    pendingConsentRetry = () -> runDownloadSpecific(backup, game, savesDir, passphrase, mergeReadLines, afterSuccess, approval);
                     host.activity().startActivityForResult(e.consentIntent, REQUEST_DRIVE_CONSENT);
                 });
             } catch (CloudSaveCrypto.PassphraseRequiredException | CloudSaveCrypto.WrongPassphraseException e) {
                 host.activity().runOnUiThread(() -> {
                     syncBusy = false;
                     promptPassphraseForAction(e.getMessage(),
-                            pass -> runDownloadSpecific(backup, game, savesDir, pass, mergeReadLines, afterSuccess));
+                            pass -> runDownloadSpecific(backup, game, savesDir, pass, mergeReadLines, afterSuccess, approval));
+                });
+            } catch (CloudSyncManager.OriginConfirmationRequired request) {
+                host.activity().runOnUiThread(() -> {
+                    syncBusy = false;
+                    confirmOrigin(game, savesDir, request, nextApproval ->
+                            runDownloadSpecific(request.backup, game, savesDir, passphrase, mergeReadLines, afterSuccess, nextApproval));
                 });
             } catch (IOException e) {
                 host.activity().runOnUiThread(() -> {
@@ -767,7 +930,7 @@ final class CloudSaveUi {
     private void showCloudBackupsSheet(List<CloudSyncManager.RemoteBackupInfo> backups) {
         Arisa32Activity act = host.activity();
         LinearLayout body = ArisaUi.column(act);
-        GoogleDriveCloudClient.AccountInfo account = manager.drive().currentAccount();
+        GoogleDriveCloudClient.AccountInfo account = manager.currentAccount();
         long totalBytes = 0L;
         for (CloudSyncManager.RemoteBackupInfo b : backups) totalBytes += Math.max(0L, b.sizeBytes);
 
@@ -945,7 +1108,7 @@ final class CloudSaveUi {
         String[] labels = new String[matches.size()];
         for (int i = 0; i < matches.size(); i++) {
             GameLibrary.Entry g = matches.get(i);
-            labels[i] = host.displayTitle(g) + "\n" + (g.path != null ? g.path : "");
+            labels[i] = host.displayTitle(g) + " · " + collectionName(g) + "\n" + (g.path != null ? g.path : "");
         }
         host.dialog()
                 .setTitle(host.tr("Choose Target Game Folder", "Pilih Folder Game Tujuan", "復元先のフォルダを選択"))
@@ -968,10 +1131,10 @@ final class CloudSaveUi {
                 .setMessage(host.tr(
                         "Restore " + backupTitle + " (" + formatBackupMeta(backup) + ") into:\n\n"
                                 + savesDir.getAbsolutePath()
-                                + "\n\nExisting local saves will be backed up automatically first.",
+                                + "\n\nExisting saves in " + collectionName(game) + " will be backed up first.",
                         "Pulihkan " + backupTitle + " (" + formatBackupMeta(backup) + ") ke folder:\n\n"
                                 + savesDir.getAbsolutePath()
-                                + "\n\nSave lokal yang ada akan dicadangkan otomatis terlebih dahulu.",
+                                + "\n\nSimpanan " + collectionName(game) + " yang ada akan dicadangkan lebih dulu.",
                         backupTitle + "（" + formatBackupMeta(backup) + "）を次のフォルダへ復元します：\n\n"
                                 + savesDir.getAbsolutePath()))
                 .setPositiveButton(host.tr("Restore", "Pulihkan", "復元"), (d, w) -> {
@@ -984,7 +1147,7 @@ final class CloudSaveUi {
 
     private List<GameLibrary.Entry> findMatchingLibraryGames(CloudSyncManager.RemoteBackupInfo backup) {
         List<GameLibrary.Entry> out = new ArrayList<>();
-        for (GameLibrary.Entry entry : host.libraryEntries()) {
+        for (GameLibrary.Entry entry : cloudGames()) {
             if (CloudSyncManager.matchesGameIdentity(backup, titleIdFor(entry), entry.profile())) {
                 out.add(entry);
             }
@@ -1070,6 +1233,7 @@ final class CloudSaveUi {
         List<String> parts = new ArrayList<>();
         String lang = item.languageBadge();
         if (!lang.isEmpty()) parts.add("[" + lang + "]");
+        parts.add(originName(item.origin));
         if (item.fileCount > 0) {
             parts.add(host.tr(item.fileCount + " files", item.fileCount + " berkas", item.fileCount + "件"));
         }
@@ -1110,40 +1274,56 @@ final class CloudSaveUi {
             host.notifyUser(host.tr("Cloud sync is already running.", "Sinkronisasi sedang berjalan.", "同期処理中です。"));
             return;
         }
-        List<GameLibrary.Entry> games = host.libraryEntries();
+        List<GameLibrary.Entry> games = cloudGames();
         if (games.isEmpty()) return;
         syncBusy = true;
-        host.notifyUser(host.tr("Syncing all games…", "Menyinkronkan semua game…", "全ゲーム同期中…"));
+        host.notifyUser(host.tr("Syncing local and Remote Play collections…",
+                "Menyinkronkan koleksi lokal dan Remote Play…", "ローカルとリモートプレイを同期中…"));
         new Thread(() -> {
-            int ok = 0, conflicts = 0;
+            int ok = 0, review = 0, failed = 0;
             String firstError = null;
-            for (GameLibrary.Entry g : games) {
-                if (!manager.isGameAutoSyncEnabled(g.id)) continue;
+            for (GameLibrary.Entry game : games) {
+                File dir = null;
                 try {
-                    File dir = host.resolveSavesDir(g);
-                    CloudSyncManager.SyncResult res = manager.syncTwoWay(
-                            dir, titleIdFor(g), g.profile(), g.language, manager.savedPassphrase());
-                    if (res.outcome == CloudSyncManager.Outcome.CONFLICT) {
-                        conflicts++;
-                    } else {
-                        manager.removePending(g.id, g.language);
-                        ok++;
+                    dir = host.resolveSavesDir(game);
+                    CloudSyncManager.SyncResult result = manager.syncTwoWay(
+                            CloudSaveTarget.forGame(game, dir), manager.savedPassphrase());
+                    if (result.outcome == CloudSyncManager.Outcome.CONFLICT) {
+                        manager.enqueueReview(pendingTarget(game, dir));
+                        review++;
+                        continue;
                     }
-                } catch (IOException e) {
-                    if (firstError == null) firstError = host.displayTitle(g) + ": " + e.getMessage();
+                    manager.removePending(game.id, game.language);
+                    ok++;
+                } catch (CloudSyncManager.OriginConfirmationRequired request) {
+                    manager.enqueueReview(pendingTarget(game, dir));
+                    review++;
+                } catch (IOException error) {
+                    failed++;
+                    if (dir != null && CloudSyncManager.isRetryableError(CloudSyncManager.classifyError(error))) {
+                        manager.enqueuePending(pendingTarget(game, dir));
+                    }
+                    if (firstError == null) firstError = host.displayTitle(game) + " · " + error.getMessage();
                 }
             }
-            final int fOk = ok, fConf = conflicts;
-            final String fErr = firstError;
+            final int synced = ok, needsReview = review, errors = failed;
+            final String problem = firstError;
             host.activity().runOnUiThread(() -> {
                 syncBusy = false;
-                String msg = host.tr(
-                        "Synced " + fOk + " game(s)" + (fConf > 0 ? " · " + fConf + " conflict(s) (open MANAGE -> Cloud Save)" : ""),
-                        fOk + " game tersinkron" + (fConf > 0 ? " · " + fConf + " konflik (buka KELOLA -> Cloud Save)" : ""),
-                        fOk + "件同期" + (fConf > 0 ? " · 競合" + fConf + "件（管理→Cloud Saveで確認）" : ""));
-                if (fErr != null) msg += " · " + fErr;
-                host.notifyUser(msg);
+                String message = host.tr(synced + " game(s) synced · " + needsReview + " need review · " + errors + " failed",
+                        synced + " game tersinkron · " + needsReview + " perlu ditinjau · " + errors + " gagal",
+                        synced + "件同期・" + needsReview + "件要確認・" + errors + "件失敗");
+                if (problem != null) message += "\n" + problem;
                 host.refreshLibraryIfVisible();
+                AlertDialog.Builder result = host.dialog().setTitle(host.tr("Sync all games", "Sinkronkan semua game", "全ゲームを同期"))
+                        .setMessage(message + (needsReview > 0 ? host.tr(
+                                "\n\nNo saves needing confirmation have been restored. Review them to choose the destination or resolve a conflict.",
+                                "\n\nSimpanan yang membutuhkan konfirmasi belum dipulihkan. Tinjau untuk memastikan tujuan atau menyelesaikan konflik.",
+                                "\n\n確認が必要なセーブは未復元です。復元先や競合を確認してください。") : ""))
+                        .setNegativeButton(host.tr("Close", "Tutup", "閉じる"), null);
+                if (needsReview > 0) result.setPositiveButton(host.tr("Review saves", "Tinjau simpanan", "セーブを確認"),
+                        (dialog, which) -> showReviewQueue());
+                result.show();
             });
         }, "arisa32-cloud-sync-all").start();
     }
@@ -1151,23 +1331,23 @@ final class CloudSaveUi {
     private void showConflictDialog(GameLibrary.Entry game, File savesDir,
                                     CloudSyncManager.SyncResult conflict, char[] passphrase) {
         String details = host.tr(
-                "Both local and Google Drive saves changed for " + host.displayTitle(game) + ".\n\n"
-                        + "Local: " + conflict.localFileCount + " files (" + formatTime(conflict.localUpdatedAt) + ")\n"
-                        + "Cloud: " + conflict.remoteFileCount + " files (" + formatTime(conflict.remoteUpdatedAt) + ")\n\n"
-                        + "Choosing Cloud automatically saves a local safety backup first.",
-                "Save lokal dan Google Drive sama-sama berubah untuk " + host.displayTitle(game) + ".\n\n"
-                        + "Lokal: " + conflict.localFileCount + " berkas (" + formatTime(conflict.localUpdatedAt) + ")\n"
-                        + "Cloud: " + conflict.remoteFileCount + " berkas (" + formatTime(conflict.remoteUpdatedAt) + ")\n\n"
-                        + "Memilih Cloud otomatis membuat cadangan lokal lebih dulu.",
-                host.displayTitle(game) + "のローカルとクラウド両方に変更があります。\n\n"
-                        + "ローカル：" + conflict.localFileCount + "件（" + formatTime(conflict.localUpdatedAt) + "）\n"
+                "Both " + collectionName(game) + " and Google Drive saves changed for " + host.displayTitle(game) + ".\n\n"
+                        + "On this phone · " + conflict.localFileCount + " files (" + formatTime(conflict.localUpdatedAt) + ")\n"
+                        + "Cloud · " + conflict.remoteFileCount + " files (" + formatTime(conflict.remoteUpdatedAt) + ")\n\n"
+                        + "Choosing Cloud first saves a safety backup on this phone.",
+                "Simpanan " + collectionName(game) + " dan Google Drive sama-sama berubah untuk " + host.displayTitle(game) + ".\n\n"
+                        + "Di HP ini · " + conflict.localFileCount + " berkas (" + formatTime(conflict.localUpdatedAt) + ")\n"
+                        + "Cloud · " + conflict.remoteFileCount + " berkas (" + formatTime(conflict.remoteUpdatedAt) + ")\n\n"
+                        + "Memilih Cloud otomatis membuat cadangan di HP ini lebih dulu.",
+                host.displayTitle(game) + "の「" + collectionName(game) + "」とクラウド両方に変更があります。\n\n"
+                        + "この端末：" + conflict.localFileCount + "件（" + formatTime(conflict.localUpdatedAt) + "）\n"
                         + "クラウド：" + conflict.remoteFileCount + "件（" + formatTime(conflict.remoteUpdatedAt) + "）");
         host.dialog()
                 .setTitle(host.tr("Cloud Save Conflict", "Konflik Cloud Save", "クラウドセーブの競合"))
                 .setMessage(details)
-                .setPositiveButton(host.tr("Use Local (Upload)", "Pakai Lokal (Upload)", "ローカルを優先"),
+                .setPositiveButton(host.tr("Upload from phone", "Unggah dari HP", "端末からアップロード"),
                         (d, w) -> runUpload(game, savesDir, passphrase))
-                .setNeutralButton(host.tr("Use Cloud (Backup Local)", "Pakai Cloud (Backup Lokal)", "クラウドを優先"),
+                .setNeutralButton(host.tr("Download from cloud", "Unduh dari cloud", "クラウドからダウンロード"),
                         (d, w) -> runDownload(game, savesDir, passphrase, true, null))
                 .setNegativeButton(host.tr("Cancel", "Batal", "キャンセル"), null)
                 .show();
@@ -1356,6 +1536,7 @@ final class CloudSaveUi {
     }
 
     private String queuedExitMessage(String code) {
+        if ("save_busy".equals(code)) return localizedError(CloudSyncManager.ErrorKind.SAVE_BUSY, null, true);
         if ("busy".equals(code)) {
             return host.tr(
                     "Google Drive is busy right now. Save queued and will auto-resume later.",
@@ -1382,6 +1563,13 @@ final class CloudSaveUi {
 
     private String localizedError(CloudSyncManager.ErrorKind kind, IOException error, boolean queued) {
         switch (kind) {
+            case SAVE_BUSY:
+                return queued ? host.tr("Saves are in use. Sync is queued until the save operation or game finishes.",
+                        "Simpanan sedang dipakai. Sinkronisasi diantrekan sampai proses simpanan atau game selesai.",
+                        "セーブを使用中です。ゲームまたは処理の終了後に同期します。")
+                        : host.tr("Saves are in use. Try again after the save operation or game finishes.",
+                        "Simpanan sedang dipakai. Coba lagi setelah proses simpanan atau game selesai.",
+                        "セーブを使用中です。ゲームまたは処理の終了後に再試行してください。");
             case OFFLINE_WIFI_ONLY:
                 return queued
                         ? host.tr("Wi-Fi only is enabled. Save queued and will sync when Wi-Fi connects (or allow mobile data in Cloud Save).",

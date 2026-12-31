@@ -81,7 +81,38 @@ public final class ScenarioTitleChecks {
             clearCache();
         }
         plusHarmony(root);
+        afterSeasons(root);
         System.out.println("Scenario title fixtures passed, " + checks + " checks");
+    }
+
+    private void afterSeasons(File root) throws Exception {
+        File base = new File(root, "DCAS/AdvData"), id = new File(root, "DCAS/id_Data");
+        File en = new File(root, "DCAS/eng_data"), slot = new File(root, "DCAS/DCAS02.dat");
+        Files.createDirectories(base.toPath());
+        Files.createDirectories(id.toPath());
+        Files.createDirectories(en.toPath());
+        GameLibrary.Entry game = entry(base, id, en, "dcas");
+        Object previous = selected.get(activity);
+        try {
+            selected.set(activity, game);
+            for (boolean remote : new boolean[]{false, true}) {
+                game.remote = remote;
+                for (String language : new String[]{"jp", "id", "en", "jp"}) {
+                    game.language = language;
+                    clearCache();
+                    caption(slot, "as_00_main", "思い出のアルバム", true);
+                    caption(slot, "as_01_winter", "もうすぐクリスマス", true);
+                    caption(slot, "as_02_spring", "愛し合っているのが一番", true);
+                    caption(slot, "as_03_summer", "一足遅れの夏休み", true);
+                    caption(slot, "as_04_autumn", "行楽の秋", true);
+                    caption(slot, "as_ktr_0318_01", "春休みの過ごし方", true);
+                    caption(slot, "as_unknown", "AS_UNKNOWN", true);
+                }
+            }
+        } finally {
+            selected.set(activity, previous);
+            clearCache();
+        }
     }
 
     private void plusHarmony(File root) throws Exception {
@@ -208,9 +239,14 @@ public final class ScenarioTitleChecks {
     }
 
     private void caption(File slot, String script, String expected) throws Exception {
-        byte[] save = new byte[256];
+        caption(slot, script, expected, false);
+    }
+
+    private void caption(File slot, String script, String expected, boolean dc1Native) throws Exception {
+        byte[] save = new byte[dc1Native ? 0x2944 : 256];
+        if (dc1Native) save[0] = 1;
         byte[] name = script.toUpperCase(java.util.Locale.ROOT).getBytes(StandardCharsets.US_ASCII);
-        System.arraycopy(name, 0, save, 8, name.length);
+        System.arraycopy(name, 0, save, dc1Native ? 4 : 8, name.length);
         write(slot, save);
         String actual = (String) resolve.invoke(activity, slot, 1);
         check(expected.equals(actual), script + ": expected " + expected + ", got " + actual);

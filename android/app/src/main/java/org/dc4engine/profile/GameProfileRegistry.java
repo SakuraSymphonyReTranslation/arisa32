@@ -1,6 +1,7 @@
 package org.dc4engine.profile;
 
 import java.io.File;
+import java.io.IOException;
 import java.util.*;
 
 public final class GameProfileRegistry {
@@ -77,6 +78,11 @@ public final class GameProfileRegistry {
                     && profile.isNativeSaveFile(filename)) return profile.getId();
         }
         return null;
+    }
+
+    /** Shared native formats can match several profiles. The selected game supplies the target identity. */
+    public static Set<String> nativeSystemProfileIds(File file) throws IOException {
+        return NativeSystemData.compatibleProfiles(file);
     }
 
     public static GameProfile resolveProfile(File dataRoot, String titleOrPath) {

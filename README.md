@@ -6,7 +6,7 @@
 
 Mainkan **Da Capo** dan **Dal Segno** di HP Android dengan berkas game milik Anda. Jika game sudah ada di HP, Anda bisa langsung bermain tanpa PC, akun Google, atau koneksi internet.
 
-[Unduh APK Android](https://github.com/SakuraSymphonyReTranslation/arisa32/releases/latest) · [Apa yang baru di v0.8.9](docs/releases/v0.8.9/id.md) · [Riwayat versi](CHANGELOG.md)
+[Unduh APK Android](https://github.com/SakuraSymphonyReTranslation/arisa32/releases/latest) · [Update Tahun Baru v0.9.0](docs/releases/v0.9.0/id.md) · [Riwayat versi](CHANGELOG.md)
 
 ## Daftar isi
 
@@ -21,16 +21,16 @@ Mainkan **Da Capo** dan **Dal Segno** di HP Android dengan berkas game milik And
 
 Anda perlu HP Android 5.0 atau lebih baru (ARM64 atau ARMv7) dan salinan sah game yang didukung. APK tidak berisi game atau patch terjemahan.
 
-1. Di [halaman rilis](https://github.com/SakuraSymphonyReTranslation/arisa32/releases/latest), buka **Assets**. Unduh dan pasang **Arisa32-v0.8.9.apk**. Berkas dengan akhiran `-debug.apk` hanya untuk pengujian.
+1. Di [halaman rilis](https://github.com/SakuraSymphonyReTranslation/arisa32/releases/latest), buka **Assets**. Unduh dan pasang **Arisa32-v0.9.0.apk**. Berkas dengan akhiran `-debug.apk` hanya untuk pengujian.
 2. Salin folder game lengkap ke HP. Jika game sudah ada di kartu microSD atau drive USB OTG, pilih **Penyimpanan Eksternal** pada langkah berikutnya.
 3. Buka Arisa32. Ketuk **+ Pilih Folder Game**. Jika sudah ada game di pustaka, ketuk **+ Tambah game**.
 4. Pilih judul dan edisi game, lalu **Pilih folder (Pengelola Berkas / SAF)**. Buka folder `AdvData` dan izinkan Arisa32 mengaksesnya.
 5. Setelah kartu game muncul di pustaka, ketuk **Jalankan**.
 
 > [!IMPORTANT]
-> **Sudah memakai v0.8.9?** Unduh ulang **Arisa32-v0.8.9.apk** dari [halaman rilis](https://github.com/SakuraSymphonyReTranslation/arisa32/releases/tag/v0.8.9) dan pasang langsung tanpa menghapus aplikasi. Versi dan kode tetap sama, jadi aplikasi tidak menawarkan pembaruan ini secara otomatis. APK pengganti memperbaiki simpanan lintas bahasa dan menampilkan pesan jika login Google gagal.
+> **Update Tahun Baru 0.9.0** menambahkan D.C. After Seasons, Cloud Save untuk Remote Play, impor save PC tanpa manifest, dan perbaikan galeri serta menu D.C.1. Baca [catatan rilis](docs/releases/v0.9.0/id.md) untuk rincian dan batas dukungan.
 
-APK rilis v0.8.6 hingga v0.8.8 juga bisa diperbarui langsung. Jika masih memakai v0.8.5 atau lebih lama, atau beralih dari debug ke rilis, [cadangkan simpanan](#simpan-dan-pulihkan-progres) di luar folder aplikasi sebelum menghapus versi lama.
+APK rilis resmi v0.8.6 hingga v0.8.9 bisa diperbarui langsung tanpa menghapus aplikasi. Jika masih memakai v0.8.5 atau lebih lama, atau beralih dari debug ke rilis, [cadangkan simpanan](#simpan-dan-pulihkan-progres) di luar folder aplikasi sebelum menghapus versi lama.
 
 ## Game yang didukung
 
@@ -45,7 +45,7 @@ Arisa32 mengenali 26 judul di HP. Pilih edisi yang sesuai agar aplikasi membaca 
 | D.S. | Dal Segno (MangaGamer 18+, Steam 18+ atau Steam All Ages), Dal Segno in Future (D.S. i.F.) |
 | Collab / Alt | C.D. Christmas Days \~Circus Disc Christmas Days\~, Circus Disk Christmas Days 2, T.P. Sakura \~Time Paladin Sakura\~ |
 
-Dukungan tiap fitur bisa berbeda antarjudul. **D.C.4 Fortunate Departures** dan **D.C.4 Sweet Harmony** memakai mesin game lain dan belum didukung.
+Dukungan tiap fitur bisa berbeda antarjudul. Judul dalam katalog yang memakai fallback Generic Circus belum mendapat pemeriksaan save khusus setara profil lainnya. **D.C.4 Fortunate Departures** dan **D.C.4 Sweet Harmony** memakai mesin game lain dan belum didukung.
 
 ## Pilih bahasa game
 
@@ -68,11 +68,12 @@ Saat pilihan cerita atau peta muncul, buka menu samping dan pilih **Save**. Pada
 
 - **Buat cadangan** lewat **Kelola → Ekspor simpanan**. Simpan ZIP di luar folder aplikasi. Sertakan `.dat.arisa` jika tersedia agar cadangan menyimpan lebih banyak informasi adegan.
 - **Pulihkan cadangan** lewat **Kelola → Impor simpanan** pada game dan edisi yang sama.
-- **Cloud Save** bersifat opsional. Masuk dengan Google jika ingin mencadangkan progres ke Google Drive. Baca [kebijakan privasi](PRIVACY.md).
+- ZIP PC tanpa manifest dapat dikenali melalui profil tujuan dan berkas native yang didukung. Jumlah berkas yang berubah setelah bermain di PC mengikuti isi impor aktual. Data sistem saja tetap memerlukan struktur yang sesuai.
+- **Cloud Save** bersifat opsional dan mencakup koleksi lokal serta simpanan Remote Play yang tercatat untuk akun aktif. Perpindahan cadangan antara keduanya meminta persetujuan. Baca [kebijakan privasi](PRIVACY.md).
 
 ## Main dari PC
 
-Jika ruang di HP terbatas, [Arisa32 Bridge](https://github.com/SakuraSymphonyReTranslation/Arisa32-Bridge) bisa membagikan berkas game dari komputer Windows, Linux, atau Mac. Game tetap berjalan di HP. **Bridge membutuhkan Arisa32 di Android** dan mendukung [23 profil game](https://github.com/SakuraSymphonyReTranslation/Arisa32-Bridge#game-yang-bisa-dibagikan).
+Jika ruang di HP terbatas, [Arisa32 Bridge](https://github.com/SakuraSymphonyReTranslation/Arisa32-Bridge) bisa membagikan berkas game dari komputer Windows, Linux, atau Mac. Game tetap berjalan di HP. **Bridge membutuhkan Arisa32 di Android**. Lihat [daftar profil Bridge](https://github.com/SakuraSymphonyReTranslation/Arisa32-Bridge#game-yang-bisa-dibagikan). Onsen Hen, Featuring Yun2!, Christmas Days 1 dan 2, serta T.P. Sakura belum dapat diterima sebagai profil Remote Play oleh Android.
 
 1. Hubungkan kedua perangkat ke jaringan rumah yang sama. PC boleh memakai kabel Ethernet dan HP memakai Wi-Fi.
 2. Di HP, masuk ke **Cloud Save**. Di Bridge, tambahkan game dan masuk dengan akun Google yang sama.
@@ -82,6 +83,8 @@ Jika ruang di HP terbatas, [Arisa32 Bridge](https://github.com/SakuraSymphonyReT
 Kartu tetap ada setelah Anda keluar dari game selama koneksi masih aktif. Jika koneksi terputus, hubungkan lagi dengan akun dan game yang sama untuk membuka simpanan Anda.
 
 **Di mana progres saya?** Arisa32 menyimpan Save dan Quick Save Remote Play di ruang privat aplikasi di HP, terpisah dari simpanan game lokal dan PC. Semua bahasa berbagi slot yang sama. Saat terhubung, pilih **Kelola → Simpanan Remote Play → Ekspor ZIP** dan simpan di folder **Download** sebelum menghapus aplikasi atau membersihkan datanya.
+
+Menu tersebut juga menyediakan **Cloud Save** dan **Hapus simpanan di HP ini**. **Sinkronkan semua game** mencakup save lokal serta Remote Play yang tercatat untuk akun aktif meskipun Bridge terputus.
 
 Jika beberapa bahasa memakai nomor slot yang sama di v0.8.9 lama, Arisa32 memilih simpanan terbaru untuk tiap slot. Gunakan **Kelola → Ekspor simpanan v0.8.9** untuk mengambil salinan asli per bahasa. Cadangkan progres saat ini sebelum memilih **Pulihkan ZIP** karena slot yang sama beserta pratinjaunya akan diganti.
 

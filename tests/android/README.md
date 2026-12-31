@@ -39,7 +39,7 @@ in a task directory under Windows Temp.
 $classes = Join-Path $env:TEMP ('arisa32-release-notes-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $classes | Out-Null
 javac -encoding UTF-8 -d $classes android/app/src/main/java/org/dc4engine/ReleaseNotes.java tests/android/ReleaseNotesChecks.java
-java -cp $classes org.dc4engine.ReleaseNotesChecks docs/releases docs/release-notes/release_notes_v0.8.9.md
+java -cp $classes org.dc4engine.ReleaseNotesChecks docs/releases docs/release-notes/release_notes_v0.9.0.md
 ```
 
 The checks cover app-language selection while the default locale is Japanese,

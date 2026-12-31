@@ -465,10 +465,13 @@ final class BridgeLibraryChecks {
         Instrumentation.ActivityMonitor monitor = host.addMonitor(filter,
                 new Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null), true);
         try {
+            host.waitForIdleSync();
             ui(() -> {
                 Button button = dialog().getButton(AlertDialog.BUTTON_POSITIVE);
-                check(label.contentEquals(button.getText()) && button.performClick(), label);
+                check(label.contentEquals(button.getText()), "Expected " + label + ", got " + button.getText());
+                check(button.performClick(), label);
             });
+            host.waitForIdleSync();
             check(monitor.getHits() == 1, "ZIP picker: " + action);
         } finally {
             host.removeMonitor(monitor);

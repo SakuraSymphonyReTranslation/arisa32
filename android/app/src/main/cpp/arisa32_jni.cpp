@@ -1728,6 +1728,16 @@ Java_org_dc4engine_Dc4Activity_dc4Quit(JNIEnv* env, jobject) {
     destroy_engine(env);
 }
 
+JNIEXPORT void JNICALL
+Java_org_dc4engine_Arisa32Activity_dc4RelocateSaveDirectory(JNIEnv* env, jobject, jstring directory) {
+    Engine* e = g_engine;
+    if (!e || !e->scene) return;
+    e->save_dir = jstr_to_std(env, directory);
+    g_config.saves = e->save_dir;
+    e->scene->set_auto_save_path(e->save_dir.empty() ? std::string{}
+            : dc4::auto_save_target(e->save_dir, e->scene->save_format_version()).string());
+}
+
 static bool resume_dalsegno_config(Engine* e) {
     if (!e || !e->scene || !e->scene->resume_dalsegno_config()) return false;
     save_profile(e);

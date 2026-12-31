@@ -23,7 +23,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 /** Google Drive backups stay in the app's private appDataFolder. */
-final class GoogleDriveCloudClient {
+final class GoogleDriveCloudClient implements CloudSaveStorage {
     static final String SCOPE_APPDATA = "https://www.googleapis.com/auth/drive.appdata";
     private static final String OAUTH_SCOPE = "oauth2:" + SCOPE_APPDATA;
     private static final String DRIVE_API = "https://www.googleapis.com/drive/v3";
@@ -135,11 +135,11 @@ final class GoogleDriveCloudClient {
         return builder.build();
     }
 
-    boolean isSignedIn() {
+    public boolean isSignedIn() {
         return !prefs.getString("account_email", "").isEmpty();
     }
 
-    AccountInfo currentAccount() {
+    public AccountInfo currentAccount() {
         String email = prefs.getString("account_email", "");
         if (email.isEmpty()) return null;
         return new AccountInfo(
@@ -148,7 +148,7 @@ final class GoogleDriveCloudClient {
                 prefs.getString("account_name", ""));
     }
 
-    void signOut() {
+    public void signOut() {
         String cachedToken = prefs.getString("cached_token", "");
         prefs.edit().clear().apply();
         if (!cachedToken.isEmpty()) {
@@ -242,7 +242,7 @@ final class GoogleDriveCloudClient {
         return new AccountInfo(id, email, name);
     }
 
-    RemoteFile findAppDataFile(String fileName) throws IOException {
+    public RemoteFile findAppDataFile(String fileName) throws IOException {
         String query = "name='" + fileName.replace("'", "\\'") + "' and trashed=false";
         String url = DRIVE_API + "/files?spaces=appDataFolder&pageSize=5"
                 + "&q=" + URLEncoder.encode(query, "UTF-8")
@@ -254,7 +254,7 @@ final class GoogleDriveCloudClient {
     }
 
     /** Lists all non-trashed cloud save files stored in Google Drive's private appDataFolder. */
-    List<RemoteFile> listAppDataFiles() throws IOException {
+    public List<RemoteFile> listAppDataFiles() throws IOException {
         List<RemoteFile> out = new ArrayList<>();
         String token = requireAccessToken();
         String pageToken = "";
@@ -282,7 +282,7 @@ final class GoogleDriveCloudClient {
     }
 
     /** Deletes a single file from Google Drive appDataFolder (404 treated as already deleted). */
-    void deleteAppDataFile(String fileId) throws IOException {
+    public void deleteAppDataFile(String fileId) throws IOException {
         if (fileId == null || fileId.isEmpty()) return;
         String token = requireAccessToken();
         try {
@@ -306,7 +306,7 @@ final class GoogleDriveCloudClient {
         }
     }
 
-    RemoteFile uploadAppDataFile(String existingFileId, String fileName, byte[] payload,
+    public RemoteFile uploadAppDataFile(String existingFileId, String fileName, byte[] payload,
                                  Map<String, String> appProperties) throws IOException {
         String token = requireAccessToken();
         try {
@@ -365,7 +365,7 @@ final class GoogleDriveCloudClient {
         }
     }
 
-    byte[] downloadFile(String fileId) throws IOException {
+    public byte[] downloadFile(String fileId) throws IOException {
         String token = requireAccessToken();
         try {
             return downloadOnce(token, fileId);

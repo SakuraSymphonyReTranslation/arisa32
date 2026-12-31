@@ -49,9 +49,9 @@ final class GameDataChecks {
         byte[] catalogue = Files.readAllBytes(names.toPath());
         Files.delete(names.toPath());
         check(GameLibrary.fingerprint(complete).equals(GameLibrary.fingerprint(patch)), "patch shares the game's script fingerprint");
-        check(call("probeDir", new Class<?>[]{File.class}, complete) != null, "complete data found");
-        check(call("probeDir", new Class<?>[]{File.class}, complete.getParentFile()) != null, "parent folder found");
-        check(call("probeDir", new Class<?>[]{File.class}, patch) == null, "scan skips incomplete patch");
+        check(GameLibrary.probeDir(complete) != null, "complete data found");
+        check(GameLibrary.probeDir(complete.getParentFile()) != null, "parent folder found");
+        check(GameLibrary.probeDir(patch) == null, "scan skips incomplete patch");
         check(GameLibrary.baseDataError(patch) != null, "missing catalogue rejected");
         Files.write(names.toPath(), new byte[]{7,0,0,0});
         check(GameLibrary.baseDataError(patch) != null, "truncated header rejected");
@@ -103,7 +103,7 @@ final class GameDataChecks {
         check(GameLibrary.baseDataError(patch) == null, "lowercase catalogue accepted");
         File legacy = new File(folder, "classic/MES"); legacy.mkdirs();
         Files.write(new File(legacy, "main.mes").toPath(), new byte[]{1});
-        check(call("probeDir", new Class<?>[]{File.class}, legacy.getParentFile()) != null, "classic script flow remains supported");
+        check(GameLibrary.probeDir(legacy.getParentFile()) != null, "classic script flow remains supported");
 
         ui(() -> call("launchGame", new Class<?>[]{GameLibrary.Entry.class}, game));
         long deadline = SystemClock.uptimeMillis() + 15000;

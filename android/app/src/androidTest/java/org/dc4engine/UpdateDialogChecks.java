@@ -15,6 +15,7 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
@@ -42,6 +43,7 @@ public final class UpdateDialogChecks extends Instrumentation {
     private boolean gameDataOnly;
     private boolean bridgeLibraryOnly;
     private boolean saveImportOnly;
+    private boolean cloudSaveOnly;
     private boolean installerOnly;
     private String installMode;
     private String notesTag;
@@ -60,6 +62,7 @@ public final class UpdateDialogChecks extends Instrumentation {
         gameDataOnly = arguments != null && "true".equals(arguments.getString("gameDataOnly"));
         bridgeLibraryOnly = arguments != null && "true".equals(arguments.getString("bridgeLibraryOnly"));
         saveImportOnly = arguments != null && "true".equals(arguments.getString("saveImportOnly"));
+        cloudSaveOnly = arguments != null && "true".equals(arguments.getString("cloudSaveOnly"));
         installerOnly = arguments != null && "true".equals(arguments.getString("installerOnly"));
         installMode = arguments == null ? null : arguments.getString("installMode");
         notesTag = arguments == null ? "v0.6.3" : arguments.getString("notesTag", "v0.6.3");
@@ -79,7 +82,7 @@ public final class UpdateDialogChecks extends Instrumentation {
             }
             getTargetContext().getSharedPreferences("launcher", 0).edit().putBoolean("autoCheckUpdate", false).commit();
             if (installerOnly) UpdateInstallChecks.prepare(this);
-            if (graphicsOnly || navigationOnly || screenOnly || galleryOnly || cursorOnly || gameDataOnly || bridgeLibraryOnly || fontOnly || saveImportOnly) getTargetContext().getSharedPreferences("launcher", 0).edit()
+            if (graphicsOnly || navigationOnly || screenOnly || galleryOnly || cursorOnly || gameDataOnly || bridgeLibraryOnly || fontOnly || saveImportOnly || cloudSaveOnly) getTargetContext().getSharedPreferences("launcher", 0).edit()
                     .remove(FrameFilter.PREFERENCE).putBoolean("retainSession", false)
                     .remove("pausedGame").remove("pausedLanguage").commit();
             IntentFilter storagePrompt = new IntentFilter(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
@@ -88,7 +91,15 @@ public final class UpdateDialogChecks extends Instrumentation {
             Intent launch = new Intent().setClassName(getTargetContext(), Arisa32Activity.class.getName())
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             activity = (Arisa32Activity) startActivitySync(launch);
+            runOnMainSync(() -> activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));
             waitForIdleSync();
+            if (cloudSaveOnly) {
+                scenario = "Cloud Save and removed game folders";
+                int count = new CloudSaveChecks(this, activity).run();
+                result.putString("stream", "Cloud Save and removed game folder checks passed · " + count + "\n");
+                finish(Activity.RESULT_OK, result);
+                return;
+            }
             if (bridgeLibraryOnly) {
                 scenario = "Remote Play library";
                 check(!Arisa32Activity.isVersionNewer("v0.8.9", "0.8.9"), "same version requires a manual download");
@@ -178,6 +189,7 @@ public final class UpdateDialogChecks extends Instrumentation {
             result.putString("stream", "Update dialog checks passed: " + checks + "\n");
             finish(Activity.RESULT_OK, result);
         } catch (Throwable error) {
+            android.util.Log.e("Arisa32QA", "Checks failed", error);
             result.putString("stream", (saveImportOnly ? "Save import SAF" : gameDataOnly ? "Game data" : cursorOnly ? "Cursor mode" : galleryOnly ? "Gallery preview" : navigationOnly ? "Floating navigation" : graphicsOnly ? "Frame filter" : sidebarOnly ? "Sidebar navigation" : "Update dialog")
                     + " checks FAILED (" + scenario + "): " + error + "\n");
             finish(Activity.RESULT_CANCELED, result);

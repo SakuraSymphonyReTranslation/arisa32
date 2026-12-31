@@ -882,8 +882,11 @@ void SceneRunner::unlock_dcpc_gallery_flag(uint16_t bank, uint16_t id, uint8_t& 
 
 void SceneRunner::merge_dcpc_replay_routes() {
     const bool playing_story = variable(9, 7) == 0;
+    const bool dcas = mes_.dialect == dc4::MesDialect::DCAS;
     for (size_t i = 0; i < kDcpcReplayRouteIndices.size(); ++i) {
         const auto index = kDcpcReplayRouteIndices[i];
+        // DCAS stores the 4-season title calendar (0..3) in var(100, 31), not a boolean route flag.
+        if (dcas && index == 31) continue;
         auto& flag = dcpc_gallery_progress_.routes[i];
         const int value = vm_.read_variable(100, index);
         if (playing_story && value != 0) flag = 1;
@@ -896,6 +899,7 @@ bool SceneRunner::merge_dcpc_clear_progress() {
     bool changed = false;
     for (size_t i = 0; i < kDcpcClearIndices.size(); ++i) {
         const auto index = kDcpcClearIndices[i];
+        if (!dcpc_tracks_clear(index)) continue;
         auto& saved = dcpc_gallery_progress_.clears[i];
         const int value = vm_.read_variable(100, index);
         if (playing_story && value > saved) {
@@ -951,15 +955,17 @@ void SceneRunner::award_dcpc_replay(const std::string& script) {
 
 void SceneRunner::reset_dcpc_gallery() {
     const auto lower = dc4::save_lower(script_name_);
-    dcpc_gallery_script_ = dc4::is_dc1_dialect(mes_.dialect) &&
-        (lower.rfind("cg_", 0) == 0 || lower.rfind("cgmode", 0) == 0);
+    const bool white_season_viewer = mes_.dialect == dc4::MesDialect::DCWS &&
+        (lower == "kabew.mes" || lower == "kabeg.mes" || lower == "kabe.mes");
+    dcpc_gallery_script_ = white_season_viewer || (dc4::is_dc1_dialect(mes_.dialect) &&
+        (lower.rfind("cg_", 0) == 0 || lower.rfind("cgmode", 0) == 0));
     dcpc_gallery_active_ = false;
     dcpc_gallery_image_ = {};
 }
 
 void SceneRunner::load_dcpc_gallery_image(const std::string& reference) {
     if (!dcpc_gallery_script_) return;
-    if (mes_.dialect == dc4::MesDialect::DCPC) {
+    if (mes_.dialect == dc4::MesDialect::DCPC || mes_.dialect == dc4::MesDialect::DCAS) {
         dcpc_gallery_active_ = true;
         dc2pc_scene_buttons_.clear();
         dc2pc_button_wait_ = false;
@@ -1269,7 +1275,10 @@ bool SceneRunner::seed_dc2dm_bgm(const std::string& asset) {
 }
 
 bool SceneRunner::handle_dc2pc_back() {
-    if (dcpc_gallery_active_) return jump_to_label("cancel_label");
+    if (dcpc_gallery_active_) {
+        const std::string target = vm_.has_label("cancel_label") ? "cancel_label" : dc2pc_back_label_;
+        return !target.empty() && jump_to_label(target);
+    }
     if (!waiting_for_time() || sidebar_visible_) return false;
     // The location confirmation screen uses Back to return to the map.
     if (dc2pc_back_label_ != "main" && story_button_wait() && set_sidebar_visible(true)) return true;
@@ -1284,9 +1293,11 @@ bool SceneRunner::open_dcpc_title() {
                load_script(data_ + "/MES/main.mes");
     }
     if (dc4::is_dcsv_game(data_) || dc4::is_dcas_game(data_)) {
-        return load_script(data_ + "/MES/MAIN.mes", "menu0") ||
-               load_script(data_ + "/MES/MAIN.mes", "open") ||
-               load_script(data_ + "/MES/MAIN.mes");
+        const bool ok = load_script(data_ + "/MES/MAIN.mes", "menu0") ||
+                        load_script(data_ + "/MES/MAIN.mes", "open") ||
+                        load_script(data_ + "/MES/MAIN.mes");
+        if (ok && dc4::is_dcas_game(data_)) set_dcas_calendar_season();
+        return ok;
     }
     return load_script(data_ + "/MES/main.mes", "menu0");
 }
@@ -1364,6 +1375,7 @@ void SceneRunner::finish_movie() {
 bool SceneRunner::jump_to_label(std::string label) {
     if (ds_name_pending_) return false;
     if (!vm_.has_label(label)) return false;
+    const bool retain_config = dcpc_config_active() && !dc1_confirm_.active;
     ds_focus_ = -1;
     if (!ds_modal_buttons_.empty()) {
         if (std::none_of(ds_modal_buttons_.begin(), ds_modal_buttons_.end(),
@@ -1401,7 +1413,7 @@ bool SceneRunner::jump_to_label(std::string label) {
     ds_fade_out_pending_ = false;
     ds_shake_ = {};
     if (dc2pc_button_wait_) {
-        if (label == "sysvoice" && dcpc_config_active()) retain_dcpc_config_controls();
+        if (retain_config) retain_dcpc_config_controls();
         dc2pc_scene_buttons_.clear();
         dc2pc_button_wait_ = false;
         dc2pc_back_label_.clear();
@@ -1762,7 +1774,7 @@ bool SceneRunner::dispatch_dcpc_command(const MesCommand& c) {
             sync_dcpc_audio();
             persist_dcpc_system_voice();
         }
-        dc2pc_button_wait_ = !dc2pc_scene_buttons_.empty();
+        dc2pc_button_wait_ = !dc2pc_scene_buttons_.empty() || (c.p1 == 0 && !dc2pc_back_label_.empty());
         if (dc2pc_button_wait_) dc2pc_present_pending_ = dc2pc_black_ = false;
         script_wait_skippable_ = !dc2pc_button_wait_;
         break;
@@ -1841,6 +1853,15 @@ bool SceneRunner::dispatch_dcpc_command(const MesCommand& c) {
         return true;
     case 0x3E:
         if (!dc2pc_scene_buttons_.empty()) dc2pc_scene_buttons_.back().system_voice = c.str;
+        return true;
+    case 0x40:
+        dc1_confirm_.yes_label = c.str;
+        return true;
+    case 0x41:
+        dc1_confirm_.no_label = c.str;
+        return true;
+    case 0x44:
+        open_dc1_confirm_prompt(c.str);
         return true;
     case 0x46:
         if (sheet_slot >= 0) load_dcpc_sheet(sheet_slot, c.str);
@@ -1988,7 +2009,7 @@ bool SceneRunner::dispatch_dc1_fandisk_command(const MesCommand& c) {
             sync_dcpc_audio();
             persist_dcpc_system_voice();
         }
-        dc2pc_button_wait_ = !dc2pc_scene_buttons_.empty();
+        dc2pc_button_wait_ = !dc2pc_scene_buttons_.empty() || (c.p1 == 0 && !dc2pc_back_label_.empty());
         if (dc2pc_button_wait_) dc2pc_present_pending_ = dc2pc_black_ = false;
         script_wait_skippable_ = !dc2pc_button_wait_;
         break;
@@ -2000,6 +2021,12 @@ bool SceneRunner::dispatch_dc1_fandisk_command(const MesCommand& c) {
         scene_end_ = true;
         return true;
     case 0x12:
+        if (dcpc_gallery_active_ && c.p1 == 0 && c.p2 == 1) {
+            script_wait_ms_ = kDcpcGalleryClickWait;
+            script_wait_pending_ = script_wait_skippable_ = true;
+            ++dcpc_gallery_revision_;
+            return true;
+        }
         if (c.p1 == 160 && dc2pc_back_label_ == "menu1" &&
             dc4::save_lower(script_name_) == "main.mes" && vm_.has_label("menu1")) {
             dcpc_title_hold_ = script_wait_pending_ = script_wait_skippable_ = true;
@@ -2040,6 +2067,7 @@ bool SceneRunner::dispatch_dc1_fandisk_command(const MesCommand& c) {
         return true;
     case 0x1C:
         if (c.p1 == 1 && c.p2 <= 1) set_dcpc_story_date(c.p2 == 0);
+        else if (c.dcas && c.p1 == 20 && c.p2 == 0) set_dcas_calendar_season();
         else if (c.dcsv && c.p1 == 12 && c.p2 <= 5) handle_dcsv_circus_status_opcode(c.p2);
         else if (c.dcsv && (c.p1 == 15 || c.p1 == 16 || c.p1 == 20)) handle_dcsv_pinball_opcode(c.p1, c.p2);
         return true;
@@ -2049,6 +2077,9 @@ bool SceneRunner::dispatch_dc1_fandisk_command(const MesCommand& c) {
             pending_scene_blit_ = false;
             scene_dirty_ = true;
         }
+        return true;
+    case 0x26:
+        set_dcpc_petals(c.p1, c.p2);
         return true;
     case 0x2D:
         load_sheet(c.p1 + 11, c.str);
@@ -2555,7 +2586,10 @@ bool SceneRunner::dispatch_ui_chip_command(const dc4::MesCommand& c) {
                 controls.clear();
                 // D.C.P.C. paints the Character Selection panel before resetting controls.
                 if (c.dc1()) captured_slider_ = -1;
-                else scene_chips_.clear();
+                if (!c.dcpc && (!c.dc1() || c.p1 == 0)) {
+                    scene_chips_.clear();
+                    pending_scene_blit_ = false;
+                }
                 scene_dirty_ = true;
             }
             if (c.dc2dm) {
@@ -3815,6 +3849,7 @@ bool SceneRunner::load_ui_script(const std::string& mes_path) {
     static_chips_.clear();
     buttons_.clear();
     dc2pc_choices_.clear();
+    dc1_confirm_controls_.clear();
     dc2dm_toolbar_.clear();
     dcpc_ui_ = dc4::is_dc1_dialect(ui.dialect);
     dc2pc_ui_ = dc4::mes_uses_classic_dc2(ui.dialect, ui.version);
@@ -3843,6 +3878,9 @@ bool SceneRunner::load_ui_script(const std::string& mes_path) {
         static_chips_.push_back(UiChip{696, 440, 0, compact_window ? 216 : 224, 96, 160, 37, true});
         load_classic_dialogue_buttons(stream);
         load_dc2pc_choices(stream);
+        load_sheets(mes_path);
+        dc4::MesStream confirm_stream(ui);
+        load_dc1_confirm_controls(confirm_stream);
         load_dc2pc_sidebar();
         return true;
     }
@@ -4831,7 +4869,7 @@ void SceneRunner::start_dcpc_transition(int mode, int parameter) {
     case 0: case 1: case 2: case 5:
         start_dc2pc_transition(mode);
         return;
-    case 13: case 14:
+    case 13: case 14: case 20:
         start_dc2ty_transition(mode, parameter);
         return;
     case 3: case 4: case 6:
@@ -6387,7 +6425,7 @@ void SceneRunner::draw(int reveal_chars) {
             (reveal_chars < 0 || size_t(reveal_chars) >= visible_text_length())) {
             const int frame_idx = std::max(0, wait_frame_) % 8;
             UiChip marker = kDcpcWaitMarker;
-            if (mes_.dialect == dc4::MesDialect::DCWS) {
+            if (mes_.dialect == dc4::MesDialect::DCWS || mes_.dialect == dc4::MesDialect::DCAS) {
                 marker.src_x = 552 + frame_idx * marker.w;
                 marker.src_y = 216;
             } else {
@@ -6515,13 +6553,42 @@ void SceneRunner::draw_dcpc_sidebar_date() {
     if (weekday >= 0 && weekday <= 6) chip(160, 14, 432 + weekday * 32, 336, 32, 24);
 }
 
+void SceneRunner::set_dcas_calendar_season() {
+    const std::time_t now = std::time(nullptr);
+    std::tm local{};
+#ifdef _WIN32
+    localtime_s(&local, &now);
+#else
+    localtime_r(&now, &local);
+#endif
+    const int month = local.tm_mon + 1;
+    // Matches DCAS.exe 0x407A43: Mar-May=0, Jun-Aug=1, Sep-Nov=2, Dec-Feb=3.
+    const int season = (month >= 3 && month <= 5) ? 0
+        : (month >= 6 && month <= 8) ? 1
+        : (month >= 9 && month <= 11) ? 2 : 3;
+    vm_.write_variable(100, 31, season);
+}
+
+static const char* dcpc_petal_atlas_path(int mode, bool dcas) {
+    switch (mode) {
+    case 1: return "SYSTEM/sacra01.crx";
+    case 3: return dcas ? "SYSTEM/yuki01.crx" : nullptr;
+    case 4: return "SYSTEM/sacra02.crx";
+    case 9: return dcas ? "SYSTEM/sacra03.crx" : nullptr;
+    case 10: return dcas ? "SYSTEM/sacra04.crx" : nullptr;
+    default: return nullptr;
+    }
+}
+
 void SceneRunner::set_dcpc_petals(int mode, int density) {
-    if (mode == 0 || mode == 2 || mode == 3) {
+    const bool dcas = mes_.dialect == dc4::MesDialect::DCAS || dc4::is_dcas_game(data_);
+    if (mode == 0 || mode == 2 || (!dcas && mode == 3)) {
         dcpc_petals_ = {};
         return;
     }
     // 255 controls a separate title flag in MAIN.MES.
-    if (mode != 1 && mode != 4) return;
+    const char* atlas_path = dcpc_petal_atlas_path(mode, dcas);
+    if (!atlas_path) return;
 
     auto& petals = dcpc_petals_;
     if (petals.mode != mode) petals = {};
@@ -6531,12 +6598,13 @@ void SceneRunner::set_dcpc_petals(int mode, int density) {
     petals.particles.clear();
     if (petals.density == 0) return;
 
-    const bool night = mode == 4;
+    // DCAS.exe 0x4160A3/0x416180: winter snow (mode 3) and night sakura (mode 4) use row 5.
+    const bool single_row = mode == 3 || mode == 4;
     if (petals.frames[5].empty()) {
         Image atlas;
-        if (!load_grp_crx(night ? "SYSTEM/sacra02.crx" : "SYSTEM/sacra01.crx", &atlas, nullptr) ||
+        if (!load_grp_crx(atlas_path, &atlas, nullptr) ||
                 atlas.w < 256 || atlas.h < 164) return;
-        for (size_t row = night ? 5 : 0; row < petals.frames.size(); ++row) {
+        for (size_t row = single_row ? 5 : 0; row < petals.frames.size(); ++row) {
             for (int cell = 0; cell < kDcpcPetalCells[row]; ++cell)
                 petals.frames[row].push_back(crop_image(atlas, cell * 32, int(row) * 28, 32, 24));
         }
@@ -6544,13 +6612,13 @@ void SceneRunner::set_dcpc_petals(int mode, int density) {
     const int count = kDcpcPetalCounts[petals.density];
     petals.particles.reserve(count);
     for (int i = 0; i < count; ++i) {
-        const int row = night ? 5 : effect_random(6);
+        const int row = single_row ? 5 : effect_random(6);
         const int frame_ticks = kDcpcPetalFrameTicks[row];
         DcpcPetals::Particle particle{};
         particle.x = effect_random(800);
         particle.y = -32 - effect_random(300);
         particle.row = row;
-        particle.fall = night ? 2 + effect_random(4) : 4 + effect_random(8);
+        particle.fall = single_row ? 2 + effect_random(4) : 4 + effect_random(8);
         particle.sway = 4 + effect_random(8);
         particle.phase_step = 4 + effect_random(8);
         particle.frame_ticks = frame_ticks + effect_random(frame_ticks);
@@ -6588,6 +6656,8 @@ void SceneRunner::draw_dcpc_petals() {
     if (!dcpc_petals_visible()) return;
     constexpr float radians_per_degree = 3.14159265f / 180.f;
     const bool low_intensity = visual_effect_level() == 1;
+    // DCAS.exe 0x416534 draws YUKI01 snow at 12/16 (192) alpha and petals/leaves at 8/16 (128).
+    const uint8_t alpha = dcpc_petals_.mode == 3 ? 192 : 128;
     for (size_t i = 0; i < dcpc_petals_.particles.size(); ++i) {
         if (low_intensity && (i & 1u)) continue;
         const auto& particle = dcpc_petals_.particles[i];
@@ -6595,7 +6665,7 @@ void SceneRunner::draw_dcpc_petals() {
         const float x = particle.x + particle.sway * std::sin(particle.phase * radians_per_degree);
         blit(&frame_, kScreenW, kScreenH, 160 + int(std::lround(x * kClassicSceneScale)),
              int(std::lround(particle.y * kClassicSceneScale)),
-             dcpc_petals_.frames[particle.row][particle.cell], kClassicSceneScale, 128);
+             dcpc_petals_.frames[particle.row][particle.cell], kClassicSceneScale, alpha);
     }
 }
 
@@ -7573,6 +7643,11 @@ void SceneRunner::draw_classic_choices() {
         auto text = display_text(raw_choice, 22, dm_latin).text;
         for (char16_t& ch : text) if (ch == u'\n' || ch == u'\r') ch = u' ';
         if (dc4::is_latin()) std::replace(text.begin(), text.end(), u'\u3000', u' ');
+        if (mes_.dialect == dc4::MesDialect::DCWS) {
+            // Keep White Season's added marker out of the VM caption and saves.
+            const auto first = text.find_first_not_of(u" \t\r\n\u00A0\u3000");
+            if (first != std::u16string::npos && text[first] != u'\u25CB') text.insert(first, u"\u25CB ");
+        }
         if ((dc2ty || dc2fl || dc2sc) && dc2ty_choice_text(&text)) {
             const int panel_width = int(std::lround(b.w / 1.2)), panel_height = int(std::lround(b.h / 1.2));
             auto label = dc2ty_choice_label(*font_, text, panel_width - 25, std::min(28, panel_height - 9));
@@ -7965,6 +8040,66 @@ std::u16string SceneRunner::format_dc1_caption(const std::string& raw, bool* sma
     return sjis_to_utf16(expanded);
 }
 
+void SceneRunner::load_dc1_confirm_controls(dc4::MesStream& stream) {
+    dc1_confirm_controls_.clear();
+    dc1_confirm_text_x_ = dc1_confirm_text_y_ = 8;
+    dc4::MesCommand c;
+    UiChip pending;
+    int group = -1;
+    while (stream.next(&c)) {
+        c = dc4::mes_engine_command(c);
+        if (c.raw_op == 0x04 && c.kind == dc4::CmdKind::Param2) {
+            if (group == 1) break;
+            group = c.p1;
+            continue;
+        }
+        if (group != 1) continue;
+        if (c.opcode() == dc4::Opcode::CONTROL) {
+            UiButton button;
+            button.x = int16_t(c.words[0]);
+            button.y = int16_t(c.words[1]);
+            button.w = int16_t(c.words[2]) - button.x;
+            button.h = int16_t(c.words[3]) - button.y;
+            dc1_confirm_controls_.push_back(button);
+            pending = {};
+            continue;
+        }
+        if (dc1_confirm_controls_.empty()) continue;
+        auto& button = dc1_confirm_controls_.back();
+        switch (c.opcode()) {
+        case dc4::Opcode::JUMP:
+            button.action = c.str;
+            break;
+        case dc4::Opcode::BUTTON_POSITION:
+            pending = UiChip{int16_t(c.words[0]), int16_t(c.words[1]),
+                int16_t(c.words[2]), int16_t(c.words[3]), 0, 0, 0, true};
+            break;
+        case dc4::Opcode::CHIP: {
+            if (!pending.valid) break;
+            pending.w = c.words[0];
+            pending.h = c.words[1];
+            pending.sheet = c.words[2];
+            const int state = (c.words[3] == 9 || c.words[3] == 99) ? 0 : c.words[3];
+            if (pending.w == 0 && pending.h == 0 && state == 0) {
+                dc1_confirm_text_x_ = pending.dst_x;
+                dc1_confirm_text_y_ = pending.dst_y;
+            } else if (state >= 0 && state < 3) {
+                button.layers[state].push_back(pending);
+            }
+            pending = {};
+            break;
+        }
+        default:
+            if ((c.opcode() == dc4::Opcode::CONTROL_CAPTION || (c.dcpc && c.raw_op == 0x51)) &&
+                    (c.words[3] == 9 || c.words[3] == 99)) {
+                dc1_confirm_text_x_ = int16_t(c.words[0]);
+                dc1_confirm_text_y_ = int16_t(c.words[1]);
+            }
+            break;
+        }
+    }
+}
+
 void SceneRunner::open_dc1_confirm_prompt(const std::string& raw_prompt) {
     if (dc1_confirm_.yes_label.empty() && dc1_confirm_.no_label.empty()) return;
     retain_dcpc_config_controls();
@@ -7984,12 +8119,32 @@ void SceneRunner::open_dc1_confirm_prompt(const std::string& raw_prompt) {
         btn.action = target;
         return btn;
     };
-    if (!dc1_confirm_.yes_label.empty())
-        dc2pc_scene_buttons_.push_back(make_btn(bx + 36, by + 84, 112, 36, dc1_confirm_.yes_label));
-    if (!dc1_confirm_.no_label.empty())
-        dc2pc_scene_buttons_.push_back(make_btn(bx + 172, by + 84, 112, 36, dc1_confirm_.no_label));
+    if (!dc1_confirm_controls_.empty()) {
+        for (const auto& original : dc1_confirm_controls_) {
+            UiButton button = original;
+            button.x = 160 + int(std::lround((bx + original.x) * 1.2));
+            button.y = int(std::lround((by + original.y) * 1.2));
+            button.w = int(std::lround((bx + original.x + original.w) * 1.2)) + 160 - button.x;
+            button.h = int(std::lround((by + original.y + original.h) * 1.2)) - button.y;
+            if (button.action == ":y") button.action = dc1_confirm_.yes_label;
+            if (button.action == ":n") button.action = dc1_confirm_.no_label;
+            for (auto& state : button.layers) {
+                for (auto& chip : state) {
+                    chip.dst_x += bx;
+                    chip.dst_y += by;
+                }
+            }
+            dc2pc_scene_buttons_.push_back(std::move(button));
+        }
+    } else {
+        if (!dc1_confirm_.yes_label.empty())
+            dc2pc_scene_buttons_.push_back(make_btn(bx + 36, by + 84, 112, 36, dc1_confirm_.yes_label));
+        if (!dc1_confirm_.no_label.empty())
+            dc2pc_scene_buttons_.push_back(make_btn(bx + 172, by + 84, 112, 36, dc1_confirm_.no_label));
+    }
     dc2pc_back_label_ = dc1_confirm_.no_label;
     dc2pc_button_wait_ = !dc2pc_scene_buttons_.empty();
+    if (dc2pc_button_wait_) dc2pc_present_pending_ = dc2pc_black_ = false;
     script_wait_pending_ = dc2pc_button_wait_;
     script_wait_ms_ = dc2pc_button_wait_ ? -1 : 0;
     script_wait_skippable_ = false;
@@ -7997,6 +8152,15 @@ void SceneRunner::open_dc1_confirm_prompt(const std::string& raw_prompt) {
 }
 
 void SceneRunner::draw_dc1_confirm_prompt() {
+    if (!dc1_confirm_controls_.empty()) {
+        if (font_ && !dc1_confirm_.prompt.empty()) {
+            const int x = 160 + int(std::lround((dc1_confirm_.x + dc1_confirm_text_x_) * 1.2));
+            const int y = int(std::lround((dc1_confirm_.y + dc1_confirm_text_y_) * 1.2));
+            font_->rasterize_line(dc1_confirm_.prompt, x, y + 26, &frame_,
+                                  kScreenW, kScreenH, 26.0f, 0xFFFFFF, false, 0x14515B);
+        }
+        return;
+    }
     auto fill_box = [&](int x, int y, int w, int h, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
         const int x0 = std::max(0, x), y0 = std::max(0, y);
         const int x1 = std::min(kScreenW, x + w), y1 = std::min(kScreenH, y + h);

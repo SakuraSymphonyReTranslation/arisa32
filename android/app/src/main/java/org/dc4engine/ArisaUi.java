@@ -220,7 +220,11 @@ final class ArisaUi {
     static final class DialogBuilder extends AlertDialog.Builder {
         private final Context context;
         private CharSequence title;
-        DialogBuilder(Context c){super(c,R.style.ArisaDialog);context=c;}
+        private final java.util.function.Consumer<AlertDialog> onShown;
+        DialogBuilder(Context c){this(c,null);}
+        DialogBuilder(Context c,java.util.function.Consumer<AlertDialog> onShown){
+            super(c,R.style.ArisaDialog);context=c;this.onShown=onShown;
+        }
         @Override public AlertDialog.Builder setTitle(CharSequence value){title=value;return this;}
         @Override public AlertDialog create(){
             LinearLayout heading=column(context);heading.setPadding(dp(context,20),dp(context,18),dp(context,20),dp(context,10));
@@ -230,6 +234,11 @@ final class ArisaUi {
             caption.setTypeface(Typeface.create("sans-serif-bold",Typeface.BOLD));heading.addView(caption);
             setCustomTitle(heading);
             AlertDialog d=super.create();
+            d.setOnKeyListener((dialog,keyCode,event)->{
+                if(keyCode!=KeyEvent.KEYCODE_ESCAPE)return false;
+                if(event.getAction()==KeyEvent.ACTION_UP&&!event.isCanceled())d.onBackPressed();
+                return true;
+            });
             d.setOnShowListener(ignored->{
                 Window window=d.getWindow();if(window!=null){
                     int width=context.getResources().getDisplayMetrics().widthPixels;
@@ -244,6 +253,8 @@ final class ArisaUi {
                 if(d.getListView()!=null){d.getListView().setDivider(new ColorDrawable(LINE));d.getListView().setDividerHeight(dp(context,1));}
             });return d;
         }
-        @Override public AlertDialog show(){AlertDialog d=create();d.show();return d;}
+        @Override public AlertDialog show(){
+            AlertDialog d=create();d.show();if(onShown!=null)onShown.accept(d);return d;
+        }
     }
 }

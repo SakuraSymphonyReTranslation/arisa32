@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.9.0 - 2027-01-01
+
+[Bahasa Indonesia](docs/releases/v0.9.0/id.md) | [English](docs/releases/v0.9.0/en.md)
+
+### Bahasa Indonesia
+
+Update Tahun Baru / New Year Update.
+
+- Menambahkan profil khusus D.C. After Seasons serta lima judul katalog CIRCUS dengan batas dukungan Generic Circus.
+- Memperbaiki impor ZIP PC tanpa manifest, hitungan berkas yang berubah, data sistem tanpa slot, dan pemulihan progres D.C.P.C., Summer Vacation, serta After Seasons.
+- Menambahkan Cloud Save dan penghapusan save Remote Play di HP, Sync All lintas koleksi, dan persetujuan perpindahan cadangan lokal/Remote Play.
+- Memperbaiki popup Config, judul slot After Seasons, penanda pilihan serta CG preview White Season, dan tanggal sisa halaman Scene Replay D.C.1.
+- Mengecilkan APK release serta debug dengan tetap menyertakan ARM64 dan ARMv7. Versi Android 0.9.0 memakai versionCode 38.
+
+### English
+
+New Year Update / Update Tahun Baru.
+
+- Added a dedicated D.C. After Seasons profile and five CIRCUS catalog titles with Generic Circus support limits.
+- Fixed PC ZIP imports without manifests, changed file counts, system-only saves, and progress restoration for D.C.P.C., Summer Vacation, and After Seasons.
+- Added Remote Play Cloud Save and on-phone save deletion, Sync All across collections, and approval for local/Remote Play backup transfers.
+- Fixed Config popups, After Seasons slot titles, White Season choice markers and CG previews, and leftover D.C.1 Scene Replay dates.
+- Reduced release and debug APK sizes while retaining ARM64 and ARMv7. Android version 0.9.0 uses versionCode 38.
+
 ## 0.8.9 - 2026-12-29
 
 [Bahasa Indonesia](docs/releases/v0.8.9/id.md) | [English](docs/releases/v0.8.9/en.md)

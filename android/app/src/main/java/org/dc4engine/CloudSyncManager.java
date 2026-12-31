@@ -36,6 +36,7 @@ final class CloudSyncManager {
 
     private static final String PREFS = "arisa32_cloud_sync";
     private static final int JOB_ID = 32083;
+    private static final Object QUEUE_LOCK = new Object();
 
     enum Outcome {
         UP_TO_DATE,
@@ -52,6 +53,7 @@ final class CloudSyncManager {
         NETWORK_ERROR,
         SERVER_BUSY,
         QUOTA_FULL,
+        SAVE_BUSY,
         OTHER
     }
 
@@ -68,6 +70,7 @@ final class CloudSyncManager {
 
     static ErrorKind classifyError(Throwable error) {
         if (error == null) return ErrorKind.OTHER;
+        if (error instanceof SaveFileAccess.BusyException) return ErrorKind.SAVE_BUSY;
         if (error instanceof OfflineException) {
             return ((OfflineException) error).wifiOnlyBlocked
                     ? ErrorKind.OFFLINE_WIFI_ONLY : ErrorKind.OFFLINE_NO_INTERNET;
@@ -90,7 +93,7 @@ final class CloudSyncManager {
 
     static boolean isRetryableError(ErrorKind kind) {
         return kind == ErrorKind.OFFLINE_NO_INTERNET || kind == ErrorKind.OFFLINE_WIFI_ONLY
-                || kind == ErrorKind.NETWORK_ERROR || kind == ErrorKind.SERVER_BUSY;
+                || kind == ErrorKind.NETWORK_ERROR || kind == ErrorKind.SERVER_BUSY || kind == ErrorKind.SAVE_BUSY;
     }
 
     static final class SyncResult {
@@ -131,9 +134,17 @@ final class CloudSyncManager {
         final long sizeBytes;
         final long updatedAt;
         final int encryptionMode;
+        final String origin;
+        final String treeHash;
 
         RemoteBackupInfo(String fileId, String fileName, String titleId, String profileId, String language,
                          int fileCount, long sizeBytes, long updatedAt, int encryptionMode) {
+            this(fileId, fileName, titleId, profileId, language, fileCount, sizeBytes, updatedAt,
+                    encryptionMode, CloudSaveTarget.UNKNOWN, "");
+        }
+
+        RemoteBackupInfo(String fileId, String fileName, String titleId, String profileId, String language,
+                         int fileCount, long sizeBytes, long updatedAt, int encryptionMode, String origin, String treeHash) {
             this.fileId = fileId;
             this.fileName = fileName;
             this.titleId = titleId != null ? titleId : "";
@@ -143,6 +154,8 @@ final class CloudSyncManager {
             this.sizeBytes = sizeBytes;
             this.updatedAt = updatedAt;
             this.encryptionMode = encryptionMode;
+            this.origin = CloudSaveTarget.normalizeOrigin(origin);
+            this.treeHash = treeHash != null ? treeHash : "";
         }
 
         String displayTitle(String appLanguage) {
@@ -166,6 +179,35 @@ final class CloudSyncManager {
             if ("en".equalsIgnoreCase(language)) return "EN";
             if ("jp".equalsIgnoreCase(language) || "ja".equalsIgnoreCase(language)) return "JP";
             return language.toUpperCase(Locale.ROOT);
+        }
+    }
+
+    static final class RestoreApproval {
+        final String accountKey, targetScope, fileId, treeHash, origin;
+
+        RestoreApproval(String accountKey, CloudSaveTarget target, RemoteBackupInfo backup) {
+            this.accountKey = accountKey;
+            targetScope = target.stateScope();
+            fileId = backup.fileId;
+            treeHash = backup.treeHash;
+            origin = backup.origin;
+        }
+
+        boolean matches(String account, CloudSaveTarget target, RemoteBackupInfo backup) {
+            return accountKey.equals(account) && targetScope.equals(target.stateScope())
+                    && fileId.equals(backup.fileId) && treeHash.equals(backup.treeHash)
+                    && origin.equals(backup.origin);
+        }
+    }
+
+    static final class OriginConfirmationRequired extends IOException {
+        final RemoteBackupInfo backup;
+        final RestoreApproval approval;
+
+        OriginConfirmationRequired(String account, CloudSaveTarget target, RemoteBackupInfo backup) {
+            super("Confirm the save origin before restoring to this collection.");
+            this.backup = backup;
+            approval = new RestoreApproval(account, target, backup);
         }
     }
 
@@ -196,6 +238,11 @@ final class CloudSyncManager {
             return new PendingTarget(parts[0], parts[1], parts[2], parts[3], parts[4]);
         }
 
+        CloudSaveTarget target() {
+            return new CloudSaveTarget(gameId, new File(savesDirPath), titleId,
+                    GameProfileRegistry.getProfileById(profileId), language);
+        }
+
         private static String safe(String s) {
             return s == null ? "" : s.replace('\t', ' ').replace('\n', ' ');
         }
@@ -204,14 +251,38 @@ final class CloudSyncManager {
     private final Context appContext;
     private final SharedPreferences prefs;
     private final GoogleDriveCloudClient drive;
+    private final CloudSaveStorage storage;
+    private final File filesDir;
+    private final NetworkCheck networkCheck;
+
+    interface NetworkCheck { boolean eligible(); }
 
     CloudSyncManager(Context context) {
         this.appContext = context.getApplicationContext();
         this.prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         this.drive = new GoogleDriveCloudClient(appContext);
+        storage = drive;
+        filesDir = appContext.getFilesDir();
+        networkCheck = this::checkNetworkEligible;
+        migratePendingQueue();
+    }
+
+    CloudSyncManager(File filesDir, SharedPreferences prefs, CloudSaveStorage storage, NetworkCheck networkCheck) {
+        appContext = null;
+        drive = null;
+        this.filesDir = filesDir;
+        this.prefs = prefs;
+        this.storage = storage;
+        this.networkCheck = networkCheck;
     }
 
     GoogleDriveCloudClient drive() { return drive; }
+    GoogleDriveCloudClient.AccountInfo currentAccount() { return storage.currentAccount(); }
+    boolean isSignedIn() { return storage.isSignedIn(); }
+    boolean isCurrentAccount(GoogleDriveCloudClient.AccountInfo account) {
+        GoogleDriveCloudClient.AccountInfo current = currentAccount();
+        return account != null && current != null && account.key().equals(current.key());
+    }
 
     boolean isEnabled() { return prefs.getBoolean("enabled", false); }
     void setEnabled(boolean enabled) {
@@ -262,6 +333,10 @@ final class CloudSyncManager {
     }
 
     boolean isNetworkEligible() {
+        return networkCheck.eligible();
+    }
+
+    private boolean checkNetworkEligible() {
         ConnectivityManager cm = (ConnectivityManager) appContext.getSystemService(Context.CONNECTIVITY_SERVICE);
         if (cm == null) return false;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -290,27 +365,21 @@ final class CloudSyncManager {
         return "arisa32_" + CloudSavePackager.sanitizeKey(id + "_" + profileId + "_" + lang) + ".arisa.enc";
     }
 
-    private String stateKey(String titleId, String profileId, String language) {
-        GoogleDriveCloudClient.AccountInfo acc = drive.currentAccount();
-        String accountScope = acc != null ? CloudSavePackager.sanitizeKey(acc.key()) : "none";
-        return "sync." + accountScope + "." + cloudFileName(titleId, profileId, language);
+    private String stateKey(CloudSaveTarget target) {
+        return accountStatePrefix() + cloudFileName(target.titleId, target.profileId(), target.language)
+                + ".target." + target.stateScope();
     }
 
-    long lastSyncTime(String titleId, String profileId, String language) {
-        return prefs.getLong(stateKey(titleId, profileId, language) + ".time", 0L);
+    long lastSyncTime(CloudSaveTarget target) {
+        return prefs.getLong(stateKey(target) + ".time", 0L);
     }
 
-    private String lastSyncedTreeHash(String titleId, String profileId, String language) {
-        return prefs.getString(stateKey(titleId, profileId, language) + ".hash", "");
+    private String lastSyncedTreeHash(CloudSaveTarget target) {
+        return prefs.getString(stateKey(target) + ".hash", "");
     }
 
-    private String cachedRemoteFileId(String titleId, String profileId, String language) {
-        return prefs.getString(stateKey(titleId, profileId, language) + ".fileId", "");
-    }
-
-    private void recordSyncState(String titleId, String profileId, String language,
-                                 String treeHash, String remoteFileId) {
-        String k = stateKey(titleId, profileId, language);
+    private void recordSyncState(CloudSaveTarget target, String treeHash, String remoteFileId) {
+        String k = stateKey(target);
         prefs.edit()
                 .putString(k + ".hash", treeHash != null ? treeHash : "")
                 .putString(k + ".fileId", remoteFileId != null ? remoteFileId : "")
@@ -319,7 +388,7 @@ final class CloudSyncManager {
     }
 
     private String accountStatePrefix() {
-        GoogleDriveCloudClient.AccountInfo acc = drive.currentAccount();
+        GoogleDriveCloudClient.AccountInfo acc = storage.currentAccount();
         String accountScope = acc != null ? CloudSavePackager.sanitizeKey(acc.key()) : "none";
         return "sync." + accountScope + ".";
     }
@@ -328,14 +397,20 @@ final class CloudSyncManager {
         clearSyncStateByFileName(cloudFileName(titleId, profileId, language));
     }
 
+    void clearSyncStateFor(CloudSaveTarget target) {
+        String key = stateKey(target);
+        prefs.edit().remove(key + ".hash").remove(key + ".fileId").remove(key + ".time").apply();
+        removePending(target.gameId, target.language);
+    }
+
     void clearSyncStateByFileName(String fileName) {
         if (fileName == null || fileName.isEmpty()) return;
         String k = accountStatePrefix() + fileName;
-        prefs.edit()
-                .remove(k + ".hash")
-                .remove(k + ".fileId")
-                .remove(k + ".time")
-                .apply();
+        SharedPreferences.Editor edit = prefs.edit();
+        for (String key : prefs.getAll().keySet()) {
+            if (key.startsWith(k + ".")) edit.remove(key);
+        }
+        edit.apply();
     }
 
     void clearAllSyncStateForCurrentAccount() {
@@ -350,7 +425,7 @@ final class CloudSyncManager {
     /** Lists all Arisa32 cloud save backups stored in the active Google account's Drive appDataFolder. */
     List<RemoteBackupInfo> listCloudBackups() throws IOException {
         requireReadyForNetwork();
-        List<GoogleDriveCloudClient.RemoteFile> files = drive.listAppDataFiles();
+        List<GoogleDriveCloudClient.RemoteFile> files = storage.listAppDataFiles();
         List<RemoteBackupInfo> out = new ArrayList<>();
         for (GoogleDriveCloudClient.RemoteFile rf : files) {
             if (!isArisaBackupFile(rf)) continue;
@@ -367,7 +442,7 @@ final class CloudSyncManager {
         int deleted = 0;
         for (RemoteBackupInfo item : targets) {
             if (item == null || item.fileId == null || item.fileId.isEmpty()) continue;
-            drive.deleteAppDataFile(item.fileId);
+            storage.deleteAppDataFile(item.fileId);
             clearSyncStateByFileName(item.fileName);
             deleted++;
         }
@@ -393,7 +468,8 @@ final class CloudSyncManager {
         int fileCount = (int) rf.propLong("fileCount", 0L);
         long updatedAt = rf.propLong("updatedAt", 0L);
         int encMode = (int) rf.propLong("encMode", CloudSaveCrypto.MODE_AUTO);
-        return new RemoteBackupInfo(rf.id, rf.name, titleId, profileId, language, fileCount, rf.size, updatedAt, encMode);
+        return new RemoteBackupInfo(rf.id, rf.name, titleId, profileId, language, fileCount, rf.size, updatedAt, encMode,
+                rf.prop("origin"), rf.prop("treeHash"));
     }
 
     static String[] parseBackupFileName(String fileName) {
@@ -420,50 +496,91 @@ final class CloudSyncManager {
 
     /** Signs out of Google Drive while preserving all local save files on disk. */
     void signOutKeepLocalSaves() {
-        drive.signOut();
         clearPendingQueue();
+        storage.signOut();
         cancelScheduledJob();
     }
 
+    private String accountKey() {
+        GoogleDriveCloudClient.AccountInfo account = storage.currentAccount();
+        return account != null ? account.key() : "";
+    }
+
+    private String queueKey(boolean review) {
+        return accountStatePrefix() + (review ? "reviewQueue" : "pendingQueue");
+    }
+
+    private void migratePendingQueue() {
+        synchronized (QUEUE_LOCK) { migratePendingQueueLocked(); }
+    }
+
+    private void migratePendingQueueLocked() {
+        if (accountKey().isEmpty() || !prefs.contains("pendingQueue")) return;
+        Set<String> review = new HashSet<>(prefs.getStringSet(queueKey(true), Collections.emptySet()));
+        review.addAll(prefs.getStringSet("pendingQueue", Collections.emptySet()));
+        prefs.edit().putStringSet(queueKey(true), review).remove("pendingQueue").apply();
+    }
+
     void enqueuePending(PendingTarget target) {
-        if (target == null) return;
-        Set<String> set = new HashSet<>(prefs.getStringSet("pendingQueue", Collections.emptySet()));
-        set.removeIf(raw -> {
-            PendingTarget existing = PendingTarget.decode(raw);
-            return existing != null && existing.gameId.equals(target.gameId) && existing.language.equals(target.language);
-        });
-        set.add(target.encode());
-        prefs.edit().putStringSet("pendingQueue", set).apply();
+        putQueued(target, false);
         scheduleRetryJob();
     }
 
+    void enqueueReview(PendingTarget target) { putQueued(target, true); }
+
+    private void putQueued(PendingTarget target, boolean review) {
+        synchronized (QUEUE_LOCK) { putQueuedLocked(target, review); }
+    }
+
+    private void putQueuedLocked(PendingTarget target, boolean review) {
+        if (target == null || accountKey().isEmpty()) return;
+        removePending(target.gameId, target.language);
+        Set<String> set = new HashSet<>(prefs.getStringSet(queueKey(review), Collections.emptySet()));
+        set.add(target.encode());
+        prefs.edit().putStringSet(queueKey(review), set).apply();
+    }
+
     void removePending(String gameId, String language) {
-        Set<String> set = new HashSet<>(prefs.getStringSet("pendingQueue", Collections.emptySet()));
-        boolean changed = set.removeIf(raw -> {
-            PendingTarget existing = PendingTarget.decode(raw);
-            return existing != null && existing.gameId.equals(gameId) && existing.language.equals(language);
-        });
-        if (changed) prefs.edit().putStringSet("pendingQueue", set).apply();
+        synchronized (QUEUE_LOCK) { removePendingLocked(gameId, language); }
+    }
+
+    private void removePendingLocked(String gameId, String language) {
+        for (boolean review : new boolean[]{false, true}) {
+            String key = queueKey(review);
+            Set<String> set = new HashSet<>(prefs.getStringSet(key, Collections.emptySet()));
+            boolean changed = set.removeIf(raw -> {
+                PendingTarget existing = PendingTarget.decode(raw);
+                return existing != null && Objects.equals(existing.gameId, gameId)
+                        && Objects.equals(existing.language, language);
+            });
+            if (changed) prefs.edit().putStringSet(key, set).apply();
+        }
     }
 
     void clearPendingQueue() {
-        prefs.edit().remove("pendingQueue").apply();
+        synchronized (QUEUE_LOCK) {
+            prefs.edit().remove(queueKey(false)).remove(queueKey(true)).remove("pendingQueue").apply();
+        }
     }
 
-    List<PendingTarget> pendingTargets() {
-        Set<String> raw = prefs.getStringSet("pendingQueue", Collections.emptySet());
+    private List<PendingTarget> queuedTargets(boolean review) {
+        migratePendingQueue();
+        Set<String> raw = prefs.getStringSet(queueKey(review), Collections.emptySet());
         List<PendingTarget> out = new ArrayList<>();
         for (String item : raw) {
-            PendingTarget t = PendingTarget.decode(item);
-            if (t != null) out.add(t);
+            PendingTarget target = PendingTarget.decode(item);
+            if (target != null) out.add(target);
         }
         return out;
     }
 
-    int pendingCount() { return pendingTargets().size(); }
+    List<PendingTarget> pendingTargets() { return queuedTargets(false); }
+    List<PendingTarget> reviewTargets() { return queuedTargets(true); }
+    int pendingCount() { return pendingTargets().size() + reviewTargets().size(); }
+    int retryCount() { return pendingTargets().size(); }
 
     void scheduleRetryJob() {
-        if (!isEnabled() || !drive.isSignedIn()) return;
+        if (appContext == null || !isEnabled() || !storage.isSignedIn()) return;
         JobScheduler scheduler = (JobScheduler) appContext.getSystemService(Context.JOB_SCHEDULER_SERVICE);
         if (scheduler == null) return;
         int netType = isWifiOnly() ? JobInfo.NETWORK_TYPE_UNMETERED : JobInfo.NETWORK_TYPE_ANY;
@@ -475,139 +592,142 @@ final class CloudSyncManager {
     }
 
     void cancelScheduledJob() {
+        if (appContext == null) return;
         JobScheduler scheduler = (JobScheduler) appContext.getSystemService(Context.JOB_SCHEDULER_SERVICE);
         if (scheduler != null) scheduler.cancel(JOB_ID);
     }
 
-    /** Called after leaving a game (once native engine has flushed all saves). */
-    SyncResult syncOnGameExit(String gameId, File savesDir, String titleId, GameProfile profile, String language) {
-        if (!isEnabled() || !drive.isSignedIn() || schedule() == SCHEDULE_MANUAL) {
+    private PendingTarget pending(CloudSaveTarget target) {
+        return new PendingTarget(target.gameId, target.titleId, target.profileId(), target.language,
+                target.savesDir.getAbsolutePath());
+    }
+
+    SyncResult syncOnGameExit(CloudSaveTarget target) throws OriginConfirmationRequired {
+        if (!isEnabled() || !storage.isSignedIn() || schedule() == SCHEDULE_MANUAL
+                || !isGameAutoSyncEnabled(target.gameId)) {
             return SyncResult.simple(Outcome.SKIPPED, "Auto-sync disabled", 0);
         }
-        if (!isGameAutoSyncEnabled(gameId)) {
-            return SyncResult.simple(Outcome.SKIPPED, "Game excluded from auto-sync", 0);
-        }
-        String profileId = profile != null ? profile.getId() : "";
-        PendingTarget target = new PendingTarget(gameId, titleId, profileId, language, savesDir.getAbsolutePath());
         if (!isNetworkEligible()) {
-            enqueuePending(target);
-            return SyncResult.simple(Outcome.QUEUED_OFFLINE,
-                    isWifiOnly() ? "wifi_only" : "offline", 0);
+            enqueuePending(pending(target));
+            return SyncResult.simple(Outcome.QUEUED_OFFLINE, isWifiOnly() ? "wifi_only" : "offline", 0);
         }
         try {
-            SyncResult res = syncTwoWay(savesDir, titleId, profile, language, savedPassphrase());
-            if (res.outcome == Outcome.UPLOADED || res.outcome == Outcome.DOWNLOADED || res.outcome == Outcome.UP_TO_DATE) {
-                removePending(gameId, language);
+            SyncResult result = syncTwoWay(target, savedPassphrase());
+            if (result.outcome == Outcome.CONFLICT) enqueueReview(pending(target));
+            else removePending(target.gameId, target.language);
+            return result;
+        } catch (OriginConfirmationRequired error) {
+            enqueueReview(pending(target));
+            throw error;
+        } catch (IOException error) {
+            ErrorKind kind = classifyError(error);
+            if (!isRetryableError(kind)) {
+                enqueueReview(pending(target));
+                return SyncResult.simple(Outcome.SKIPPED, error.getMessage(), 0);
             }
-            return res;
-        } catch (IOException e) {
-            ErrorKind kind = classifyError(e);
-            if (isRetryableError(kind)) {
-                enqueuePending(target);
-                String code = kind == ErrorKind.SERVER_BUSY ? "busy"
-                        : kind == ErrorKind.OFFLINE_WIFI_ONLY ? "wifi_only" : "network";
-                return SyncResult.simple(Outcome.QUEUED_OFFLINE, code, 0);
-            }
-            return SyncResult.simple(Outcome.SKIPPED, e.getMessage(), 0);
+            enqueuePending(pending(target));
+            String code = kind == ErrorKind.SAVE_BUSY ? "save_busy" : kind == ErrorKind.SERVER_BUSY ? "busy"
+                    : kind == ErrorKind.OFFLINE_WIFI_ONLY ? "wifi_only" : "network";
+            return SyncResult.simple(Outcome.QUEUED_OFFLINE, code, 0);
         }
     }
 
-    /** Checks if Google Drive has a newer save before launching a game (when schedule == ON_START_AND_EXIT). */
-    SyncResult checkRemoteNewerBeforeLaunch(File savesDir, String titleId, GameProfile profile, String language)
-            throws IOException {
-        if (!isEnabled() || !drive.isSignedIn() || schedule() != SCHEDULE_ON_START_AND_EXIT || !isNetworkEligible()) {
+    SyncResult checkRemoteNewerBeforeLaunch(CloudSaveTarget target) throws IOException {
+        try (SaveFileAccess.Lease ignored = SaveFileAccess.acquire(target.savesDir)) {
+            return checkRemoteNewerBeforeLaunchLocked(target);
+        }
+    }
+
+    private SyncResult checkRemoteNewerBeforeLaunchLocked(CloudSaveTarget target) throws IOException {
+        if (!isEnabled() || !storage.isSignedIn() || schedule() != SCHEDULE_ON_START_AND_EXIT
+                || !isGameAutoSyncEnabled(target.gameId) || !isNetworkEligible()) {
             return SyncResult.simple(Outcome.SKIPPED, "", 0);
         }
-        String profileId = profile != null ? profile.getId() : "";
-        String fileName = cloudFileName(titleId, profileId, language);
-        GoogleDriveCloudClient.RemoteFile remote = drive.findAppDataFile(fileName);
+        GoogleDriveCloudClient.RemoteFile remote = storage.findAppDataFile(
+                cloudFileName(target.titleId, target.profileId(), target.language));
         if (remote == null) return SyncResult.simple(Outcome.UP_TO_DATE, "", 0);
-        CloudSavePackager.Snapshot local = CloudSavePackager.scanLocal(savesDir, titleId, profile, language);
+        CloudSavePackager.Snapshot local = scan(target);
         String remoteHash = remote.prop("treeHash");
-        String baseHash = lastSyncedTreeHash(titleId, profileId, language);
-        boolean remoteChanged = !remoteHash.isEmpty() && !remoteHash.equals(baseHash) && !remoteHash.equals(local.treeHash);
-        if (!remoteChanged) return SyncResult.simple(Outcome.UP_TO_DATE, "", local.files.size());
-        return new SyncResult(Outcome.CONFLICT, "Newer cloud save available",
-                local.files.size(), local.updatedAt, remote.propLong("updatedAt", 0L),
-                local.files.size(), (int) remote.propLong("fileCount", 0L),
-                (int) remote.propLong("encMode", CloudSaveCrypto.MODE_AUTO));
+        if (!remoteHash.isEmpty() && (remoteHash.equals(local.treeHash)
+                || remoteHash.equals(lastSyncedTreeHash(target)))) {
+            return SyncResult.simple(Outcome.UP_TO_DATE, "", local.files.size());
+        }
+        return conflict(local, remote);
     }
 
-    /** Two-way sync comparing local treeHash, lastSyncedTreeHash (per account), and remote treeHash. */
-    SyncResult syncTwoWay(File savesDir, String titleId, GameProfile profile, String language,
-                          char[] passphraseOverride) throws IOException {
-        requireReadyForNetwork();
-        String profileId = profile != null ? profile.getId() : "";
-        String fileName = cloudFileName(titleId, profileId, language);
-        CloudSavePackager.Snapshot local = CloudSavePackager.scanLocal(savesDir, titleId, profile, language);
-        GoogleDriveCloudClient.RemoteFile remote = drive.findAppDataFile(fileName);
-        String baseHash = lastSyncedTreeHash(titleId, profileId, language);
+    private CloudSavePackager.Snapshot scan(CloudSaveTarget target) throws IOException {
+        return CloudSavePackager.scanLocal(target.savesDir, target.titleId, target.profile, target.language);
+    }
 
-        if (remote == null) {
-            if (local.isEmpty()) return SyncResult.simple(Outcome.UP_TO_DATE, "No local or cloud saves yet.", 0);
-            return uploadForce(savesDir, titleId, profile, language, passphraseOverride);
+    private static SyncResult conflict(CloudSavePackager.Snapshot local, GoogleDriveCloudClient.RemoteFile remote) {
+        return new SyncResult(Outcome.CONFLICT, "Device and cloud saves need review.", local.files.size(),
+                local.updatedAt, remote.propLong("updatedAt", 0L), local.files.size(),
+                (int) remote.propLong("fileCount", 0L), (int) remote.propLong("encMode", CloudSaveCrypto.MODE_AUTO));
+    }
+
+    SyncResult syncTwoWay(CloudSaveTarget target, char[] passphraseOverride) throws IOException {
+        try (SaveFileAccess.Lease ignored = SaveFileAccess.acquire(target.savesDir)) {
+            return syncTwoWayLocked(target, passphraseOverride);
         }
+    }
 
+    private SyncResult syncTwoWayLocked(CloudSaveTarget target, char[] passphraseOverride) throws IOException {
+        requireReadyForNetwork();
+        String account = accountKey();
+        CloudSavePackager.Snapshot local = scan(target);
+        GoogleDriveCloudClient.RemoteFile remote = storage.findAppDataFile(
+                cloudFileName(target.titleId, target.profileId(), target.language));
+        String baseHash = lastSyncedTreeHash(target);
+        requireSameAccount(account);
+        if (remote == null) {
+            if (local.isEmpty()) return SyncResult.simple(Outcome.UP_TO_DATE, "No saves yet.", 0);
+            return uploadForce(target, passphraseOverride);
+        }
         String remoteHash = remote.prop("treeHash");
         if (!local.isEmpty() && !remoteHash.isEmpty() && local.treeHash.equals(remoteHash)) {
-            recordSyncState(titleId, profileId, language, local.treeHash, remote.id);
+            recordSyncState(target, local.treeHash, remote.id);
             return SyncResult.simple(Outcome.UP_TO_DATE, "Already up to date.", local.files.size());
         }
-        if (local.isEmpty()) {
-            return downloadForce(savesDir, titleId, profile, language, passphraseOverride, false);
-        }
-
+        if (local.isEmpty()) return restoreRemoteFile(toBackupInfo(remote), target, passphraseOverride, false, false, null);
         boolean localChanged = baseHash.isEmpty() || !local.treeHash.equals(baseHash);
         boolean remoteChanged = baseHash.isEmpty() || remoteHash.isEmpty() || !remoteHash.equals(baseHash);
-
-        if (localChanged && !remoteChanged) {
-            return uploadForce(savesDir, titleId, profile, language, passphraseOverride);
-        }
+        if (localChanged && !remoteChanged) return uploadForce(target, passphraseOverride);
         if (!localChanged && remoteChanged) {
-            return downloadForce(savesDir, titleId, profile, language, passphraseOverride, true);
+            return restoreRemoteFile(toBackupInfo(remote), target, passphraseOverride, true, false, null);
         }
-        return new SyncResult(
-                Outcome.CONFLICT,
-                "Both local and cloud saves have changes.",
-                local.files.size(),
-                local.updatedAt,
-                remote.propLong("updatedAt", 0L),
-                local.files.size(),
-                (int) remote.propLong("fileCount", 0L),
-                (int) remote.propLong("encMode", CloudSaveCrypto.MODE_AUTO));
+        return conflict(local, remote);
     }
 
-    /** Forces Local -> Cloud upload (packs all saves + *.preview.bmp and encrypts). */
-    SyncResult uploadForce(File savesDir, String titleId, GameProfile profile, String language,
-                           char[] passphraseOverride) throws IOException {
+    SyncResult uploadForce(CloudSaveTarget target, char[] passphraseOverride) throws IOException {
+        try (SaveFileAccess.Lease ignored = SaveFileAccess.acquire(target.savesDir)) {
+            return uploadForceLocked(target, passphraseOverride);
+        }
+    }
+
+    private SyncResult uploadForceLocked(CloudSaveTarget target, char[] passphraseOverride) throws IOException {
         requireReadyForNetwork();
-        String profileId = profile != null ? profile.getId() : "";
-        String fileName = cloudFileName(titleId, profileId, language);
-        int mode = encryptionMode();
+        String account = accountKey();
+        String fileName = cloudFileName(target.titleId, target.profileId(), target.language);
         char[] pass = passphraseOverride != null ? passphraseOverride : savedPassphrase();
-        CloudSavePackager.PackedArchive packed = CloudSavePackager.packEncrypted(
-                savesDir, titleId, profile, language, mode, pass);
-
-        GoogleDriveCloudClient.RemoteFile existing = drive.findAppDataFile(fileName);
-        String existingId = existing != null ? existing.id : cachedRemoteFileId(titleId, profileId, language);
-        if (existing == null) existingId = null;
-
+        CloudSavePackager.PackedArchive packed = CloudSavePackager.packEncrypted(target.savesDir,
+                target.titleId, target.profile, target.language, encryptionMode(), pass, target.origin);
+        GoogleDriveCloudClient.RemoteFile existing = storage.findAppDataFile(fileName);
+        requireSameAccount(account);
+        String existingId = existing != null ? existing.id : null;
         Map<String, String> props = new HashMap<>();
         props.put("titleId", packed.snapshot.titleId);
         props.put("profileId", packed.snapshot.profileId);
         props.put("language", packed.snapshot.language);
+        props.put("origin", target.origin);
         props.put("treeHash", packed.snapshot.treeHash);
         props.put("updatedAt", Long.toString(packed.snapshot.updatedAt));
         props.put("fileCount", Integer.toString(packed.snapshot.files.size()));
         props.put("encMode", Integer.toString(packed.encryptionMode));
-
-        GoogleDriveCloudClient.RemoteFile uploaded = drive.uploadAppDataFile(
+        GoogleDriveCloudClient.RemoteFile uploaded = storage.uploadAppDataFile(
                 existingId, fileName, packed.encryptedBytes, props);
-        recordSyncState(titleId, profileId, language, packed.snapshot.treeHash,
-                uploaded != null ? uploaded.id : existingId);
-        return SyncResult.simple(Outcome.UPLOADED,
-                "Uploaded " + packed.snapshot.files.size() + " save files to Google Drive.",
-                packed.snapshot.files.size());
+        requireSameAccount(account);
+        recordSyncState(target, packed.snapshot.treeHash, uploaded != null ? uploaded.id : existingId);
+        return SyncResult.simple(Outcome.UPLOADED, "Uploaded saves to Google Drive.", packed.snapshot.files.size());
     }
 
     static final class NoExactBackupException extends IOException {
@@ -622,6 +742,9 @@ final class CloudSyncManager {
     static boolean matchesGameIdentity(RemoteBackupInfo backup, String titleId, GameProfile profile) {
         if (backup == null) return false;
         String profileId = profile != null ? profile.getId() : "";
+        if (!profileId.isEmpty() && !backup.profileId.isEmpty() && !profileId.equals(backup.profileId)
+                && !org.dc4engine.profile.GenericCircusProfile.ID.equals(profileId)
+                && !org.dc4engine.profile.GenericCircusProfile.ID.equals(backup.profileId)) return false;
         if (DalSegnoProfile.isFamily(profileId) || DalSegnoProfile.isFamily(backup.profileId)) {
             return profileId.equals(backup.profileId);
         }
@@ -641,81 +764,128 @@ final class CloudSyncManager {
         return out;
     }
 
-    /** Forces Cloud -> Local download (always creates a local safety backup first). */
-    SyncResult downloadForce(File savesDir, String titleId, GameProfile profile, String language,
-                             char[] passphraseOverride, boolean mergeReadLines) throws IOException {
-        requireReadyForNetwork();
-        String profileId = profile != null ? profile.getId() : "";
-        String fileName = cloudFileName(titleId, profileId, language);
-        GoogleDriveCloudClient.RemoteFile remote = drive.findAppDataFile(fileName);
-        if (remote == null) {
-            List<RemoteBackupInfo> alternates = findMatchingBackupsAnyLanguage(titleId, profile);
-            throw new NoExactBackupException(alternates);
+    SyncResult downloadForce(CloudSaveTarget target, char[] passphraseOverride, boolean mergeReadLines,
+                             RestoreApproval approval) throws IOException {
+        try (SaveFileAccess.Lease ignored = SaveFileAccess.acquire(target.savesDir)) {
+            return downloadForceLocked(target, passphraseOverride, mergeReadLines, approval);
         }
-        return restoreRemoteFile(remote.id, savesDir, titleId, profile, language,
-                passphraseOverride, mergeReadLines, false);
     }
 
-    /** Downloads a specific cloud backup (including cross-language restore) into the target game's save folder. */
-    SyncResult downloadSpecificBackup(RemoteBackupInfo backup, File savesDir, String titleId,
-                                      GameProfile profile, String targetLanguage,
-                                      char[] passphraseOverride, boolean mergeReadLines) throws IOException {
+    private SyncResult downloadForceLocked(CloudSaveTarget target, char[] passphraseOverride, boolean mergeReadLines,
+                                          RestoreApproval approval) throws IOException {
+        requireReadyForNetwork();
+        GoogleDriveCloudClient.RemoteFile remote = storage.findAppDataFile(
+                cloudFileName(target.titleId, target.profileId(), target.language));
+        if (remote == null) throw new NoExactBackupException(findMatchingBackupsAnyLanguage(target.titleId, target.profile));
+        return restoreRemoteFile(toBackupInfo(remote), target, passphraseOverride, mergeReadLines, false, approval);
+    }
+
+    SyncResult downloadSpecificBackup(RemoteBackupInfo backup, CloudSaveTarget target,
+                                      char[] passphraseOverride, boolean mergeReadLines,
+                                      RestoreApproval approval) throws IOException {
+        try (SaveFileAccess.Lease ignored = SaveFileAccess.acquire(target.savesDir)) {
+            return downloadSpecificBackupLocked(backup, target, passphraseOverride, mergeReadLines, approval);
+        }
+    }
+
+    private SyncResult downloadSpecificBackupLocked(RemoteBackupInfo backup, CloudSaveTarget target,
+                                                    char[] passphraseOverride, boolean mergeReadLines,
+                                                    RestoreApproval approval) throws IOException {
         requireReadyForNetwork();
         if (backup == null || backup.fileId == null || backup.fileId.isEmpty()) {
             throw new IOException("Selected cloud backup is unavailable.");
         }
-        boolean crossLanguage = targetLanguage != null && !targetLanguage.isEmpty()
-                && !backup.language.isEmpty() && !targetLanguage.equalsIgnoreCase(backup.language);
-        return restoreRemoteFile(backup.fileId, savesDir, titleId, profile, targetLanguage,
-                passphraseOverride, mergeReadLines, crossLanguage);
+        RemoteBackupInfo current = null;
+        for (GoogleDriveCloudClient.RemoteFile file : storage.listAppDataFiles()) {
+            if (backup.fileId.equals(file.id)) { current = toBackupInfo(file); break; }
+        }
+        if (current == null) throw new IOException("Selected cloud backup is no longer available.");
+        if (!matchesGameIdentity(current, target.titleId, target.profile)) {
+            throw new IOException("Selected cloud backup belongs to a different game.");
+        }
+        boolean crossLanguage = target.language != null && !target.language.isEmpty()
+                && !current.language.isEmpty() && !target.language.equalsIgnoreCase(current.language);
+        return restoreRemoteFile(current, target, passphraseOverride, mergeReadLines, crossLanguage, approval);
     }
 
-    private SyncResult restoreRemoteFile(String fileId, File savesDir, String titleId, GameProfile profile,
-                                         String targetLanguage, char[] passphraseOverride,
-                                         boolean mergeReadLines, boolean allowDifferentLanguage) throws IOException {
-        String profileId = profile != null ? profile.getId() : "";
-        byte[] encrypted = drive.downloadFile(fileId);
+    private void requireOriginApproval(CloudSaveTarget target, RemoteBackupInfo backup,
+                                       RestoreApproval approval, boolean actualSnapshot) throws IOException {
+        boolean approved = approval != null && approval.matches(accountKey(), target, backup);
+        if (!actualSnapshot && approval != null) {
+            approved = approval.accountKey.equals(accountKey()) && approval.targetScope.equals(target.stateScope())
+                    && approval.fileId.equals(backup.fileId);
+        }
+        if (!approved && (approval != null || target.needsOriginConfirmation(backup.origin))) {
+            throw new OriginConfirmationRequired(accountKey(), target, backup);
+        }
+    }
+
+    private SyncResult restoreRemoteFile(RemoteBackupInfo backup, CloudSaveTarget target,
+                                         char[] passphraseOverride, boolean mergeReadLines,
+                                         boolean allowDifferentLanguage, RestoreApproval approval) throws IOException {
+        String account = accountKey();
+        requireOriginApproval(target, backup, approval, false);
+        byte[] encrypted = storage.downloadFile(backup.fileId);
         char[] pass = passphraseOverride != null ? passphraseOverride : savedPassphrase();
         CloudSavePackager.UnpackedArchive unpacked = CloudSavePackager.unpackEncrypted(encrypted, pass);
-        CloudSavePackager.validateTarget(unpacked.snapshot, titleId, profile, targetLanguage, allowDifferentLanguage);
-
-        File backupRoot = new File(appContext.getFilesDir(), "cloud_backups");
-        CloudSavePackager.backupLocalBeforeRestore(savesDir, backupRoot, titleId + "_" + targetLanguage, profile);
-        int count = CloudSavePackager.applyUnpacked(unpacked, savesDir, profile, mergeReadLines);
-        CloudSavePackager.Snapshot after = CloudSavePackager.scanLocal(savesDir, titleId, profile, targetLanguage);
-        if (!allowDifferentLanguage) {
-            recordSyncState(titleId, profileId, targetLanguage, after.treeHash, fileId);
-        }
-        return SyncResult.simple(Outcome.DOWNLOADED,
-                "Downloaded " + count + " save files from Google Drive.", count);
+        CloudSavePackager.Snapshot snapshot = unpacked.snapshot;
+        CloudSavePackager.validateTarget(snapshot, target.titleId, target.profile, target.language, allowDifferentLanguage);
+        RemoteBackupInfo actual = new RemoteBackupInfo(backup.fileId, backup.fileName, snapshot.titleId,
+                snapshot.profileId, snapshot.language, snapshot.files.size(), encrypted.length,
+                snapshot.updatedAt, backup.encryptionMode, snapshot.origin, snapshot.treeHash);
+        requireOriginApproval(target, actual, approval, true);
+        if (!account.equals(accountKey())) throw new IOException("Google account changed during restore. Try again.");
+        requireRestoreDestination(target);
+        CloudSavePackager.backupLocalBeforeRestore(target.savesDir, new File(filesDir, "cloud_backups"),
+                backupKey(target), target.profile);
+        requireRestoreDestination(target);
+        int count = CloudSavePackager.applyUnpacked(unpacked, target.savesDir, target.profile, mergeReadLines);
+        CloudSavePackager.Snapshot after = scan(target);
+        if (!allowDifferentLanguage) recordSyncState(target, after.treeHash, backup.fileId);
+        return SyncResult.simple(Outcome.DOWNLOADED, "Downloaded saves from Google Drive.", count);
     }
 
-    /** Drains queued offline sync items when network is available. Returns count synced. */
+    private void requireRestoreDestination(CloudSaveTarget target) throws IOException {
+        String privateRoot = filesDir.getCanonicalPath() + File.separator;
+        if (target.savesDir.getCanonicalPath().startsWith(privateRoot) || target.savesDir.isDirectory()) return;
+        throw new IOException("The save folder is no longer available. Reopen Cloud Save to select its current location.");
+    }
+
+    static String backupKey(CloudSaveTarget target) {
+        return target.titleId + "_" + target.language + "_" + target.stateScope();
+    }
+
     int drainPendingQueue() {
-        if (!isEnabled() || !drive.isSignedIn() || !isNetworkEligible()) return 0;
-        List<PendingTarget> items = pendingTargets();
+        if (!isEnabled() || !storage.isSignedIn() || !isNetworkEligible()) return 0;
         int synced = 0;
-        for (PendingTarget target : items) {
-            File dir = new File(target.savesDirPath);
-            GameProfile profile = GameProfileRegistry.getProfileById(target.profileId);
+        String account = accountKey();
+        for (PendingTarget target : pendingTargets()) {
+            if (!account.equals(accountKey())) break;
+            if (!isGameAutoSyncEnabled(target.gameId)) {
+                removePending(target.gameId, target.language);
+                continue;
+            }
             try {
-                SyncResult res = syncTwoWay(dir, target.titleId, profile, target.language, savedPassphrase());
-                if (res.outcome == Outcome.UPLOADED || res.outcome == Outcome.DOWNLOADED
-                        || res.outcome == Outcome.UP_TO_DATE) {
-                    removePending(target.gameId, target.language);
-                    synced++;
+                SyncResult result = syncTwoWay(target.target(), savedPassphrase());
+                if (result.outcome == Outcome.CONFLICT) {
+                    enqueueReview(target);
+                    continue;
                 }
-            } catch (IOException ignored) {
-                // Keep in queue for next network retry.
+                removePending(target.gameId, target.language);
+                synced++;
+            } catch (IOException error) {
+                if (!isRetryableError(classifyError(error))) enqueueReview(target);
             }
         }
         return synced;
     }
 
     private void requireReadyForNetwork() throws IOException {
-        if (!drive.isSignedIn()) throw new IOException("Not signed in to Google Drive.");
-        if (!isNetworkEligible()) {
-            throw new OfflineException(isWifiOnly());
-        }
+        if (!storage.isSignedIn()) throw new IOException("Not signed in to Google Drive.");
+        if (!isNetworkEligible()) throw new OfflineException(isWifiOnly());
+    }
+
+    private void requireSameAccount(String expected) throws IOException {
+        if (!expected.equals(accountKey())) throw new IOException("Google account changed during sync. Try again.");
     }
 }

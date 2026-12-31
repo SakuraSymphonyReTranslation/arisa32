@@ -44,7 +44,9 @@ final class SaveImportChecks {
     int run() throws Exception {
         File workRoot = new File(activity.getCacheDir(), "saf-import-checks-" + System.nanoTime());
         Object originalLibrary = get("library");
-        GameLibrary.Entry fixtureGame = new GameLibrary.Entry();
+        GameLibrary.Entry fixtureGame = GameLibrary.remote(activity.getFilesDir(), "c".repeat(64),
+                "SAF Import QA Fixture", "dc4", java.util.Collections.emptyList());
+        fixtureGame.remote = false;
         fixtureGame.id = "saf-qa-" + System.nanoTime();
         fixtureGame.title = "SAF Import QA Fixture";
         fixtureGame.language = "jp";
@@ -312,7 +314,19 @@ final class SaveImportChecks {
         checkBytes(new File(activitySaves, "DC402.dat"), "e2e-dc4-savegame",
                 "Activity onActivityResult imports DC4_Sub/SaveGame save");
         checkBytes(new File(activitySaves, "DC403.dat"), "pre-e2e-dc403-protected",
-                "Activity onActivityResult preserves existing save on mid-stream EIO");
+                "Activity onActivityResult keeps saves absent from the import");
+        checkNoTempFiles(activitySaves);
+
+        stage = "activity-e2e-rollback";
+        launchPickerForActivity("activity_e2e_rollback", true, false);
+        awaitIoIdle();
+        awaitAndDismissErrorDialog("mid-stream EIO aborts the Activity import");
+        checkBytes(new File(activitySaves, "DC401.dat"), "e2e-nested-wins",
+                "failed atomic import keeps the existing first slot");
+        checkBytes(new File(activitySaves, "DC402.dat"), "e2e-dc4-savegame",
+                "failed atomic import keeps the existing second slot");
+        checkBytes(new File(activitySaves, "DC403.dat"), "pre-e2e-dc403-protected",
+                "failed atomic import keeps the unreadable slot");
         checkNoTempFiles(activitySaves);
 
         stage = "activity-e2e-cancel";
@@ -361,6 +375,8 @@ final class SaveImportChecks {
 
     private void launchPickerForActivity(String scenario, boolean grant, boolean cancel) throws Exception {
         ui(() -> {
+            check(get("documentGame") != null, "picker retains selected game");
+            check(!Boolean.TRUE.equals(get("destroyed")), "picker uses live activity");
             Intent intent = new Intent();
             intent.setComponent(new ComponentName(testPackage, SyntheticTreePickerActivity.class.getName()));
             intent.putExtra(SyntheticTreePickerActivity.EXTRA_SCENARIO, scenario);

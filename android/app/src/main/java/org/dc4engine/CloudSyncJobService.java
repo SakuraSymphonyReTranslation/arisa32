@@ -21,7 +21,7 @@ public final class CloudSyncJobService extends JobService {
                 CloudSyncManager manager = new CloudSyncManager(getApplicationContext());
                 if (!cancelled) {
                     int synced = manager.drainPendingQueue();
-                    int remaining = manager.pendingCount();
+                    int remaining = manager.retryCount();
                     Log.i(TAG, "Background cloud sync finished: synced=" + synced + " remaining=" + remaining);
                     needsRetry = remaining > 0 && manager.isEnabled() && manager.drive().isSignedIn();
                 }
