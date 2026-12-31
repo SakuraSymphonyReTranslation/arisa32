@@ -5,7 +5,7 @@
 namespace dc4 {
 
 enum class CmdKind { Nop, Param2, ParamStr, Str, Text, Words4 };
-enum class MesProfileId { Modern, ClassicDC2, ClassicDM, DC2PC, DC2TY, DC2FL, DC2SC, DalSegno, DalSegnoInFuture, DCPC, DCWS, DCSV, DalSegnoAllAge, DC3PP, DC3WY, DC3DD };
+enum class MesProfileId { Modern, ClassicDC2, ClassicDM, DC2PC, DC2TY, DC2FL, DC2SC, DalSegno, DalSegnoInFuture, DCPC, DCWS, DCSV, DCAS, DalSegnoAllAge, DC3PP, DC3WY, DC3DD };
 enum class OperandTransform { None, ButtonSource, StaticState, ByteAudio };
 
 // Values are shared engine service IDs. Operand kind still matters for legacy
@@ -133,20 +133,24 @@ constexpr uint32_t kDcpcMesVersion = 0x2163;
 constexpr uint32_t kDcwsMesVersion = 0x656C;
 constexpr uint32_t kDcwsXmasMesVersion = 0x005C;
 constexpr uint32_t kDcsvMesVersion = 0x636C;
+constexpr uint32_t kDcasMesVersion = 0x4E69;
 inline bool is_dcws_version(uint32_t version) {
     return version == kDcwsMesVersion || (version & 0xFFu) == kDcwsXmasMesVersion;
 }
 inline bool is_dcsv_version(uint32_t version) {
     return version == kDcsvMesVersion;
 }
+inline bool is_dcas_version(uint32_t version) {
+    return version == kDcasMesVersion;
+}
 inline bool is_dc1_fandisk_version(uint32_t version) {
-    return is_dcws_version(version) || is_dcsv_version(version);
+    return is_dcws_version(version) || is_dcsv_version(version) || is_dcas_version(version);
 }
 inline bool is_dc1_version(uint32_t version) {
     return version == kDcpcMesVersion || is_dc1_fandisk_version(version);
 }
 inline bool is_dc1_fandisk_dialect(MesDialect dialect) {
-    return dialect == MesDialect::DCWS || dialect == MesDialect::DCSV;
+    return dialect == MesDialect::DCWS || dialect == MesDialect::DCSV || dialect == MesDialect::DCAS;
 }
 inline bool is_dc1_dialect(MesDialect dialect) {
     return dialect == MesDialect::DCPC || is_dc1_fandisk_dialect(dialect);

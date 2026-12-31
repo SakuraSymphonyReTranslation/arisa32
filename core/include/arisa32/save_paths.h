@@ -29,6 +29,7 @@ inline std::string native_save_prefix(uint32_t version) {
     if (version == kDcpcMesVersion) return "dcpc";
     if (is_dcws_version(version)) return "DCWS";
     if (is_dcsv_version(version)) return "DCSV";
+    if (is_dcas_version(version)) return "DCAS";
     if (version == 0x5F69) return "dc2ty";
     if (version == 0x9969) return "DC2PC";
     if (version == 0x9C69) return "DC2FL";

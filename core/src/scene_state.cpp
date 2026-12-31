@@ -38,6 +38,7 @@ constexpr char kCompanionMagic[8] = {'A','R','I','S','A','P','C','\0'};
 constexpr char kDalSegnoProfileMagic[8] = {'A','R','I','S','A','D','S','\0'};
 constexpr size_t kDcpcSystemDataSize = 1748;
 constexpr size_t kDc1FdSystemDataSize = 0x714;
+constexpr size_t kDcasSystemDataSize = 0x724;
 constexpr size_t kDcpcSystemGivenNameOffset = 0x5C;
 constexpr size_t kDcpcSystemGivenNameFieldSize = 20;
 constexpr std::string_view kDcpcJapaneseGivenName = "\x8F\x83\x88\xEA";
@@ -147,6 +148,11 @@ std::pair<int, int> dcpc_script_date(const std::string& script) {
         size_t pos = 5;
         if (pos < base.size() && base[pos] == '_') ++pos;
         if (const auto dcsv = parse_mmdd_at(base, pos); dcsv.first) return dcsv;
+    }
+    // DCAS: as_<route3>_<MMDD>_<seq> (e.g. as_ktr_0318_01, as_izm_0319_01).
+    if (base.size() >= 11 && (base[0] == 'a' || base[0] == 'A') &&
+        (base[1] == 's' || base[1] == 'S') && base[2] == '_' && base[6] == '_') {
+        if (const auto dcas = parse_mmdd_at(base, 7); dcas.first) return dcas;
     }
     // DCWS fallback: <route>_<MMDD>_<seq> (e.g. f_1221_a).
     if (base.size() >= 6 && std::isalpha(static_cast<unsigned char>(base[0])) && base[1] == '_') {
@@ -346,6 +352,7 @@ void dcpc_put_name(std::vector<uint8_t>& bytes, size_t at, const std::string& na
 }
 
 constexpr size_t kDc1FdNativeSize = 0x292C;
+constexpr size_t kDcasNativeSize = 0x2944;
 constexpr size_t kDc1FdNativeDcwsBadge = 0x11EE;
 constexpr size_t kDc1FdNativeDcwsDate = 0x1252;
 constexpr size_t kDc1FdNativeStoryDate = 0x1374;
@@ -374,7 +381,8 @@ bool dcpc_native_record(const std::vector<uint8_t>& bytes) {
 }
 
 bool dc1_fandisk_native_record(const std::vector<uint8_t>& bytes) {
-    return bytes.size() == kDc1FdNativeSize && Reader{bytes}.u32() == 1;
+    return (bytes.size() == kDc1FdNativeSize || bytes.size() == kDcasNativeSize) &&
+           Reader{bytes}.u32() == 1;
 }
 
 std::u16string format_native_timestamp(const std::vector<uint8_t>& bytes, size_t offset) {
@@ -1040,7 +1048,8 @@ bool SceneRunner::capture_dc1_fandisk_pc_save(std::vector<uint8_t>* destination,
         }
         if (!found_wait) throw std::runtime_error("native pause instruction is unavailable");
 
-        std::vector<uint8_t> out(kDc1FdNativeSize, 0);
+        const size_t native_size = mes_.dialect == dc4::MesDialect::DCAS ? kDcasNativeSize : kDc1FdNativeSize;
+        std::vector<uint8_t> out(native_size, 0);
         auto u32 = [&](size_t at, uint32_t value) {
             for (int i = 0; i < 4; ++i) out.at(at + i) = uint8_t(value >> (8 * i));
         };
@@ -1485,7 +1494,8 @@ SceneRunner::DcpcGalleryProgress SceneRunner::read_dcpc_gallery_system(const std
     if (!read_bytes(path, &bytes)) return progress;
     const bool is_dcpc = bytes.size() == kDcpcSystemDataSize;
     const bool is_fd = bytes.size() == kDc1FdSystemDataSize;
-    if (!is_dcpc && !is_fd) return progress;
+    const bool is_dcas = bytes.size() == kDcasSystemDataSize;
+    if (!is_dcpc && !is_fd && !is_dcas) return progress;
     const size_t cg_count = is_fd ? kDc1FdSystemCgCount : progress.cg.size();
     const size_t replay_off = is_fd ? kDc1FdSystemReplayOffset : kDcpcSystemReplayOffset;
     const size_t replay_count = std::min(progress.replay.size(), bytes.size() - replay_off);
@@ -3833,7 +3843,11 @@ bool SceneRunner::restore_dc1_fandisk_pc_save(const std::vector<uint8_t>& bytes,
         candidate.dcpc_given_name_override_ = dcpc_given_name_override_;
         if (!candidate.load_script(data_ + "/MES/" + script)) throw std::runtime_error(candidate.last_error_);
         if (!dc4::is_dc1_fandisk_dialect(candidate.mes_.dialect))
-            throw std::runtime_error("PC save scenario is not DCWS or DCSV");
+            throw std::runtime_error("PC save scenario is not DCWS, DCSV, or DCAS");
+        const size_t expected_size = candidate.mes_.dialect == dc4::MesDialect::DCAS
+            ? kDcasNativeSize : kDc1FdNativeSize;
+        if (bytes.size() != expected_size)
+            throw std::runtime_error("PC save size does not match scenario dialect");
 
         const uint32_t checkpoint = integer(0x814);
         const uint32_t stop = integer(0x81C);
@@ -3880,7 +3894,8 @@ bool SceneRunner::restore_dc1_fandisk_pc_save(const std::vector<uint8_t>& bytes,
         uint32_t resume = label_offset;
         if (is_auto) {
             resume = commands[target + 1].pos + uint32_t(commands[target + 1].size);
-            if (target + 2 < commands.size() && commands[target + 2].op == 0x3D)
+            const uint8_t jump_op = candidate.mes_.dialect == dc4::MesDialect::DCAS ? 0x3A : 0x3D;
+            if (target + 2 < commands.size() && commands[target + 2].op == jump_op)
                 resume = commands[target + 2].pos + uint32_t(commands[target + 2].size);
             candidate.vm_.seek_to_pc(resume);
         } else if (is_choice) {
@@ -3891,8 +3906,9 @@ bool SceneRunner::restore_dc1_fandisk_pc_save(const std::vector<uint8_t>& bytes,
             candidate.vm_.seek_to_pc(resume);
             size_t budget = 0;
             while (candidate.vm_.next(&c)) {
-                if (++budget > 256 || c.op == 0x3C || c.op == 0x4F)
-                    throw std::runtime_error("invalid DCWS/DCSV saved choice block");
+                const auto eng = dc4::mes_engine_command(c);
+                if (++budget > 256 || eng.opcode() == dc4::Opcode::TRANSFER || eng.opcode() == dc4::Opcode::DIALOGUE)
+                    throw std::runtime_error("invalid DCWS/DCSV/DCAS saved choice block");
             }
             if (!candidate.vm_.waiting_for_choice())
                 throw std::runtime_error("DCWS/DCSV saved choice is unavailable");
@@ -4119,6 +4135,7 @@ static bool valid_dcpc_given_name(std::string_view name, size_t character_limit)
 static std::string read_dcpc_native_given_name(const std::filesystem::path& directory) {
     if (directory.empty()) return {};
     for (const auto& candidate : {std::pair<const char*, size_t>{"system.dat", kDcpcSystemDataSize},
+                                  std::pair<const char*, size_t>{"system.dat", kDcasSystemDataSize},
                                   std::pair<const char*, size_t>{"system01.dat", kDc1FdSystemDataSize}}) {
         const auto path = std::filesystem::u8path(dc4::resolve_original_asset(directory.u8string(), candidate.first));
         std::ifstream file(path, std::ios::binary | std::ios::ate);
@@ -4146,7 +4163,8 @@ void SceneRunner::load_dcpc_given_name(const std::string& directory) {
     dcpc_native_given_name_ = read_dcpc_native_given_name(folder);
     dcpc_native_given_name_loaded_ = !dcpc_native_given_name_.empty();
     const char* name_file = mes_.dialect == dc4::MesDialect::DCWS ? "dcws-name.dat"
-        : mes_.dialect == dc4::MesDialect::DCSV ? "dcsv-name.dat" : "dcpc-name.dat";
+        : mes_.dialect == dc4::MesDialect::DCSV ? "dcsv-name.dat"
+        : mes_.dialect == dc4::MesDialect::DCAS ? "dcas-name.dat" : "dcpc-name.dat";
     dcpc_given_name_path_ = dc4::save_named_target(folder, name_file);
     std::ifstream preference(dcpc_given_name_path_, std::ios::binary);
     std::array<char, kDcpcMaxGivenNameBytes + 1> bytes{};
@@ -4199,15 +4217,19 @@ void SceneRunner::load_dcpc_system_voice(const std::string& directory) {
     int speaker = -1;
     if (!directory.empty()) {
         const char* voice_file = mes_.dialect == dc4::MesDialect::DCWS ? "dcws-system-voice.dat"
-            : mes_.dialect == dc4::MesDialect::DCSV ? "dcsv-system-voice.dat" : "dcpc-system-voice.dat";
+            : mes_.dialect == dc4::MesDialect::DCSV ? "dcsv-system-voice.dat"
+            : mes_.dialect == dc4::MesDialect::DCAS ? "dcas-system-voice.dat" : "dcpc-system-voice.dat";
         dcpc_system_voice_path_ = dc4::save_named_target(std::filesystem::u8path(directory), voice_file);
         std::ifstream preference(dcpc_system_voice_path_, std::ios::binary);
         const int value = preference.get();
         if (value >= 0 && value <= last_voice && preference.peek() == EOF && !preference.bad())
             speaker = value;
     }
-    const char* native_sys = dc4::is_dc1_fandisk_dialect(mes_.dialect) ? "system01.dat" : "system.dat";
-    const size_t native_sys_size = dc4::is_dc1_fandisk_dialect(mes_.dialect) ? kDc1FdSystemDataSize : kDcpcSystemDataSize;
+    const bool is_dcas = mes_.dialect == dc4::MesDialect::DCAS;
+    const bool is_ws_sv = mes_.dialect == dc4::MesDialect::DCWS || mes_.dialect == dc4::MesDialect::DCSV;
+    const char* native_sys = is_ws_sv ? "system01.dat" : "system.dat";
+    const size_t native_sys_size = is_dcas ? kDcasSystemDataSize
+        : is_ws_sv ? kDc1FdSystemDataSize : kDcpcSystemDataSize;
     const size_t native_voice_offset = kDcpcSystemRoutesOffset + dcpc_system_voice_index();
     for (const auto& source : {directory, data_, dcpc_game_root(data_).u8string()}) {
         if (speaker >= 0) break;
@@ -4245,9 +4267,11 @@ bool SceneRunner::load_dcpc_gallery_progress(const std::string& directory, std::
 
     const auto root = dcpc_game_root(data_);
     const bool is_fd = dc4::is_dc1_fandisk_dialect(mes_.dialect);
-    const char* native_sys = is_fd ? "system01.dat" : "system.dat";
+    const bool is_ws_sv = mes_.dialect == dc4::MesDialect::DCWS || mes_.dialect == dc4::MesDialect::DCSV;
+    const char* native_sys = is_ws_sv ? "system01.dat" : "system.dat";
     const char* auto_slot = mes_.dialect == dc4::MesDialect::DCWS ? "dcws00.dat"
-        : mes_.dialect == dc4::MesDialect::DCSV ? "dcsv00.dat" : "dcpc00.dat";
+        : mes_.dialect == dc4::MesDialect::DCSV ? "dcsv00.dat"
+        : mes_.dialect == dc4::MesDialect::DCAS ? "dcas00.dat" : "dcpc00.dat";
     const auto native_flags = [&](const std::string& dir) {
         auto progress = read_dcpc_gallery_system(dc4::resolve_original_asset(dir, native_sys));
         if (is_fd) dcpc_gallery_progress_.merge(progress);
@@ -4326,7 +4350,8 @@ dc4scene::DcpcSaveMetadata read_dcpc_save_metadata(const std::string& path) {
         if (dc1_fandisk_native_record(bytes)) {
             DcpcSaveMetadata metadata;
             const auto script = dcpc_read_name(bytes, 4);
-            const bool is_dcsv_story = bytes[kDc1FdNativeStoryDate] != 0 ||
+            const bool is_dcsv_story = bytes.size() == kDcasNativeSize ||
+                bytes[kDc1FdNativeStoryDate] != 0 ||
                 (script.size() >= 3 && (script[0] == 'm' || script[0] == 'M') &&
                  (script[1] == 's' || script[1] == 'S') && script[2] == '_');
             const int icon = is_dcsv_story ? bytes[kDc1FdNativeIcon] : bytes[kDc1FdNativeDcwsBadge];

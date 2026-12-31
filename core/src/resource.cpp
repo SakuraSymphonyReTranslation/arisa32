@@ -512,8 +512,14 @@ bool is_dcsv_game(const std::string& data_dir) {
     return has_classic_mes_version(main, kDcsvMesVersion);
 }
 
+bool is_dcas_game(const std::string& data_dir) {
+    if (data_dir.empty()) return false;
+    const auto main = case_path(case_path(absolute_path(data_dir), "MES"), "main.mes");
+    return has_classic_mes_version(main, kDcasMesVersion);
+}
+
 bool is_dc1_fandisk_game(const std::string& data_dir) {
-    return is_dcws_game(data_dir) || is_dcsv_game(data_dir);
+    return is_dcws_game(data_dir) || is_dcsv_game(data_dir) || is_dcas_game(data_dir);
 }
 
 bool is_dc1_game(const std::string& data_dir) {

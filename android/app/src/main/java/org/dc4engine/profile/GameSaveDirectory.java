@@ -73,7 +73,7 @@ public final class GameSaveDirectory {
                 score += 1000000L + f.lastModified();
             } else if (name.equals("system-profile.dat")) {
                 score += 500000L;
-            } else if (name.matches("^(save|dc4|dc3|dc2|dcpc|dcws|dcsv|ds|quick|auto|qsave).*\\.dat$")) {
+            } else if (name.matches("^(save|dc4|dc3|dc2|dcpc|dcws|dcsv|dcas|ds|quick|auto|qsave).*\\.dat$")) {
                 score += 100000L;
             } else if (name.endsWith(".dc4sav")) {
                 score += 50000L;

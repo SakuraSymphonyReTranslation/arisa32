@@ -243,7 +243,8 @@ std::u16string dc2dm_timestamp(const std::u16string& text) {
 
 bool SaveScreen::load(const std::string& data_dir, std::string* error) {
     cancel_confirm();confirm_enabled_=true;
-    const bool dcpc_game = dc4::is_dcpc_game(data_dir) || dc4::is_dcsv_game(data_dir);
+    const bool dcpc_game = dc4::is_dcpc_game(data_dir) || dc4::is_dcsv_game(data_dir) ||
+                           dc4::is_dcas_game(data_dir);
     const bool dcws_game = dc4::is_dcws_game(data_dir);
     confirm_dialog_.load(data_dir);
     confirm_dialog_.set_language(language_);

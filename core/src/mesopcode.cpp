@@ -189,6 +189,74 @@ const auto dcsv = [] {
     p.name = "dcsv";
     return p;
 }();
+const auto dcas = [] {
+    auto p = make_profile(MesProfileId::DCAS, "dcas", 2, 0x29, 0x2F, 0x4A, 0x4E);
+    for (auto& op : p.opcodes)
+        op.operation = Opcode::UNKNOWN;
+    p.opcodes[0x00].kind = CmdKind::Param2;
+    p.opcodes[0x00].engine_kind = CmdKind::Param2;
+    const struct { uint8_t raw; Opcode operation; } aliases[] = {
+        {0x00, Opcode::END},
+        {0x02, Opcode::SCOPE_MARKER},
+        {0x05, Opcode::PLAY_BGM_ONCE},
+        {0x08, Opcode::CLEAR_CHOICES},
+        {0x09, Opcode::WAIT_INPUT},
+        {0x0A, Opcode::WAIT_INPUT},
+        {0x0B, Opcode::WAIT_INPUT},
+        {0x0D, Opcode::TRANSITION},
+        {0x0E, Opcode::EXIT},
+        {0x11, Opcode::STOP_BGM},
+        {0x12, Opcode::WAIT},
+        {0x17, Opcode::END_CONTROL},
+        {0x1A, Opcode::CHECKPOINT},
+        {0x1C, Opcode::SYSTEM_SERVICE},
+        {0x1E, Opcode::SCOPE},
+        {0x21, Opcode::CLEAR_LAYOUT},
+        {0x26, Opcode::EFFECT_SETUP},
+        {0x2A, Opcode::LOAD_SHEET},
+        {0x2B, Opcode::CHARACTER_LAYER},
+        {0x2C, Opcode::FACE_LAYER},
+        {0x2E, Opcode::TRANSFER},
+        {0x30, Opcode::BACKGROUND},
+        {0x31, Opcode::LEGACY_SHEET_1},
+        {0x32, Opcode::LEGACY_SHEET_2},
+        {0x33, Opcode::LEGACY_SHEET_3},
+        {0x35, Opcode::LABEL},
+        {0x36, Opcode::VOICE},
+        {0x37, Opcode::ENTRY},
+        {0x38, Opcode::MOVIE},
+        {0x3A, Opcode::JUMP},
+        {0x3C, Opcode::INPUT_SKIP_TARGET},
+        {0x44, Opcode::CHOICE},
+        {0x46, Opcode::VOICE},
+        {0x4B, Opcode::SPEAKER},
+        {0x4C, Opcode::DIALOGUE},
+        {0x4D, Opcode::TEXT},
+        {0x4F, Opcode::CONTROL},
+        {0x50, Opcode::BUTTON_POSITION},
+        {0x51, Opcode::CONTROL_CAPTION},
+        {0x52, Opcode::CHIP},
+        {0x53, Opcode::CHIP_POSITION},
+        {0x55, Opcode::LIST_RECT},
+        {0x56, Opcode::CONTROL},
+        {0x5B, Opcode::PLAY_SE},
+        {0x5C, Opcode::ASSIGN},
+        {0x5D, Opcode::COPY},
+        {0x5E, Opcode::ADD},
+        {0x5F, Opcode::COMPARE},
+        {0x60, Opcode::CAPTION},
+        {0x64, Opcode::SPRITE_TRANSFORM},
+    };
+    for (const auto& alias : aliases)
+        p.opcodes[alias.raw].operation = alias.operation;
+    p.opcodes[0x05].engine_kind = CmdKind::Words4;
+    p.opcodes[0x05].transform = OperandTransform::ByteAudio;
+    p.opcodes[0x2E].engine_kind = CmdKind::Str;
+    p.opcodes[0x50].transform = OperandTransform::ButtonSource;
+    p.opcodes[0x51].transform = OperandTransform::StaticState;
+    p.opcodes[0x52].transform = OperandTransform::StaticState;
+    return p;
+}();
 const auto marriage = [] {
     auto p = make_profile(MesProfileId::ClassicDM, "classic-dm", 3, 0x2A, 0x32, 0x4D, 0x51);
     for (auto& op : p.opcodes)
@@ -745,6 +813,8 @@ const MesOpcodeProfile& mes_opcode_profile(MesDialect dialect, uint32_t version)
         return (version & 0xFFu) == kDcwsXmasMesVersion ? dcws_xmas : dcws;
     case MesDialect::DCSV:
         return dcsv;
+    case MesDialect::DCAS:
+        return dcas;
     case MesDialect::ClassicDC2: {
         const uint16_t ver16 = uint16_t(version & 0xFFFF);
         if (ver16 == 0x5F69) return dc2ty;

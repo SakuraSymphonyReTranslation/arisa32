@@ -20,6 +20,7 @@ enum class MesDialect {
     DCPC,
     DCWS,       // D.C. White Season (4-byte label table, 0x656C / 0x005C)
     DCSV,       // D.C. Summer Vacation (4-byte label table, 0x636C)
+    DCAS,       // D.C. After Seasons (4-byte label table, 0x4E69)
 };
 
 struct MesFile {

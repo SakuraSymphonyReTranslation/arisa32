@@ -1183,7 +1183,10 @@ bool SceneRunner::load_script(const std::string& mes_path, const std::string& en
     const bool dc1_menu_script =
         is_system_menu_script || menu_name == "start" || menu_name == "sinariomenu" ||
         menu_name == "artmenu" || menu_name == "ss_menu" || menu_name == "sc_end" ||
-        menu_name == "name" || menu_name.rfind("cgmode", 0) == 0 ||
+        menu_name == "name" || menu_name == "ssel" || menu_name == "album" ||
+        menu_name == "music" || menu_name.rfind("cgmode", 0) == 0 ||
+        menu_name.rfind("cg_mode", 0) == 0 || menu_name.rfind("cg_as", 0) == 0 ||
+        menu_name.rfind("cg_ps", 0) == 0 || menu_name.rfind("mem_", 0) == 0 ||
         menu_name.rfind("svmem_", 0) == 0 || menu_name.rfind("recollectmenu", 0) == 0 ||
         menu_name.rfind("kabe", 0) == 0;
     if (dc4::is_dc1_dialect(mes_.dialect) && dc1_menu_script) {
@@ -1280,7 +1283,7 @@ bool SceneRunner::open_dcpc_title() {
         return load_script(data_ + "/MES/main.mes", "maininit") ||
                load_script(data_ + "/MES/main.mes");
     }
-    if (dc4::is_dcsv_game(data_)) {
+    if (dc4::is_dcsv_game(data_) || dc4::is_dcas_game(data_)) {
         return load_script(data_ + "/MES/MAIN.mes", "menu0") ||
                load_script(data_ + "/MES/MAIN.mes", "open") ||
                load_script(data_ + "/MES/MAIN.mes");
@@ -2037,8 +2040,8 @@ bool SceneRunner::dispatch_dc1_fandisk_command(const MesCommand& c) {
         return true;
     case 0x1C:
         if (c.p1 == 1 && c.p2 <= 1) set_dcpc_story_date(c.p2 == 0);
-        else if (c.p1 == 12 && c.p2 <= 5) handle_dcsv_circus_status_opcode(c.p2);
-        else if (c.p1 == 15 || c.p1 == 16 || c.p1 == 20) handle_dcsv_pinball_opcode(c.p1, c.p2);
+        else if (c.dcsv && c.p1 == 12 && c.p2 <= 5) handle_dcsv_circus_status_opcode(c.p2);
+        else if (c.dcsv && (c.p1 == 15 || c.p1 == 16 || c.p1 == 20)) handle_dcsv_pinball_opcode(c.p1, c.p2);
         return true;
     case 0x22:
         if (c.p1 == 0 && c.p2 == 0) {
@@ -2065,6 +2068,10 @@ bool SceneRunner::dispatch_dc1_fandisk_command(const MesCommand& c) {
     }
     case 0x30: {
         const auto target = dc4::save_lower(c.str);
+        if (target == "advmenu") {
+            set_sidebar_visible(true);
+            return true;
+        }
         if (target == "option") {
             const auto current = dc4::save_lower(script_name_);
             if (current == "main.mes" || current == "sinariomenu.mes") {
@@ -3588,7 +3595,7 @@ bool SceneRunner::load_sheets(const std::string& mes_path) {
             ++n;
             continue;
         }
-        if (c.dc1_fandisk() && c.op == 0x2D) {
+        if (c.dc1_fandisk() && c.op == (c.dcas ? 0x2A : 0x2D)) {
             load_sheet(c.p1 + 11, c.str);
             if (c.p1 == 0) {
                 const auto image = sheets_.find(11);
@@ -3817,12 +3824,12 @@ bool SceneRunner::load_ui_script(const std::string& mes_path) {
     layout_ = MesWinLayout{};
     set_latin_mode(latin_mode_);
     if (dcpc_ui_) {
-        const bool is_dcws = ui.dialect == dc4::MesDialect::DCWS;
+        const bool compact_window = ui.dialect == dc4::MesDialect::DCWS || ui.dialect == dc4::MesDialect::DCAS;
         ui_bar_top_ = 528;
         layout_.bg_x = 16;
-        layout_.bg_y = is_dcws ? 384 : 376;
+        layout_.bg_y = compact_window ? 384 : 376;
         layout_.bg_w = 760;
-        layout_.bg_h = is_dcws ? 216 : 224;
+        layout_.bg_h = compact_window ? 216 : 224;
         layout_.bg_src_y = 0;
         layout_.text_x = 56;
         layout_.text_w = 636;
@@ -3833,7 +3840,7 @@ bool SceneRunner::load_ui_script(const std::string& mes_path) {
         layout_.name_x = 148;
         layout_.name_baseline = 415;
         layout_.name_font = 28;
-        static_chips_.push_back(UiChip{696, 440, 0, is_dcws ? 216 : 224, 96, 160, 37, true});
+        static_chips_.push_back(UiChip{696, 440, 0, compact_window ? 216 : 224, 96, 160, 37, true});
         load_classic_dialogue_buttons(stream);
         load_dc2pc_choices(stream);
         load_dc2pc_sidebar();

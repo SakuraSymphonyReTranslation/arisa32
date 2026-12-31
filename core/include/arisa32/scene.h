@@ -789,6 +789,7 @@ private:
     int dcpc_last_system_voice() const {
         if (mes_.dialect == dc4::MesDialect::DCWS) return 10;
         if (mes_.dialect == dc4::MesDialect::DCSV) return 19;
+        if (mes_.dialect == dc4::MesDialect::DCAS) return 17;
         return kDcpcLastSystemVoice;
     }
     static constexpr std::array<uint16_t, 3> kDcpcReplayRouteIndices{26, 31, 32};

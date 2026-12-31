@@ -51,6 +51,16 @@ std::string audio_name(std::string name) {
     if (std::filesystem::path(name).extension().empty()) name += ".pcm";
     return name;
 }
+std::string resolve_audio(const std::string& base, const std::string& raw_name) {
+    const std::string name = audio_name(raw_name);
+    std::string path = resolve(base, name);
+    if (!path.empty()) return path;
+    // DCAS NAMES.DAT lists SE tracks as .wav while AdvData/SE stores XPCM .pcm files.
+    if (name.size() >= 4 && lower(name.substr(name.size() - 4)) == ".wav") {
+        path = resolve(base, name.substr(0, name.size() - 4) + ".pcm");
+    }
+    return path;
+}
 uint32_t ticks_ms(unsigned ticks) {
     // Native ramps are per-update ticks. 60 Hz is the desktop playback clock.
     return uint32_t((uint64_t(ticks) * 1000 + 30) / 60);
@@ -266,7 +276,7 @@ bool SceneAudio::play_bgm(int id, int mode, bool alternate, bool music_replay) {
     std::string name = audio_name(bgm_names_[size_t(id)]);
     if (audio_) {
         AudioPlayback options = bgm_options(name, mode, effective_alternate, legacy_names_, dsif_, dc3_);
-        const auto path = resolve(data_, name);
+        const auto path = resolve_audio(data_, name);
         if (!music_replay) audio_->fade_out_bgm();
         if (!(music_replay ? audio_->play_replay_file(path, options, true) : audio_->play_file(0, path, options))) {
             fail("cannot decode BGM " + name);
@@ -317,7 +327,7 @@ bool SceneAudio::play_se(int id, bool loop) {
         state_.looped_se.clear();
     }
     int channel = se_channel(name, loop, audio_ ? audio_->free_channel(AudioGroup::Se) : 3);
-    if (audio_ && !audio_->play_file(channel, resolve(data_, name), {loop, 0, 0})) {
+    if (audio_ && !audio_->play_file(channel, resolve_audio(data_, name), {loop, 0, 0})) {
         fail("cannot decode SE " + name);
         return false;
     }
@@ -436,7 +446,7 @@ bool SceneAudio::restore_snapshot(const SceneAudioSnapshot& snapshot, bool repla
         item.options = options;
         item.position_frames = position;
         item.playing = playing;
-        if (!read_asset(resolve(data_, audio_name(name)), &bytes) ||
+        if (!read_asset(resolve_audio(data_, name), &bytes) ||
             !decode_xpcm_pcm(bytes.data(), bytes.size(), &item.pcm, &item.rate, &item.channels))
             return invalid("missing or undecodable track " + name);
         prepared.push_back(std::move(item));
@@ -518,8 +528,8 @@ bool SceneAudio::dispatch(const MesCommand& c, bool music_replay) {
     if (is_voice_cmd) {
         if (c.dc1()) {
             const std::string path = lower(c.str);
-            if (path.rfind("voice/system/", 0) == 0 || path.rfind("voice/omake/", 0) == 0 ||
-                path.find("/voice_ac/") != std::string::npos) {
+            if (path.rfind("voice/system/", 0) == 0 || path.rfind("voice/sys/", 0) == 0 ||
+                path.rfind("voice/omake/", 0) == 0 || path.find("/voice_ac/") != std::string::npos) {
                 play_system_voice(c.str);
                 return true;
             }

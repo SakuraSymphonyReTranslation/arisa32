@@ -181,7 +181,7 @@ public final class BridgeSaveTest {
             assertArrayEquals(profile.getId(), new byte[]{4}, Files.readAllBytes(profile.resolveSlotSaveFile(shared, 0).toPath()));
             count++;
         }
-        assertEquals(17, count);
+        assertEquals(18, count);
     }
 
     @Test public void dalSegnoCompanionBelongsToItsNativeFile() throws Exception {

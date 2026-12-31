@@ -195,6 +195,7 @@ public final class ScenarioTitles {
         // Most executable bytes (especially zero padding) cannot start a name.
         // Filter them before allocating strings or running any text decoder.
         switch (b[p] | 32) {
+            case 'a': return prefix(b,p,"as_");
             case 'd': return prefix(b,p,"dc4_") || prefix(b,p,"dc3pp_") || prefix(b,p,"ds_") || prefix(b,p,"dd_");
             case 'm': return prefix(b,p,"mar_");
             case 'f': return prefix(b,p,"fst_") || prefix(b,p,"fd_");
@@ -239,6 +240,12 @@ public final class ScenarioTitles {
             if (i > 0 && b[i-1] != 0) continue;
             if (!scriptStart(b,i)) continue;
             String name = string(b, i, 64, StandardCharsets.US_ASCII).toLowerCase(Locale.ROOT);
+            if (name.matches("as_[a-z0-9_]+")) {
+                // DCAS.exe stores fixed 120-byte records: 60-byte script stem + 60-byte Shift-JIS title.
+                String dcasTitle = string(b, i + 60, 60, sjis);
+                if (japanese(dcasTitle)) titles.put(name, dcasTitle);
+                continue;
+            }
             if (!name.matches("(?:(?:dc4|dc3pp|ds|fd|wy|dd)_[a-z0-9_]+|(?:mar|sin)_[0-9]{4}_[a-z][0-9]+|suc[0-9]{2}_[0-9]{4}_[a-z0-9_]+|(?:fst|snd|trd|[123]ind|hyd|set|ty)_[a-z0-9_]+)")) continue;
             for (int s = 0; s < count; ++s) {
                 int off = sections+s*40, raw = u32(b, off+20), bytes = u32(b, off+16);

@@ -34,15 +34,16 @@ You can also update release v0.8.6 through v0.8.8 directly. If you're on v0.8.5 
 
 ## Supported games
 
-Arisa32 recognizes 21 titles on your phone. Choose the edition you own so the app can find the right scripts and saves.
+Arisa32 recognizes 26 titles on your phone. Choose the edition you own so the app can find the right scripts and saves.
 
 | Series | Games and editions |
 | --- | --- |
-| D.C. | Da Capo, Plus Communication, White Season, Summer Vacation, After Seasons, Dream X'mas |
-| D.C. II | Da Capo II, Spring Celebration, Plus Communication, To You, Fall in Love, Dearest Marriage |
+| D.C. | Da Capo, Plus Communication, White Season, Summer Vacation, After Seasons, Dream X'mas, Onsen Hen |
+| D.C. II | Da Capo II, Spring Celebration, Plus Communication, To You, Fall in Love, Dearest Marriage, Featuring Yun2! |
 | D.C. III | Da Capo III, Da Capo III R, P.P. (Platinum Partner), With You, Dream Days |
 | D.C.4 | Da Capo 4, Plus Harmony |
 | D.S. | Dal Segno (MangaGamer 18+, Steam 18+ or Steam All Ages), Dal Segno in Future (D.S. i.F.) |
+| Collab / Alt | C.D. Christmas Days \~Circus Disc Christmas Days\~, Circus Disk Christmas Days 2, T.P. Sakura \~Time Paladin Sakura\~ |
 
 Feature support varies by title. **D.C.4 Fortunate Departures** and **D.C.4 Sweet Harmony** use a different engine and are currently unsupported.
 
@@ -71,7 +72,7 @@ When a story choice or map appears, open the side menu and choose **Save**. On s
 
 ## Play from PC
 
-Short on phone storage? [Arisa32 Bridge](https://github.com/SakuraSymphonyReTranslation/Arisa32-Bridge/blob/main/README.en.md) lets your phone read game files from Windows, Linux or macOS. The game runs on your phone. **Bridge requires Arisa32 on Android** and supports [17 game profiles](https://github.com/SakuraSymphonyReTranslation/Arisa32-Bridge/blob/main/README.en.md#supported-games).
+Short on phone storage? [Arisa32 Bridge](https://github.com/SakuraSymphonyReTranslation/Arisa32-Bridge/blob/main/README.en.md) lets your phone read game files from Windows, Linux or macOS. The game runs on your phone. **Bridge requires Arisa32 on Android** and supports [23 game profiles](https://github.com/SakuraSymphonyReTranslation/Arisa32-Bridge/blob/main/README.en.md#supported-games).
 
 1. Connect both devices to the same home network. Your PC can use Ethernet while your phone uses Wi-Fi.
 2. Sign in to **Cloud Save** on your phone. In Bridge, add your games and sign in with the same Google account.

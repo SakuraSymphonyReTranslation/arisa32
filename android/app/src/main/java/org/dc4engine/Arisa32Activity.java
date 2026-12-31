@@ -2913,6 +2913,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         addGamePreset(body, "dc2ty", "/storage/emulated/0/DC2TY/AdvData");
         addGamePreset(body, "dc2fl", "/storage/emulated/0/DC2FL/AdvData");
         addGamePreset(body, "dc2dm", "/storage/emulated/0/DC2DM/AdvData");
+        addGamePreset(body, "dc2fy", "/storage/emulated/0/DC2FY/AdvData");
 
         section(body, "D.C. SERIES");
         addGamePreset(body, "dc", "/storage/emulated/0/DC/AdvData");
@@ -2921,12 +2922,18 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         addGamePreset(body, "dcsv", "/storage/emulated/0/DCSV/AdvData");
         addGamePreset(body, "dcas", "/storage/emulated/0/DCAS/AdvData");
         addGamePreset(body, "dcdx", "/storage/emulated/0/DCDX/AdvData");
+        addGamePreset(body, "dconsen", "/storage/emulated/0/DCOnsen/AdvData");
 
         section(body, "DAL SEGNO SERIES");
         addGamePreset(body, DalSegnoProfile.ALL_AGE_ID, "/storage/emulated/0/Gamehub/Dal Segno All Age Edition/AdvData");
         addGamePreset(body, DalSegnoProfile.STEAM_ADULT_ID, "/storage/emulated/0/Gamehub/D.S. -Dal Segno- Steam Adult/AdvData");
         addGamePreset(body, DalSegnoProfile.ID, "/storage/emulated/0/Gamehub/D.S. -Dal Segno Uncensored Edition/AdvData");
         addGamePreset(body, "dsif", "/storage/emulated/0/DSIF/AdvData");
+
+        section(body, "COLLAB / ALT SERIES");
+        addGamePreset(body, "cdcd", "/storage/emulated/0/CDCD/AdvData");
+        addGamePreset(body, "cdcd2", "/storage/emulated/0/CDCD2/AdvData");
+        addGamePreset(body, "tpsakura", "/storage/emulated/0/TPSakura/AdvData");
 
         sheet(tr("Add Game", "Tambah Game", "ゲームを追加"), body);
     }
@@ -4041,6 +4048,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
             case "dcsv":
             case "dcas":
             case "dcdx":
+            case "dconsen":
                 return true;
             default:
                 return false;

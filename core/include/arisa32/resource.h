@@ -36,6 +36,7 @@ bool is_dc2pc_game(const std::string& data_dir);
 bool is_dcpc_game(const std::string& data_dir);
 bool is_dcws_game(const std::string& data_dir);
 bool is_dcsv_game(const std::string& data_dir);
+bool is_dcas_game(const std::string& data_dir);
 bool is_dc1_fandisk_game(const std::string& data_dir);
 bool is_dc1_game(const std::string& data_dir);
 bool is_dc2fl_game(const std::string& data_dir);

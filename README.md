@@ -34,15 +34,16 @@ APK rilis v0.8.6 hingga v0.8.8 juga bisa diperbarui langsung. Jika masih memakai
 
 ## Game yang didukung
 
-Arisa32 mengenali 21 judul di HP. Pilih edisi yang sesuai agar aplikasi membaca skrip dan simpanan yang tepat.
+Arisa32 mengenali 26 judul di HP. Pilih edisi yang sesuai agar aplikasi membaca skrip dan simpanan yang tepat.
 
 | Seri | Judul dan edisi |
 | --- | --- |
-| D.C. | Da Capo, Plus Communication, White Season, Summer Vacation, After Seasons, Dream X'mas |
-| D.C. II | Da Capo II, Spring Celebration, Plus Communication, To You, Fall in Love, Dearest Marriage |
+| D.C. | Da Capo, Plus Communication, White Season, Summer Vacation, After Seasons, Dream X'mas, Onsen Hen |
+| D.C. II | Da Capo II, Spring Celebration, Plus Communication, To You, Fall in Love, Dearest Marriage, Featuring Yun2! |
 | D.C. III | Da Capo III, Da Capo III R, P.P. (Platinum Partner), With You, Dream Days |
 | D.C.4 | Da Capo 4, Plus Harmony |
 | D.S. | Dal Segno (MangaGamer 18+, Steam 18+ atau Steam All Ages), Dal Segno in Future (D.S. i.F.) |
+| Collab / Alt | C.D. Christmas Days \~Circus Disc Christmas Days\~, Circus Disk Christmas Days 2, T.P. Sakura \~Time Paladin Sakura\~ |
 
 Dukungan tiap fitur bisa berbeda antarjudul. **D.C.4 Fortunate Departures** dan **D.C.4 Sweet Harmony** memakai mesin game lain dan belum didukung.
 
@@ -71,7 +72,7 @@ Saat pilihan cerita atau peta muncul, buka menu samping dan pilih **Save**. Pada
 
 ## Main dari PC
 
-Jika ruang di HP terbatas, [Arisa32 Bridge](https://github.com/SakuraSymphonyReTranslation/Arisa32-Bridge) bisa membagikan berkas game dari komputer Windows, Linux, atau Mac. Game tetap berjalan di HP. **Bridge membutuhkan Arisa32 di Android** dan mendukung [17 profil game](https://github.com/SakuraSymphonyReTranslation/Arisa32-Bridge#game-yang-bisa-dibagikan).
+Jika ruang di HP terbatas, [Arisa32 Bridge](https://github.com/SakuraSymphonyReTranslation/Arisa32-Bridge) bisa membagikan berkas game dari komputer Windows, Linux, atau Mac. Game tetap berjalan di HP. **Bridge membutuhkan Arisa32 di Android** dan mendukung [23 profil game](https://github.com/SakuraSymphonyReTranslation/Arisa32-Bridge#game-yang-bisa-dibagikan).
 
 1. Hubungkan kedua perangkat ke jaringan rumah yang sama. PC boleh memakai kabel Ethernet dan HP memakai Wi-Fi.
 2. Di HP, masuk ke **Cloud Save**. Di Bridge, tambahkan game dan masuk dengan akun Google yang sama.

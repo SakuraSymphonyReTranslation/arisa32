@@ -14,6 +14,13 @@ void check(bool value, int line) {
 dc4::CmdKind expected(dc4::MesDialect dialect, uint32_t version, unsigned op) {
     using K = dc4::CmdKind;
     if (dc4::is_dc1_fandisk_dialect(dialect)) {
+        if (dialect == dc4::MesDialect::DCAS) {
+            return op <= 0x28   ? K::Param2
+                   : op <= 0x2E ? K::ParamStr
+                   : op <= 0x49 ? K::Str
+                   : op <= 0x4D ? K::Text
+                                : K::Words4;
+        }
         if ((version & 0xFFu) == dc4::kDcwsXmasMesVersion) {
             return op < 0x2C   ? K::Param2
                    : op < 0x46 ? K::Str
@@ -613,6 +620,36 @@ int main() {
     dal_segno_in_future_profile();
     dc3_profiles();
     dc1_fandisk_profiles();
+    decode_all(dc4::MesDialect::DCAS, dc4::kDcasMesVersion);
+    {
+        dc4::MesCommand raw;
+        raw.dcas = true;
+        raw.kind = dc4::CmdKind::Str;
+        raw.op = 0x36;
+        raw.str = "VOICE\\SYS\\sysn_nem02";
+        auto eng = dc4::mes_engine_command(raw);
+        CHECK(eng.opcode() == dc4::Opcode::VOICE);
+        CHECK(eng.raw_op == 0x39);
+        raw.op = 0x44;
+        raw.str = "01";
+        eng = dc4::mes_engine_command(raw);
+        CHECK(eng.opcode() == dc4::Opcode::CHOICE);
+        CHECK(eng.raw_op == 0x47);
+        raw.kind = dc4::CmdKind::Text;
+        raw.op = 0x4D;
+        raw.str = "choice";
+        eng = dc4::mes_engine_command(raw);
+        CHECK(eng.opcode() == dc4::Opcode::TEXT);
+        CHECK(eng.raw_op == 0x50);
+        raw.kind = dc4::CmdKind::Words4;
+        raw.op = 0x5B;
+        eng = dc4::mes_engine_command(raw);
+        CHECK(eng.opcode() == dc4::Opcode::PLAY_SE);
+        CHECK(eng.raw_op == 0x5E);
+        raw.op = 0x62;
+        eng = dc4::mes_engine_command(raw);
+        CHECK(eng.raw_op == 0x65);
+    }
     dc4::MesCommand raw;
     raw.dc2pc = true;
     raw.kind = dc4::CmdKind::Text;

@@ -15,6 +15,7 @@ public final class GameProfileRegistry {
     private static final DcPlusCommunicationProfile DCPC_PROFILE = new DcPlusCommunicationProfile();
     private static final DcwsProfile DCWS_PROFILE = new DcwsProfile();
     private static final DcsvProfile DCSV_PROFILE = new DcsvProfile();
+    private static final DcasProfile DCAS_PROFILE = new DcasProfile();
     private static final Dc2PlusCommunicationProfile DC2PC_PROFILE = new Dc2PlusCommunicationProfile();
     private static final Dc2SpringCelebrationProfile DC2SC_PROFILE = new Dc2SpringCelebrationProfile();
     private static final Dc2ToYouProfile DC2TY_PROFILE = new Dc2ToYouProfile();
@@ -34,6 +35,7 @@ public final class GameProfileRegistry {
         DCPC_PROFILE,
         DCWS_PROFILE,
         DCSV_PROFILE,
+        DCAS_PROFILE,
         DC2SC_PROFILE,
         DC2PC_PROFILE,
         DC2TY_PROFILE,
@@ -109,6 +111,7 @@ public final class GameProfileRegistry {
         set.addAll(DCPC_PROFILE.getStandardScanPaths());
         set.addAll(DCWS_PROFILE.getStandardScanPaths());
         set.addAll(DCSV_PROFILE.getStandardScanPaths());
+        set.addAll(DCAS_PROFILE.getStandardScanPaths());
         set.addAll(DC2PC_PROFILE.getStandardScanPaths());
         set.addAll(DC2SC_PROFILE.getStandardScanPaths());
         set.addAll(DC2TY_PROFILE.getStandardScanPaths());

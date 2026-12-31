@@ -111,7 +111,7 @@ public final class BridgeLibraryTest {
                 }
             }
         }
-        assertEquals(17, checked);
+        assertEquals(18, checked);
     }
 
     @Test public void officialEnglishHasNoJapaneseOrDuplicateEnglishOption() throws Exception {

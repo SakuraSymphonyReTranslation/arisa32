@@ -19,7 +19,8 @@ final class NativeSaveFiles {
     private static boolean isDc1Family(String prefix) {
         return prefix.equalsIgnoreCase(DcPlusCommunicationProfile.ID)
                 || prefix.equalsIgnoreCase(DcwsProfile.ID)
-                || prefix.equalsIgnoreCase(DcsvProfile.ID);
+                || prefix.equalsIgnoreCase(DcsvProfile.ID)
+                || prefix.equalsIgnoreCase(DcasProfile.ID);
     }
 
     private static boolean isClassicDc2(String prefix) {
