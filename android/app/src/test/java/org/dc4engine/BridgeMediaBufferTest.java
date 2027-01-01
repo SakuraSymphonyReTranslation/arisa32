@@ -34,7 +34,9 @@ public class BridgeMediaBufferTest {
         assertEquals(2, buffer.read(2, BLOCK, 3000)[BLOCK - 1]);
         assertTrue(firstWindow.await(3, TimeUnit.SECONDS));
         assertEquals(2, pool.getMaximumPoolSize());
-        assertEquals(4, pool.getTaskCount());
+        for (int block = 0; block < requests.length(); ++block)
+            assertEquals("initial prefetch block " + block,
+                    block < 16 && block % 4 == 0 ? 1 : 0, requests.get(block));
         assertEquals(32, buffer.read(32, 7, 3000)[6]);
         assertEquals(0, buffer.read(0, BLOCK, 3000)[0]);
         assertEquals(1, requests.get(0));
