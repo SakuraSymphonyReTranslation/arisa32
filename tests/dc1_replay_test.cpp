@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -216,14 +217,33 @@ size_t winter_replay(const fs::path& data, const fs::path& script, dc4scene::Fon
 
 int main(int argc, char** argv) {
     try {
-        require(argc > 3 && std::string(argv[1]) == "--font",
-                "Usage: dc1_replay_test --font FONT ADV_DATA [ADV_DATA ...]");
+        const bool ctest = argc == 4 && std::string(argv[1]) == "--ctest" &&
+            std::string(argv[2]) == "--font";
+        require(ctest || (argc > 3 && std::string(argv[1]) == "--font"),
+                "Usage: dc1_replay_test --font FONT ADV_DATA [ADV_DATA ...]\n"
+                "       dc1_replay_test --ctest --font FONT");
+        std::vector<fs::path> data_paths;
+        if (ctest) {
+            for (const char* name : {"DCPC_DATA", "DCWS_DATA", "DCSV_DATA", "DCAS_DATA"}) {
+                const char* value = std::getenv(name);
+                if (!value) continue;
+                require(*value != '\0', std::string(name) + " is empty");
+                data_paths.emplace_back(value);
+            }
+            if (data_paths.empty()) {
+                std::cout << "SKIP: set DCPC_DATA, DCWS_DATA, DCSV_DATA or DCAS_DATA "
+                             "to an original AdvData directory to test replay scripts\n";
+                return 77;
+            }
+        } else {
+            for (int i = 3; i < argc; ++i) data_paths.emplace_back(argv[i]);
+        }
         dc4scene::FontRenderer font;
-        require(font.load(argv[2], 0, 22), "cannot load replay reference font");
+        require(font.load(argv[ctest ? 3 : 2], 0, 22), "cannot load replay reference font");
         TemporaryDirectory temporary;
         size_t scripts = 0, pages = 0;
-        for (int i = 3; i < argc; ++i) {
-            const fs::path data = argv[i];
+        for (const auto& data : data_paths) {
+            require(fs::is_directory(data / "MES"), "replay MES directory missing: " + data.string());
             dc4::configure_resources(data.string());
             std::vector<fs::path> replay;
             for (const auto& file : fs::directory_iterator(data / "MES")) {

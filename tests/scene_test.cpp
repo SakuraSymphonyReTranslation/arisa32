@@ -453,10 +453,10 @@ void font_regression() {
 #endif
 }
 void dialogue_size_regressions(const fs::path& root) {
-    const auto font_path = fs::current_path() / "android/app/src/main/assets/fonts/MSGOTHIC.TTC";
-    if (!fs::exists(font_path)) return;
+    const fs::path font_path = ARISA32_TEST_FONT_PATH;
     dc4scene::FontRenderer font;
-    CHECK(font.load(font_path.string(), 0, 22));
+    if (!font.load(font_path.string(), 0, 22))
+        throw std::runtime_error("cannot load dialogue regression font: " + font_path.string());
     for (const auto name : {"dc4", "dc4ph"}) {
         const auto data = root / name;
         Script script; script.bytes[11] = std::string(name) == "dc4ph" ? 0xAB : 0xAA;
