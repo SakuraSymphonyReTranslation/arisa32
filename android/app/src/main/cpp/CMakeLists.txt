@@ -26,6 +26,7 @@ set(DC4_CORE_SRC
     ${DC4_CORE}/src/scene_comu.cpp
     ${DC4_CORE}/src/scene_transitions.cpp
     ${DC4_CORE}/src/scene_dc1_ui.cpp
+    ${DC4_CORE}/src/scene_text_choices.cpp
     ${DC4_CORE}/src/scene_dc3series.cpp
     ${DC4_CORE}/src/scene_dalsegno.cpp
     ${DC4_CORE}/src/scene_sprite_motion.cpp
