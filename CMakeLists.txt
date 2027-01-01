@@ -32,6 +32,7 @@ add_library(arisa32_core STATIC
     core/src/bgm.cpp
     core/src/scene.cpp
     core/src/scene_comu.cpp
+    core/src/scene_transitions.cpp
     core/src/scene_dc3series.cpp
     core/src/scene_dalsegno.cpp
     core/src/scene_sprite_motion.cpp
