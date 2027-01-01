@@ -8,8 +8,10 @@
 
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <set>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #ifdef _WIN32
@@ -116,6 +118,7 @@ int main(int argc, char** argv) {
         disassemble(mes, a.c_str(), text_only);
         return 0;
     }
+#ifdef _WIN32
     WIN32_FIND_DATAA fd;
     HANDLE h = FindFirstFileA((a + "\\*.mes").c_str(), &fd);
     if (h == INVALID_HANDLE_VALUE) {
@@ -127,5 +130,30 @@ int main(int argc, char** argv) {
             disassemble_file_summary(a + "\\" + fd.cFileName);
     } while (FindNextFileA(h, &fd));
     FindClose(h);
+#else
+    std::error_code ec;
+    std::filesystem::directory_iterator it(a, ec), end;
+    if (ec) {
+        fprintf(stderr, "cannot list .mes files in %s: %s\n", a.c_str(), ec.message().c_str());
+        return 1;
+    }
+    bool found = false;
+    for (; it != end; it.increment(ec)) {
+        if (it->path().extension() != ".mes") continue;
+        const bool is_file = it->is_regular_file(ec);
+        if (ec) break;
+        if (!is_file) continue;
+        found = true;
+        disassemble_file_summary(it->path().string());
+    }
+    if (ec) {
+        fprintf(stderr, "cannot list .mes files in %s: %s\n", a.c_str(), ec.message().c_str());
+        return 1;
+    }
+    if (!found) {
+        printf("no .mes files in %s\n", a.c_str());
+        return 1;
+    }
+#endif
     return 0;
 }

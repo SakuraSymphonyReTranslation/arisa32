@@ -113,6 +113,10 @@ target_include_directories(arisa32_core PRIVATE third_party/miniaudio third_part
 
 include(CTest)
 if(BUILD_TESTING)
+    add_test(NAME mesdis_directory_test COMMAND ${CMAKE_COMMAND}
+        "-DMESDIS=$<TARGET_FILE:mesdis>"
+        "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/mesdis-test-data"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/mesdis_directory_test.cmake")
     add_executable(bridge_asset_test tests/bridge_asset_test.cpp)
     target_link_libraries(bridge_asset_test PRIVATE arisa32_core)
     add_test(NAME bridge_asset_test COMMAND bridge_asset_test)
