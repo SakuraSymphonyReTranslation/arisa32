@@ -8,6 +8,10 @@
 namespace dc4scene::scene_internal {
 
 constexpr float kClassicSceneScale = 1.2f;
+constexpr UiChip kDcpcWaitMarker{672, 544, 736, 224, 24, 24, 37, true};
+
+std::u16string decode_mes_text(const std::string& s, bool preserve_middle_dot, bool try_utf8 = true);
+bool dcpc_history_has_text(const std::string& line);
 
 void blit(std::vector<uint8_t>* dst, int dst_w, int dst_h, int dx, int dy,
           const Image& src, float scale, int alpha);
