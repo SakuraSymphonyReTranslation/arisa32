@@ -7,6 +7,8 @@
 
 namespace dc4scene::scene_internal {
 
+constexpr float kClassicSceneScale = 1.2f;
+
 void blit(std::vector<uint8_t>* dst, int dst_w, int dst_h, int dx, int dy,
           const Image& src, float scale, int alpha);
 
