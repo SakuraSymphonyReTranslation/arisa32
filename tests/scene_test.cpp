@@ -1541,7 +1541,7 @@ void sakuramusubi_text_regressions(const fs::path& root) {
         CHECK(dc4scene::sjis_to_utf16("literal\x1a" "control") == u"literal\u001acontrol");
     }
     dc4scene::g_sjis_decoder = decoder;
-#ifdef _WIN32
+#ifdef ARISA32_TEST_CP932
     // dc4_sen20181220d.mes:0x1990 uses DEL between words and one authored LF.
     const std::string sentence = "Apparently, even people who barely knew each other turn into lovebirds\n"
         "  who act like soulmates once Shirakawa's through with them.";
@@ -3420,7 +3420,7 @@ void dcpc_dialogue_history_regression(const fs::path& root) {
                                            pause, second, "Latest", "Next"};
     const std::array<std::u16string, 6> visible_lines{u"First", u"  ", u"\n",
         u"\u30fb \u30fb \u30fb", u"Two words here", u"Latest"};
-#ifdef _WIN32
+#ifdef ARISA32_TEST_CP932
     CHECK(dc4scene::sjis_to_utf16(pause) == u"     ");
 #else
     CHECK(dc4scene::sjis_to_utf16(pause) == u"\u3045 \u3045 \u3045");
