@@ -27,6 +27,10 @@
 #include <chrono>
 #include <string_view>
 #include <utility>
+#ifdef ARISA32_USE_ICONV
+#include <cerrno>
+#include <iconv.h>
+#endif
 #if defined(__ARM_NEON)
 #include <arm_neon.h>
 #endif
@@ -48,6 +52,41 @@ namespace dc4scene {
 using namespace dc4;
 
 SjisDecoder g_sjis_decoder = nullptr;
+
+#ifdef ARISA32_USE_ICONV
+static bool decode_cp932(const std::string& s, std::u16string* text) {
+    const auto handle = iconv_open("UTF-16LE", "CP932");
+    if (handle == reinterpret_cast<iconv_t>(-1)) return false;
+    struct Converter {
+        iconv_t handle;
+        ~Converter() { iconv_close(handle); }
+    } converter{handle};
+    auto* input = const_cast<char*>(s.data());
+    size_t remaining = s.size();
+    while (remaining) {
+        char buffer[512];
+        char* output = buffer;
+        size_t available = sizeof(buffer);
+        const auto result = iconv(handle, &input, &remaining, &output, &available);
+        const int error = errno;
+        const auto produced = sizeof(buffer) - available;
+        if (produced % 2) return false;
+        for (size_t i = 0; i < produced; i += 2) {
+            const auto low = static_cast<unsigned char>(buffer[i]);
+            const auto high = static_cast<unsigned char>(buffer[i + 1]);
+            text->push_back(char16_t(low | (unsigned(high) << 8)));
+        }
+        if (result != size_t(-1)) continue;
+        if (error == E2BIG) continue;
+        if (error != EILSEQ && error != EINVAL) return false;
+        text->push_back(u'\ufffd');
+        if (error == EINVAL) break;
+        ++input;
+        --remaining;
+    }
+    return true;
+}
+#endif
 
 static std::u16string decode_mes_text(const std::string& s, bool preserve_middle_dot, bool try_utf8 = true) {
     const bool latin = is_latin();
@@ -94,8 +133,15 @@ static std::u16string decode_mes_text(const std::string& s, bool preserve_middle
     normalize_spaces(w);
     return w;
 #else
-    // Fallback: lead byte + trail byte from the Shift-JIS table.
     std::u16string w;
+#ifdef ARISA32_USE_ICONV
+    if (decode_cp932(s, &w)) {
+        normalize_spaces(w);
+        return w;
+    }
+    w.clear();
+#endif
+    // Fallback: lead byte + trail byte from the Shift-JIS table.
     w.reserve(s.size());
     for (size_t i = 0; i < s.size();) {
         unsigned char c = (unsigned char)s[i];

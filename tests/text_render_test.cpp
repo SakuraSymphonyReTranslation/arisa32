@@ -12,6 +12,42 @@ void check(bool ok, int line) {
     if (!ok) { std::cerr << "text rendering line " << line << '\n'; ++failures; }
 }
 #define CHECK(x) check(bool(x), __LINE__)
+#ifdef ARISA32_TEST_CP932
+void cp932_decoding(const std::filesystem::path& root) {
+    const auto previous_language = dc4::get_language();
+    dc4::set_language(dc4::Language::Japanese);
+    CHECK(dc4scene::sjis_to_utf16("").empty());
+    CHECK(dc4scene::sjis_to_utf16(std::string("A\0B", 3)) == std::u16string(u"A\0B", 3));
+    CHECK(dc4scene::sjis_to_utf16("\x83\x65\x83\x58\x83\x67\x81\x5b\x81\x42_A") == u"テストー。_A");
+    CHECK(dc4scene::sjis_to_utf16("\x8e\x6e\x82\xdc\x82\xe8\x82\xcc\x8e\x6e\x82\xdc\x82\xe8") == u"始まりの始まり");
+    CHECK(dc4scene::sjis_to_utf16("\x87\x40\xee\xe0") == u"①髙");
+    CHECK(dc4scene::sjis_to_utf16("\x81\x60\xa6") == u"\uff5e\uff66");
+    CHECK(dc4scene::sjis_to_utf16("\x7f\x81\x40\xa5") == u"   ");
+    CHECK(dc4scene::sjis_to_utf16("$\x81\x45") == u"$・");
+    CHECK(dc4scene::sjis_to_utf16("\x82\x60\x82\x61\x82\x50\x82\x51") == u"ＡＢ１２");
+    std::string long_text;
+    for (int i = 0; i < 513; ++i) long_text += "\x82\xa0";
+    CHECK(dc4scene::sjis_to_utf16(long_text) == std::u16string(513, u'あ'));
+#ifndef _WIN32
+    CHECK(dc4scene::sjis_to_utf16("broken\x82") == u"broken\ufffd");
+    CHECK(dc4scene::sjis_to_utf16("\x82 A") == u"\ufffd A");
+    CHECK(dc4scene::sjis_to_utf16(std::string(255, 'a') + "\x82 A") ==
+          std::u16string(255, u'a') + u"\ufffd A");
+#endif
+    dc4::set_language(dc4::Language::Indonesian);
+    CHECK(dc4scene::sjis_to_utf16("$\x81\x45") == u"  ");
+    CHECK(dc4scene::sjis_to_utf16("\x82\x60\x82\x61\x82\x50\x82\x51") == u"AB12");
+    const auto previous_decoder = dc4scene::g_sjis_decoder;
+    dc4scene::g_sjis_decoder = [](const std::string&) { return std::u16string(u"callback"); };
+    CHECK(dc4scene::sjis_to_utf16("\x82\xa0") == u"callback");
+    dc4::configure_resources(root.string(), "", "UTF-8");
+    CHECK(dc4scene::sjis_to_utf16(u8"日本語") == u"日本語");
+    CHECK(dc4scene::sjis_to_utf16("\x82\xa0") == u"callback");
+    dc4scene::g_sjis_decoder = previous_decoder;
+    dc4::configure_resources(root.string(), "", "windows-31j");
+    dc4::set_language(previous_language);
+}
+#endif
 void script(const std::filesystem::path& path, const std::string& text) {
     std::vector<uint8_t> bytes{1,0,0,0,3,0,0,0,0,0,0xB6,0xAA,0,0x6B};
     for (unsigned char ch : text) bytes.push_back(uint8_t((ch == ' ' ? 0xA5 : ch) - 0x20));
@@ -250,13 +286,16 @@ int main(int argc, char** argv) {
     std::filesystem::create_directories(root);
     dc4::configure_resources(root.string(), "", "windows-31j");
     dc4::set_language(dc4::Language::Indonesian);
+#ifdef ARISA32_TEST_CP932
+    cp932_decoding(root);
+#endif
     // Shift-JIS fullwidth Latin and period from a translated MES.
     const std::string fullwidth = "\x82\x72\x82\x85\x82\x8f\x82\x8c\x82\x81\x82\x88\x81\x44";
     script(root / "text.mes", fullwidth);
     dc4scene::SceneRunner decoded(root.string());
     CHECK(decoded.load_script((root / "text.mes").string()));
     CHECK(decoded.advance_to_next_text());
-#ifdef _WIN32
+#ifdef ARISA32_TEST_CP932
     CHECK(decoded.visible_text() == u"Seolah.");
     dc4::set_language(dc4::Language::Japanese);
     CHECK(decoded.visible_text() == u"\uff33\uff45\uff4f\uff4c\uff41\uff48\uff0e");
@@ -288,7 +327,7 @@ int main(int argc, char** argv) {
         }
     }
     CHECK(plain_pixels>0 && outlined_pixels>plain_pixels && white_only && dark_edge);
-#ifdef _WIN32
+#ifdef ARISA32_TEST_CP932
     CHECK(render(root, fullwidth, font) == render(root, "Seolah.", font));
 #endif
     // Narrow letters fit one line by measured width, although the old grid

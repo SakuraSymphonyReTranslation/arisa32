@@ -57,9 +57,7 @@ struct DcpcSaveMetadata {
 };
 DcpcSaveMetadata read_dcpc_save_metadata(const std::string& path);
 
-// Decodes a byte string in code page 932 to UTF-16. Windows uses
-// ::MultiByteToWideChar; other platforms install their own decoder through
-// g_sjis_decoder (the Android shell routes it through Java's "Shift_JIS").
+// Decodes CP932 to UTF-16 through a host callback, Windows, or Linux iconv.
 using SjisDecoder = std::u16string (*)(const std::string&);
 extern SjisDecoder g_sjis_decoder;
 std::u16string sjis_to_utf16(const std::string& s);

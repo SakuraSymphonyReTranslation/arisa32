@@ -65,7 +65,7 @@ void overlays(const fs::path& root) {
     CHECK(!dc4::asset_exists((base / "MES").u8string()));
     CHECK(dc4::resolve_asset("").empty());
     // Missing lookups are not cached: a subsequently imported resource appears.
-    put(english / "MES/missing.mes", "new-script");
+    put(english / "mes/missing.mes", "new-script");
     CHECK(get(dc4::resolve_asset((base / "MES/missing.mes").u8string())) == "new-script");
     // Selecting a different language invalidates earlier cached paths.
     dc4::configure_resources(base.u8string(), indonesian.u8string(), "windows-31j");
