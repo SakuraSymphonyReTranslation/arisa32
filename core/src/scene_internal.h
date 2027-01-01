@@ -10,6 +10,16 @@ namespace dc4scene::scene_internal {
 void blit(std::vector<uint8_t>* dst, int dst_w, int dst_h, int dx, int dy,
           const Image& src, float scale, int alpha);
 
+inline void clip_dc2pc_viewport(std::vector<uint8_t>& frame) {
+    // Native DC2PC clips all layers to its 800x600 drawing surface.
+    for (int y=0;y<kScreenH;++y) for (int x=0;x<160;++x) {
+        for (const int at_x : {x, kScreenW-160+x}) {
+            auto* pixel = frame.data()+(size_t(y)*kScreenW+at_x)*4;
+            pixel[0]=pixel[1]=pixel[2]=0; pixel[3]=255;
+        }
+    }
+}
+
 inline Image crop_image(const Image& src, int rx, int ry, int rw, int rh) {
     Image out;
     if (!src.valid()) return out;
