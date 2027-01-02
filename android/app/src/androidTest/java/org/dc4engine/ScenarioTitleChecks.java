@@ -255,9 +255,9 @@ public final class ScenarioTitleChecks {
     }
 
     private void clearCache() throws Exception {
-        Field cache = Arisa32Activity.class.getDeclaredField("currentTitleGamePath");
-        cache.setAccessible(true);
-        cache.set(activity, null);
+        Field resolver = Arisa32Activity.class.getDeclaredField("scenarioTitleResolver");
+        resolver.setAccessible(true);
+        ((ScenarioTitleResolver) resolver.get(activity)).invalidate();
     }
 
     private void check(boolean ok, String message) {
