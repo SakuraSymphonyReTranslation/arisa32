@@ -230,9 +230,9 @@ final class CursorModeChecks {
         await(() -> cursor.getVisibility() == View.INVISIBLE,"real dialog hides cursor");
         ui(() -> dialog().getButton(AlertDialog.BUTTON_NEGATIVE).performClick());
         await(() -> cursor.getVisibility() == View.VISIBLE,"dialog dismissal restores cursor");
-        ui(() -> { set("moviePlaying",true); call("updateCursorActivity"); });
+        ui(() -> { setMoviePlaying(true); call("updateCursorActivity"); });
         check(cursor.getVisibility() == View.INVISIBLE,"movie suppresses cursor");
-        ui(() -> { set("moviePlaying",false); call("updateCursorActivity"); });
+        ui(() -> { setMoviePlaying(false); call("updateCursorActivity"); });
         check(cursor.getVisibility() == View.VISIBLE,"movie completion restores cursor");
         ui(() -> call("leaveGame",new Class<?>[]{boolean.class},true));
         ui(() -> call("launchGame",new Class<?>[]{GameLibrary.Entry.class},game));
@@ -325,6 +325,7 @@ final class CursorModeChecks {
     private Object get(String name) throws Exception { return field(activity,name); }
     private Object field(Object object,String name) throws Exception { Field f = object.getClass().getDeclaredField(name); f.setAccessible(true); return f.get(object); }
     private void set(String name,Object value) throws Exception { Field f = Arisa32Activity.class.getDeclaredField(name); f.setAccessible(true); f.set(activity,value); }
+    private void setMoviePlaying(boolean value) throws Exception { Field f = MoviePlaybackController.class.getDeclaredField("moviePlaying"); f.setAccessible(true); f.setBoolean(get("moviePlaybackController"),value); }
     private Object call(String name,Class<?>[] types,Object... args) throws Exception {
         Method m = Arisa32Activity.class.getDeclaredMethod(name,types); m.setAccessible(true); return m.invoke(activity,args);
     }

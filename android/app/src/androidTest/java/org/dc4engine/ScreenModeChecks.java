@@ -143,15 +143,17 @@ final class ScreenModeChecks {
         ui(() -> {
             FrameLayout container = new FrameLayout(activity); container.layout(0,0,1600,720);
             TextureView texture = new TextureView(activity); texture.layout(0,0,1600,720);
-            set("movieContainer", container); set("movieTextureView", texture);
+            MoviePlaybackController movie = (MoviePlaybackController) get("moviePlaybackController");
+            setMovie(movie, "movieContainer", container); setMovie(movie, "movieTextureView", texture);
             for (boolean stretch : new boolean[]{false,true}) {
                 set("stretchToScreen", stretch);
-                call("adjustTextureViewAspectRatio", new Class<?>[]{int.class,int.class},640,480);
+                Method adjust = MoviePlaybackController.class.getDeclaredMethod("adjustTextureViewAspectRatio", int.class, int.class);
+                adjust.setAccessible(true); adjust.invoke(movie, 640, 480);
                 Matrix matrix = texture.getTransform(new Matrix());
                 RectF bounds = new RectF(0,0,1600,720); matrix.mapRect(bounds);
                 rect(bounds,stretch?0:320,0,stretch?1600:1280,720,"fallback movie transform");
             }
-            set("movieContainer", null); set("movieTextureView", null); set("stretchToScreen", false);
+            setMovie(movie, "movieContainer", null); setMovie(movie, "movieTextureView", null); set("stretchToScreen", false);
         });
     }
 
@@ -361,6 +363,7 @@ final class ScreenModeChecks {
     private Object get(String name) throws Exception { return field(activity,name); }
     private Object field(Object object,String name) throws Exception { Field f=object.getClass().getDeclaredField(name); f.setAccessible(true); return f.get(object); }
     private void set(String name,Object value) throws Exception { Field f=Arisa32Activity.class.getDeclaredField(name); f.setAccessible(true); f.set(activity,value); }
+    private void setMovie(MoviePlaybackController movie,String name,Object value) throws Exception { Field f=MoviePlaybackController.class.getDeclaredField(name); f.setAccessible(true); f.set(movie,value); }
     private Object call(String name,Class<?>[] types,Object...args) throws Exception { Method m=Arisa32Activity.class.getDeclaredMethod(name,types); m.setAccessible(true); return m.invoke(activity,args); }
     private void ui(Action action) throws Exception {
         AtomicReference<Throwable> error=new AtomicReference<>();
