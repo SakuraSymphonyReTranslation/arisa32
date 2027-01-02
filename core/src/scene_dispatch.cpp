@@ -15,8 +15,10 @@
 #include <cstdio>
 #include <filesystem>
 #include <initializer_list>
+#include <iomanip>
 #include <locale>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -425,7 +427,8 @@ bool SceneRunner::dispatch_dcpc_command(const MesCommand& c) {
         return true;
     case 0x1D:
         if (c.p1 == 1 && c.p2 <= 1) set_dcpc_story_date(c.p2 == 0);
-        else if (c.p1 == 11 && animation_enabled_) start_dcpc_staff_ending();
+        else if (c.p1 == 11) { if (animation_enabled_) start_dcpc_staff_ending(); }
+        else if (reject_unknown_command(c, "system service selector")) return true;
         return true;
     case 0x22:
         if (c.p1 != 0 || c.p2 != 0) return false;
@@ -676,6 +679,7 @@ bool SceneRunner::dispatch_dc1_fandisk_command(const MesCommand& c) {
         else if (c.dcas && c.p1 == 20 && c.p2 == 0) set_dcas_calendar_season();
         else if (c.dcsv && c.p1 == 12 && c.p2 <= 5) handle_dcsv_circus_status_opcode(c.p2);
         else if (c.dcsv && (c.p1 == 15 || c.p1 == 16 || c.p1 == 20)) handle_dcsv_pinball_opcode(c.p1, c.p2);
+        else if (reject_unknown_command(c, "system service selector")) return true;
         return true;
     case 0x22:
         if (c.p1 == 0 && c.p2 == 0) {
@@ -791,7 +795,45 @@ bool SceneRunner::dispatch_dc1_fandisk_command(const MesCommand& c) {
     return true;
 }
 
+bool SceneRunner::reject_unknown_command(const MesCommand& c, const char* reason) {
+    if (!strict_opcodes_) return false;
+    std::ostringstream message;
+    const auto raw = c.pos < mes_.code.size() ? mes_.code[c.pos] : c.op;
+    message << script_name_ << " at MES PC 0x" << std::hex << c.pos
+            << " opcode 0x" << std::setfill('0') << std::setw(2) << unsigned(raw)
+            << " unknown " << reason;
+    if (c.kind == CmdKind::Param2 || c.kind == CmdKind::ParamStr)
+        message << " p1=0x" << unsigned(c.p1) << " p2=0x" << unsigned(c.p2);
+    if (c.kind == CmdKind::Words4)
+        for (size_t i = 0; i < 4; ++i) message << " words[" << i << "]=0x" << c.words[i];
+    last_error_ = message.str();
+    scene_end_ = true;
+    return true;
+}
+
+bool SceneRunner::ignored_command(const MesCommand& c) const {
+    if (c.kind == CmdKind::Words4)
+        return c.opcode() == Opcode::CHIP || c.opcode() == Opcode::LEGACY_CHIP ||
+               c.opcode() == Opcode::MOVIE;
+    if (c.kind != CmdKind::Param2) return false;
+    switch (c.opcode()) {
+    case Opcode::CLEAR_CHOICES:
+    case Opcode::CHECKPOINT:
+        return true; // The VM already consumed these; the host has optional work.
+    case Opcode::WAIT:
+        return !animation_enabled_;
+    case Opcode::SYSTEM_SERVICE:
+        return !animation_enabled_ && (c.p1 == 9 || (c.dc3pp && c.p1 == 210) ||
+            (c.dc2pc && c.p1 == 11 && c.p2 >= 1 && c.p2 <= 4) ||
+            (c.dc2fl && c.p1 == 11 && c.p2 <= 1));
+    default:
+        return false;
+    }
+}
+
 bool SceneRunner::dispatch_command(const MesCommand& c, size_t& transfers) {
+    // Deferred batches must preserve the first fatal diagnostic.
+    if (strict_opcodes_ && scene_end_ && !last_error_.empty()) return true;
     if (c.dcpc && dispatch_dcpc_command(c)) return true;
     if (c.dc1_fandisk() && dispatch_dc1_fandisk_command(c)) return true;
     // DSAO.exe 0x00424EB8: raw 0x35 settles sprite motions and clears [+0x15F0C].
@@ -868,6 +910,8 @@ bool SceneRunner::dispatch_command(const MesCommand& c, size_t& transfers) {
     }();
     const bool replay_track = (c.opcode() == Opcode::PLAY_BGM || c.opcode() == Opcode::PLAY_BGM_ONCE) &&
                               dc4::save_lower(script_name_) == "music.mes";
+    if (c.kind == CmdKind::Words4 && c.opcode() == Opcode::AUDIO_PAN && c.words[3] >= 3 &&
+        reject_unknown_command(c, "audio group selector")) return true;
     if (scene_audio_.dispatch(c, replay_track))
         return true;
     const auto handler = handlers[size_t(c.kind)][opcode_byte(c.opcode())];
@@ -880,7 +924,7 @@ bool SceneRunner::dispatch_command(const MesCommand& c, size_t& transfers) {
         case Opcode::MOVIE:
         case Opcode::TRANSFER:
         case Opcode::TRANSFER_ALT:
-            return dispatch_flow_command(c, transfers);
+            return dispatch_flow_command(c, transfers) || reject_unknown_command(c, "flow selector");
         default:
             break;
         }
@@ -889,7 +933,7 @@ bool SceneRunner::dispatch_command(const MesCommand& c, size_t& transfers) {
         switch (c.opcode()) {
         case Opcode::INPUT_SKIP_TARGET:
         case Opcode::TRANSFER_WITH_PARAM:
-            return dispatch_flow_command(c, transfers);
+            return dispatch_flow_command(c, transfers) || reject_unknown_command(c, "flow selector");
         default:
             break;
         }
@@ -907,10 +951,11 @@ bool SceneRunner::dispatch_command(const MesCommand& c, size_t& transfers) {
     if (!chip_property)
         pending_scene_blit_ = false;
     if (c.kind == CmdKind::Text)
-        return dispatch_text_command(c);
-    if (handler && handler != &SceneRunner::dispatch_timing_command)
-        return (this->*handler)(c);
-    return false;
+        return dispatch_text_command(c) || reject_unknown_command(c, "text opcode");
+    if (handler && handler != &SceneRunner::dispatch_timing_command && (this->*handler)(c))
+        return true;
+    if (!strict_opcodes_ || ignored_command(c)) return false;
+    return reject_unknown_command(c, "opcode or selector");
 }
 
 bool SceneRunner::dispatch_timing_command(const dc4::MesCommand& c) {
@@ -1097,7 +1142,8 @@ bool SceneRunner::dispatch_flow_command(const dc4::MesCommand& c, size_t& transf
     }
     if (c.kind == K::Words4 && c.opcode() == dc4::Opcode::PHONE_CHAT) {
         // COMU phone chat manager (MesVM case 171 at 0x430710).
-        comu_command(c.words[0], c.words[1], c.words[2], c.words[3]);
+        if (!comu_command(c.words[0], c.words[1], c.words[2], c.words[3]))
+            reject_unknown_command(c, "COMU selector");
         return true;
     }
     if ((c.kind == K::Str && (c.opcode() == dc4::Opcode::TRANSFER || c.opcode() == dc4::Opcode::TRANSFER_ALT)) ||
@@ -1183,6 +1229,8 @@ bool SceneRunner::dispatch_ui_chip_command(const dc4::MesCommand& c) {
             scene_chip_source_y_ = int16_t(c.words[1]) * value;
             break;
         }
+        default:
+            if (reject_unknown_command(c, "chip origin selector")) return true;
         }
         return true;
     }
@@ -2190,6 +2238,7 @@ bool SceneRunner::advance_to_next_text() {
         return false;
     }
     last_error_ = vm_.error();
+    if (strict_opcodes_ && !last_error_.empty()) last_error_ = script_name_ + " " + last_error_;
     if (ds_replay_active_ && last_error_.empty() && vm_.ended()) {
         const std::string replay_end = (is_dalsegno_if_profile_ || is_dc3wy_profile_ || is_dc3dd_profile_)
             ? "sce_end" : "sc_end";

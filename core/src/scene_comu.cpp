@@ -87,7 +87,7 @@ void blend_chat_text(const FontRenderer& font, const std::u16string& text,
 
 }  // namespace
 
-void SceneRunner::comu_command(uint16_t w0, uint16_t w1, uint16_t, uint16_t) {
+bool SceneRunner::comu_command(uint16_t w0, uint16_t w1, uint16_t, uint16_t) {
     (void)w1;
     switch (w0) {
         case 1:
@@ -115,8 +115,9 @@ void SceneRunner::comu_command(uint16_t w0, uint16_t w1, uint16_t, uint16_t) {
             scene_dirty_ = true;
             break;
         default:
-            break;
+            return false;
     }
+    return true;
 }
 
 void SceneRunner::comu_message(const std::string& str) {

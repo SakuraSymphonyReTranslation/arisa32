@@ -3,6 +3,7 @@
 #include <limits>
 #include <algorithm>
 #include <ctime>
+#include <iomanip>
 #include <sstream>
 
 namespace dc4 {
@@ -336,7 +337,9 @@ void MesVm::seek_to_pc(uint32_t target_pc) {
 
 bool MesVm::fail(const std::string& message, uint32_t at) {
     std::ostringstream text;
-    text << message << " at MES offset 0x" << std::hex << at;
+    text << message << (strict_opcodes_ ? " at MES PC 0x" : " at MES offset 0x") << std::hex << at;
+    if (strict_opcodes_ && mes_ && at < mes_->code.size())
+        text << " opcode 0x" << std::setfill('0') << std::setw(2) << unsigned(mes_->code[at]);
     error_ = text.str();
     ended_ = true;
     waiting_for_choice_ = false;
@@ -607,7 +610,13 @@ bool MesVm::execute_compare(const MesCommand& command) {
     case 3: condition = left < right; break;
     case 4: condition = left >= right; break;
     case 5: condition = left <= right; break;
-    default: return fail("unsupported comparison operator", command.pos);
+    default:
+        if (strict_opcodes_) {
+            std::ostringstream message;
+            message << "unsupported comparison selector 0x" << std::hex << command.words[3];
+            return fail(message.str(), command.pos);
+        }
+        return fail("unsupported comparison operator", command.pos);
     }
     MesCommand marker;
     if (!consume_companion(&marker, "conditional scope marker")) return false;
@@ -644,6 +653,11 @@ bool MesVm::execute_assignment(const MesCommand& command) {
         value = wrap_add(old, -value);
         break;
     default:
+        if (strict_opcodes_) {
+            std::ostringstream message;
+            message << "unsupported assignment selector 0x" << std::hex << command.words[3];
+            return fail(message.str(), command.pos);
+        }
         return fail("unsupported assignment operator", command.pos);
     }
     write_variable(command.words[0], command.words[1], value);
