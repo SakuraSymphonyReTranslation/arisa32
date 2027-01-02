@@ -116,6 +116,10 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Verify profile contract and generated Java metadata
+        run: |
+          python3 tools/profile_catalog.py java --check
+          python3 -B -m unittest discover -s tools -p test_profile_catalog.py
       - name: Install Android toolchain
         run: |
           echo "GRADLE_USER_HOME=$RUNNER_TEMP/gradle-home" >> "$GITHUB_ENV"

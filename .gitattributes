@@ -1,0 +1,4 @@
+/profiles/*.json text eol=lf
+/tools/profile_catalog.py text eol=lf
+/tools/test_profile_catalog.py text eol=lf
+/android/app/src/main/java/org/dc4engine/profile/ProfileCatalog.java text eol=lf

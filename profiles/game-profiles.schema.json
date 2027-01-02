@@ -1,0 +1,139 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Arisa32 ADV32 profile contract",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "engine",
+    "profiles"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "engine": {
+      "const": "adv32"
+    },
+    "profiles": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "display_name",
+          "tier",
+          "remote_play_policy",
+          "save_format",
+          "mes_dialects"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]*$"
+          },
+          "display_name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "tier": {
+            "enum": [
+              "dedicated",
+              "generic"
+            ]
+          },
+          "remote_play_policy": {
+            "enum": [
+              "allow",
+              "deny"
+            ]
+          },
+          "save_format": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "native_prefix"
+            ],
+            "properties": {
+              "kind": {
+                "enum": [
+                  "profile-native",
+                  "unverified"
+                ]
+              },
+              "native_prefix": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9]*$"
+              }
+            }
+          },
+          "mes_dialects": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "enum": [
+                "ClassicDC2",
+                "ClassicDM",
+                "Modern",
+                "DCPC",
+                "DCWS",
+                "DCSV",
+                "DCAS"
+              ]
+            }
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "tier": {
+                  "const": "dedicated"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "remote_play_policy": {
+                  "const": "allow"
+                },
+                "save_format": {
+                  "properties": {
+                    "kind": {
+                      "const": "profile-native"
+                    },
+                    "native_prefix": {
+                      "minLength": 1
+                    }
+                  }
+                },
+                "mes_dialects": {
+                  "minItems": 1
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "remote_play_policy": {
+                  "const": "deny"
+                },
+                "save_format": {
+                  "const": {
+                    "kind": "unverified",
+                    "native_prefix": ""
+                  }
+                },
+                "mes_dialects": {
+                  "maxItems": 0
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}
