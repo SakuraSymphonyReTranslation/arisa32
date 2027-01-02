@@ -49,57 +49,54 @@ final class DisplaySettingsChecks {
         ui(() -> { set("uiLanguage", "en"); invoke("persistLibrary"); });
         for (GameLibrary.Entry game : games) {
             open(game);
-            check(item(4).equals("Dialogue font size: 22"), "default size for " + game.title);
-            check(item(5).equals("Visual effect: On"), "default On for " + game.title);
-            tapRow(5); tapRow(1);
-            check(!game.visualEffectsEnabled, "Off selected");
-            open(game); tapRow(5);
-            check(checkedRow() == 1, "Off retained on reopening");
-            host.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK); host.waitForIdleSync();
-            check(!game.visualEffectsEnabled, "Back preserves choice");
-            open(game); tapRow(5); tapRow(0);
-            check(game.visualEffectsEnabled, "On selected");
-            open(game); tapRow(4);
+            check(item(fontSizeRow()).equals("Dialogue font size: 22"), "default size for " + game.title);
+            check(item(effectRow()).equals("Visual effect: Normal (Optimal)"), "default Normal for " + game.title);
+            check(game.visualEffectLevel == 2 && game.visualEffectsEnabled, "default effect level and compatibility flag");
+            verifyEffectLevels(game);
+            open(game); tapRow(effectRow()); tapRow(0);
+            open(game); tapRow(fontSizeRow());
             check(dialog().getListView() != null && checkedRow() == 4, "MS Gothic exposes size choices");
             screenshot(game.title.replace(' ', '-') + "-ms-gothic-font");
             ui(() -> dialog().getButton(AlertDialog.BUTTON_NEGATIVE).performClick());
             check(!dialog().isShowing() && game.fontSize == 22, "size Cancel preserves default");
-            open(game); tapRow(5);
+            open(game); tapRow(effectRow());
             ui(() -> dialog().getButton(AlertDialog.BUTTON_NEGATIVE).performClick());
-            check(!dialog().isShowing() && game.visualEffectsEnabled, "visual effect Cancel preserves On");
-            open(game); tapRow(4);
+            check(!dialog().isShowing() && game.visualEffectLevel == 3 && game.visualEffectsEnabled, "visual effect Cancel preserves High");
+            open(game); tapRow(fontSizeRow());
             host.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK); host.waitForIdleSync();
             String[] fonts = {"", new File(activity.getFilesDir(), "fonts/MSGOTHIC.TTC").getAbsolutePath(),
                     "SYSTEM_DEFAULT", custom.getAbsolutePath()};
             for (String font : fonts) {
                 game.font = font;
                 for (int size = 18; size <= 22; ++size) {
-                    open(game); tapRow(4); tapRow(size - 18);
+                    open(game); tapRow(fontSizeRow()); tapRow(size - 18);
                     check(game.fontSize == size, "selected font size " + size + " for " + font);
                     open(game);
-                    check(item(4).endsWith(": " + size), "settings reports actual font size");
-                    tapRow(4);
+                    check(item(fontSizeRow()).endsWith(": " + size), "settings reports actual font size");
+                    tapRow(fontSizeRow());
                     check(checkedRow() == size - 18, "font choice retained");
                     host.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK); host.waitForIdleSync();
                 }
             }
             game.font = "";
-            open(game); tapRow(4);
+            open(game); tapRow(fontSizeRow());
             host.sendKeyDownUpSync(KeyEvent.KEYCODE_TAB);
             ui(() -> { dialog().getListView().requestFocus(); dialog().getListView().setSelection(1); });
             host.sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER);
             host.waitForIdleSync();
             check(game.fontSize == 19, "keyboard chooses font size; actual=" + game.fontSize);
-            open(game); tapRow(4); screenshot(game.title.replace(' ', '-') + "-ms-gothic-selected");
+            open(game); tapRow(fontSizeRow()); screenshot(game.title.replace(' ', '-') + "-ms-gothic-selected");
             ui(() -> dialog().getButton(AlertDialog.BUTTON_NEGATIVE).performClick());
             check(!dialog().isShowing() && game.fontSize == 19, "MS Gothic size Cancel preserves choice");
-            open(game); tapRow(4);
+            open(game); tapRow(fontSizeRow());
             host.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK); host.waitForIdleSync();
         }
-        open(games[0]); tapRow(5); tapRow(1);
+        open(games[0]); tapRow(effectRow()); tapRow(3);
         GameLibrary reloaded = new GameLibrary(activity.getFilesDir());
         check(reloaded.entries.size() == 2, "library survives reload");
         check(!reloaded.entries.get(0).visualEffectsEnabled && reloaded.entries.get(1).visualEffectsEnabled, "per-game effect persistence");
+        check(reloaded.entries.get(0).visualEffectLevel == 0 && reloaded.entries.get(1).visualEffectLevel == 3,
+                "per-game numeric effect levels survive reload");
         check(reloaded.entries.get(0).fontSize == 19 && reloaded.entries.get(1).fontSize == 19, "font size persistence");
         ui(() -> {
             set("selected", games[0]); set("inLibrary", false); set("running", false);
@@ -111,13 +108,22 @@ final class DisplaySettingsChecks {
             row.performClick();
         });
         ready();
-        check(checkedRow() == 1, "in-game selector reflects saved Off");
-        tapRow(0);
-        check(games[0].visualEffectsEnabled, "in-game On updates preference");
+        check(checkedRow() == 3, "in-game selector reflects saved Off");
         @SuppressWarnings("unchecked")
         java.util.Queue<Runnable> commands = (java.util.Queue<Runnable>) get("menuCommands");
-        check(!commands.isEmpty(), "in-game change queued for engine thread");
-        while (!commands.isEmpty()) commands.remove().run();
+        for (int row = 0; row < 4; ++row) {
+            if (row > 0) ui(() -> {
+                Method method = Arisa32Activity.class.getDeclaredMethod("chooseVisualEffect", GameLibrary.Entry.class);
+                method.setAccessible(true); method.invoke(activity, games[0]);
+            });
+            check(commands.isEmpty(), "no stale native display commands");
+            tapRow(row);
+            check(games[0].visualEffectLevel == 3 - row, "in-game numeric level updates");
+            check(games[0].visualEffectsEnabled == (row < 3), "in-game compatibility flag follows level");
+            check(commands.size() == 1, "one display update queued for engine thread");
+            commands.remove().run();
+            check(commands.isEmpty(), "native display update completes");
+        }
         ui(() -> { set("inLibrary", true); set("selected", null); });
         for (String language : new String[]{"en", "id", "jp"}) {
             ui(() -> {
@@ -128,19 +134,73 @@ final class DisplaySettingsChecks {
             });
             open(games[1]);
             screenshot(language + "-large-text-settings");
-            tapRow(5); screenshot(language + "-large-text-effect");
+            tapRow(effectRow());
+            String[] labels = language.equals("id") ? new String[]{"Tinggi", "Normal (Optimal)", "Rendah (Ringan)", "Mati"}
+                    : language.equals("jp") ? new String[]{"高", "標準（最適）", "低（軽量）", "オフ"}
+                    : new String[]{"High", "Normal (Optimal)", "Low (Light)", "Off"};
+            for (int i = 0; i < labels.length; ++i) check(item(i).equals(labels[i]), "localized effect choice " + language + "/" + i);
+            screenshot(language + "-large-text-effect");
             host.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK); host.waitForIdleSync();
-            open(games[1]); tapRow(4); screenshot(language + "-large-text-size");
+            open(games[1]); tapRow(fontSizeRow()); screenshot(language + "-large-text-size");
             host.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK); host.waitForIdleSync();
         }
         GameLibrary.Entry classic = new GameLibrary.Entry();
         classic.title = "D.C. II Dearest Marriage";
         classic.path = new File(activity.getFilesDir(), "dc2dm").getAbsolutePath();
+        ui(() -> set("uiLanguage", "en"));
+        check(classic.profile().getId().equals("dc2dm"), "classic fixture resolves DC2DM");
         open(classic);
-        check(dialog().getListView().getCount() == 11, "DC2DM has screen, fullscreen and cursor modes but no DC4 font/effect controls");
+        for (String title : new String[]{"Dialogue font size", "Visual effect", "Full screen", "Screen mode", "Cursor mode"})
+            check(QaSettingsRows.find(dialog(), title) >= 0, "DC2DM includes " + title);
         host.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK); host.waitForIdleSync();
+        for (String id : new String[]{"dcpc", "dcws", "dcsv", "dcas"}) {
+            GameLibrary.Entry dc1 = new GameLibrary.Entry();
+            org.dc4engine.profile.GameProfile profile = org.dc4engine.profile.GameProfileRegistry.getProfileById(id);
+            dc1.title = profile.getDisplayName();
+            dc1.path = new File(activity.getFilesDir(), id).getAbsolutePath();
+            Field fixtureProfile = GameLibrary.Entry.class.getDeclaredField("profile");
+            fixtureProfile.setAccessible(true);
+            fixtureProfile.set(dc1, profile);
+            open(dc1);
+            for (int i = 0; i < dialog().getListView().getCount(); ++i)
+                check(!item(i).startsWith("Dialogue font size"), id + " keeps native dialogue font sizing");
+            check(QaSettingsRows.find(dialog(), "Visual effect") >= 0, id + " includes visual effects");
+            host.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK); host.waitForIdleSync();
+        }
         ui(() -> activity.finish());
         return checks;
+    }
+
+    private void verifyEffectLevels(GameLibrary.Entry game) throws Exception {
+        String[] labels = {"High", "Normal (Optimal)", "Low (Light)", "Off"};
+        for (int row = 0; row < labels.length; ++row) {
+            open(game); tapRow(effectRow());
+            check(dialog().getListView().getCount() == 4, "four effect levels");
+            for (int i = 0; i < labels.length; ++i) check(item(i).equals(labels[i]), "effect choice order " + i);
+            tapRow(row);
+            check(game.visualEffectLevel == 3 - row, "selected effect level " + labels[row]);
+            check(game.visualEffectsEnabled == (row < 3), "compatibility flag for " + labels[row]);
+            GameLibrary.Entry restored = new GameLibrary(activity.getFilesDir()).entries.stream()
+                    .filter(entry -> game.id.equals(entry.id)).findFirst().orElseThrow();
+            check(restored.visualEffectLevel == game.visualEffectLevel
+                    && restored.visualEffectsEnabled == game.visualEffectsEnabled, "persisted effect level " + labels[row]);
+            open(game);
+            check(item(effectRow()).equals("Visual effect: " + labels[row]), "effect summary matches choice");
+            tapRow(effectRow());
+            check(checkedRow() == row, "effect choice retained on reopening");
+            host.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK); host.waitForIdleSync();
+            check(game.visualEffectLevel == 3 - row, "Back preserves effect level");
+        }
+    }
+
+    private int effectRow() throws Exception {
+        return QaSettingsRows.find(dialog(), "jp".equals(get("uiLanguage")) ? "視覚効果" : "Visual effect");
+    }
+
+    private int fontSizeRow() throws Exception {
+        String language = (String) get("uiLanguage");
+        return QaSettingsRows.find(dialog(), language.equals("id") ? "Ukuran font dialog"
+                : language.equals("jp") ? "台詞フォントサイズ" : "Dialogue font size");
     }
 
     private void open(GameLibrary.Entry game) throws Exception {

@@ -52,7 +52,8 @@ final class SidebarNavigationChecks {
         game.path = root.getAbsolutePath();
         game.language = "en";
         ui(() -> invoke("launchGame", new Class<?>[]{GameLibrary.Entry.class}, game));
-        await(() -> Boolean.TRUE.equals(get("running")) && get("launchOverlay") == null, "game surface ready");
+        await(() -> Boolean.TRUE.equals(get("running")) && get("launchOverlay") == null
+                && activity.hasWindowFocus() && Boolean.FALSE.equals(get("ioBusy")), "game surface ready");
         boolean allowed = replay == 0;
         check(nativeValue("dc4SaveLoadAllowed").equals(allowed), "fixture replay state");
         String line = (String) nativeValue("dc4CurrentLine");
@@ -68,15 +69,8 @@ final class SidebarNavigationChecks {
                     "Back / Sidemenu button is fully visible: " + visible
                             + ", size=" + back[0].getWidth() + "x" + back[0].getHeight()
                             + ", position=" + back[0].getX() + "," + back[0].getY());
-            View bubble = (View) get("bubble");
-            View layout = (View) get("gameLayout");
-            float originalX = bubble.getX();
-            bubble.setX(layout.getWidth() / 2f);
-            invoke("clampBubble", new Class<?>[0]);
-            check(bubble.getX() >= layout.getWidth() * .4f, "DC2DM navigation is not clamped to a 4:3 margin");
-            bubble.setX(originalX);
-            invoke("clampBubble", new Class<?>[0]);
         });
+        verifyDragBounds();
         tap(back[0]);
         check(nativeValue("dc4SidebarVisible").equals(allowed), "overlay button sidebar policy");
         screenshot(scenario + "-overlay");
@@ -115,6 +109,41 @@ final class SidebarNavigationChecks {
         }
         check(nativeValue("dc4CurrentLine").equals(line), "navigation does not advance dialogue");
         ui(() -> invoke("leaveGame", new Class<?>[]{boolean.class}, true));
+    }
+
+    private void verifyDragBounds() throws Exception {
+        View bubble = (View) get("bubble");
+        View layout = (View) get("gameLayout");
+        float originalX = bubble.getX();
+        float dx = layout.getWidth() / 2f - originalX;
+        drag(bubble, dx);
+        ui(() -> {
+            check(Math.abs(bubble.getX() - layout.getWidth() / 2f) < 2,
+                    "DC2DM navigation crosses the classic 4:3 margin by dragging");
+            invoke("clampBubble", new Class<?>[0]);
+            check(Math.abs(bubble.getX() - layout.getWidth() / 2f) < 2, "clamping preserves the drag offset");
+        });
+        // Short drags return the control without invoking the left-swipe hide gesture.
+        int steps = Math.max(1, (int) Math.ceil(Math.abs(dx) / ArisaUi.dp(activity, 24)));
+        for (int i = 0; i < steps; ++i) drag(bubble, -dx / steps);
+        check(Math.abs(bubble.getX() - originalX) < 2, "drag restores navigation to its starting position");
+    }
+
+    private void drag(View view, float dx) throws Exception {
+        int[] location = new int[2];
+        ui(() -> view.getLocationOnScreen(location));
+        float x = location[0] + view.getWidth() / 2f;
+        float y = location[1] + view.getHeight() / 2f;
+        long down = SystemClock.uptimeMillis();
+        for (int i = 0; i <= 6; ++i) {
+            int action = i == 0 ? MotionEvent.ACTION_DOWN : i == 6 ? MotionEvent.ACTION_UP : MotionEvent.ACTION_MOVE;
+            MotionEvent event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+                    x + dx * Math.min(i, 5) / 5f, y, 0);
+            host.sendPointerSync(event);
+            event.recycle();
+            SystemClock.sleep(25);
+        }
+        host.waitForIdleSync();
     }
 
     private void openExtras() throws Exception {
@@ -192,7 +221,10 @@ final class SidebarNavigationChecks {
             if (ready[0]) return;
             SystemClock.sleep(25);
         }
-        throw new AssertionError(scenario + ": " + message);
+        screenshot(scenario + "-failure");
+        throw new AssertionError(scenario + ": " + message + ", running=" + get("running")
+                + ", resumed=" + get("resumed") + ", initialized=" + get("initialized")
+                + ", ioBusy=" + get("ioBusy") + ", focus=" + activity.hasWindowFocus());
     }
 
     private Object get(String name) throws Exception {

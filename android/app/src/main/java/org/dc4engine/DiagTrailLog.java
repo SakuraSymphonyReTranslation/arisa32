@@ -19,11 +19,7 @@ import java.util.Arrays;
 import java.util.Date;
 import java.util.Locale;
 
-/**
- * Lightweight session trail logger active only when built with -ParisaDiagTrail=true.
- * Mirrors every entry to logcat (tag "arisa32") and a plain text file in Downloads
- * (with fallback to app external files) so testers can share logs without ADB.
- */
+/** Session trail mirrored to logcat and a file when DIAG_TRAIL is enabled. */
 final class DiagTrailLog {
     private static final String TAG = "arisa32";
     private static final String FILE_NAME = "arisa32_diag_trail.log";
@@ -193,15 +189,26 @@ final class DiagTrailLog {
         return null;
     }
 
+    static boolean usesSharedDownloads(String packageName) {
+        return "org.dc4engine".equals(packageName);
+    }
+
     private static File selectWritableFile(Context context) {
-        File downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
-        if (downloads != null && (downloads.isDirectory() || downloads.mkdirs())) {
-            File candidate = new File(downloads, FILE_NAME);
-            if (canWrite(candidate)) return candidate;
+        boolean sharedDownloads = usesSharedDownloads(context.getPackageName());
+        if (sharedDownloads) {
+            File downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+            if (downloads != null && (downloads.isDirectory() || downloads.mkdirs())) {
+                File candidate = new File(downloads, FILE_NAME);
+                if (canWrite(candidate)) return candidate;
+            }
         }
         File appDir = context.getExternalFilesDir(null);
         if (appDir != null && (appDir.isDirectory() || appDir.mkdirs())) {
             File candidate = new File(appDir, FILE_NAME);
+            if (canWrite(candidate)) return candidate;
+        }
+        if (!sharedDownloads) {
+            File candidate = new File(context.getFilesDir(), FILE_NAME);
             if (canWrite(candidate)) return candidate;
         }
         return null;

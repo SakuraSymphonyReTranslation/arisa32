@@ -47,6 +47,7 @@ public final class UpdateDialogChecks extends Instrumentation {
     private boolean installerOnly;
     private String installMode;
     private String notesTag;
+    private static final String STARTUP_FIXTURE_ID = "f".repeat(64);
 
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
@@ -82,17 +83,20 @@ public final class UpdateDialogChecks extends Instrumentation {
             }
             getTargetContext().getSharedPreferences("launcher", 0).edit().putBoolean("autoCheckUpdate", false).commit();
             if (installerOnly) UpdateInstallChecks.prepare(this);
-            if (graphicsOnly || navigationOnly || screenOnly || galleryOnly || cursorOnly || gameDataOnly || bridgeLibraryOnly || fontOnly || saveImportOnly || cloudSaveOnly) getTargetContext().getSharedPreferences("launcher", 0).edit()
+            if (graphicsOnly || navigationOnly || displayOnly || sidebarOnly || screenOnly || galleryOnly || cursorOnly || gameDataOnly || bridgeLibraryOnly || fontOnly || saveImportOnly || cloudSaveOnly) getTargetContext().getSharedPreferences("launcher", 0).edit()
                     .remove(FrameFilter.PREFERENCE).putBoolean("retainSession", false)
                     .remove("pausedGame").remove("pausedLanguage").commit();
+            boolean startupFixture = prepareIsolatedStartup();
             IntentFilter storagePrompt = new IntentFilter(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
             storagePrompt.addDataScheme("package");
             addMonitor(storagePrompt, new ActivityResult(Activity.RESULT_CANCELED, null), true);
             Intent launch = new Intent().setClassName(getTargetContext(), Arisa32Activity.class.getName())
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             activity = (Arisa32Activity) startActivitySync(launch);
+            if (startupFixture) removeStartupFixture();
             runOnMainSync(() -> activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));
             waitForIdleSync();
+            verifyDiagnosticIsolation();
             if (cloudSaveOnly) {
                 scenario = "Cloud Save and removed game folders";
                 int count = new CloudSaveChecks(this, activity).run();
@@ -190,10 +194,58 @@ public final class UpdateDialogChecks extends Instrumentation {
             finish(Activity.RESULT_OK, result);
         } catch (Throwable error) {
             android.util.Log.e("Arisa32QA", "Checks failed", error);
-            result.putString("stream", (saveImportOnly ? "Save import SAF" : gameDataOnly ? "Game data" : cursorOnly ? "Cursor mode" : galleryOnly ? "Gallery preview" : navigationOnly ? "Floating navigation" : graphicsOnly ? "Frame filter" : sidebarOnly ? "Sidebar navigation" : "Update dialog")
+            result.putString("stream", (saveImportOnly ? "Save import SAF" : gameDataOnly ? "Game data" : cursorOnly ? "Cursor mode" : galleryOnly ? "Gallery preview" : navigationOnly ? "Floating navigation" : graphicsOnly ? "Frame filter" : sidebarOnly ? "Sidebar navigation" : displayOnly ? "Display settings" : screenOnly ? "Screen mode" : "Update dialog")
                     + " checks FAILED (" + scenario + "): " + error + "\n");
             finish(Activity.RESULT_CANCELED, result);
         }
+    }
+
+    private boolean prepareIsolatedStartup() throws Exception {
+        GameLibrary library = new GameLibrary(getTargetContext().getFilesDir());
+        if (!library.entries.isEmpty()) return false;
+        File root = new File(getTargetContext().getFilesDir(), "qa-startup-fixture");
+        File script = new File(root, "MES/start.mes");
+        script.getParentFile().mkdirs();
+        try (FileOutputStream out = new FileOutputStream(script)) { out.write(0); }
+        GameLibrary.Entry entry = new GameLibrary.Entry();
+        entry.id = STARTUP_FIXTURE_ID;
+        entry.title = "QA startup fixture";
+        entry.path = root.getAbsolutePath();
+        library.entries.add(entry);
+        // A nonempty QA library prevents startup from discovering games in shared storage.
+        library.save();
+        return true;
+    }
+
+    private void removeStartupFixture() throws Exception {
+        Throwable[] failure = new Throwable[1];
+        runUi(() -> {
+            try {
+                Field field = Arisa32Activity.class.getDeclaredField("library");
+                field.setAccessible(true);
+                GameLibrary library = (GameLibrary) field.get(activity);
+                library.entries.removeIf(entry -> STARTUP_FIXTURE_ID.equals(entry.id));
+                library.save();
+                Method method = Arisa32Activity.class.getDeclaredMethod("showLibrary");
+                method.setAccessible(true);
+                method.invoke(activity);
+            } catch (Throwable error) { failure[0] = error; }
+        });
+        if (failure[0] != null) throw new AssertionError("Remove QA startup fixture", failure[0]);
+    }
+
+    private void verifyDiagnosticIsolation() throws Exception {
+        check(DiagTrailLog.enabled(), "QA build enables diagnostic trail");
+        File root = getTargetContext().getFilesDir();
+        String path = DiagTrailLog.beginSession(getTargetContext(), null, root.getPath(), root.getPath(),
+                false, FrameFilter.OFF, false, true, false);
+        File log = new File(path).getCanonicalFile();
+        File external = getTargetContext().getExternalFilesDir(null);
+        boolean appSpecific = log.getParentFile().equals(root.getCanonicalFile())
+                || external != null && log.getParentFile().equals(external.getCanonicalFile());
+        check(appSpecific && log.isFile(), "QA diagnostic log stays in app-specific storage");
+        DiagTrailLog.log("QA diagnostic isolation verified");
+        android.util.Log.i("Arisa32QA", "Diagnostic isolation checks passed at " + path);
     }
 
     private void verifyPublishedNotes() throws Exception {
