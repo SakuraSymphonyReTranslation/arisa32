@@ -1,0 +1,361 @@
+{
+  "schema_version": 1,
+  "engine": "adv32",
+  "profiles": [
+    {
+      "id": "dcpc",
+      "display_name": "D.C. Plus Communication",
+      "tier": "dedicated",
+      "remote_play_policy": "allow",
+      "save_format": {
+        "kind": "profile-native",
+        "native_prefix": "dcpc"
+      },
+      "mes_dialects": [
+        "DCPC"
+      ]
+    },
+    {
+      "id": "dcws",
+      "display_name": "D.C. White Season",
+      "tier": "dedicated",
+      "remote_play_policy": "allow",
+      "save_format": {
+        "kind": "profile-native",
+        "native_prefix": "DCWS"
+      },
+      "mes_dialects": [
+        "DCWS"
+      ]
+    },
+    {
+      "id": "dcsv",
+      "display_name": "D.C. Summer Vacation",
+      "tier": "dedicated",
+      "remote_play_policy": "allow",
+      "save_format": {
+        "kind": "profile-native",
+        "native_prefix": "DCSV"
+      },
+      "mes_dialects": [
+        "DCSV"
+      ]
+    },
+    {
+      "id": "dcas",
+      "display_name": "D.C. After Seasons",
+      "tier": "dedicated",
+      "remote_play_policy": "allow",
+      "save_format": {
+        "kind": "profile-native",
+        "native_prefix": "DCAS"
+      },
+      "mes_dialects": [
+        "DCAS"
+      ]
+    },
+    {
+      "id": "dconsen",
+      "display_name": "D.C. Onsen Hen",
+      "tier": "generic",
+      "remote_play_policy": "deny",
+      "save_format": {
+        "kind": "unverified",
+        "native_prefix": ""
+      },
+      "mes_dialects": []
+    },
+    {
+      "id": "dc2pc",
+      "display_name": "D.C. II Plus Communication",
+      "tier": "dedicated",
+      "remote_play_policy": "allow",
+      "save_format": {
+        "kind": "profile-native",
+        "native_prefix": "DC2PC"
+      },
+      "mes_dialects": [
+        "ClassicDC2"
+      ]
+    },
+    {
+      "id": "dc2sc",
+      "display_name": "D.C. II Spring Celebration",
+      "tier": "dedicated",
+      "remote_play_policy": "allow",
+      "save_format": {
+        "kind": "profile-native",
+        "native_prefix": "DC2SC"
+      },
+      "mes_dialects": [
+        "ClassicDC2"
+      ]
+    },
+    {
+      "id": "dc2ty",
+      "display_name": "D.C. II To You",
+      "tier": "dedicated",
+      "remote_play_policy": "allow",
+      "save_format": {
+        "kind": "profile-native",
+        "native_prefix": "dc2ty"
+      },
+      "mes_dialects": [
+        "ClassicDC2"
+      ]
+    },
+    {
+      "id": "dc2fl",
+      "display_name": "D.C. II Fall in Love",
+      "tier": "dedicated",
+      "remote_play_policy": "allow",
+      "save_format": {
+        "kind": "profile-native",
+        "native_prefix": "DC2FL"
+      },
+      "mes_dialects": [
+        "ClassicDC2"
+      ]
+    },
+    {
+      "id": "dc2dm",
+      "display_name": "D.C. II Dearest Marriage",
+      "tier": "dedicated",
+      "remote_play_policy": "allow",
+      "save_format": {
+        "kind": "profile-native",
+        "native_prefix": "DC2DM"
+      },
+      "mes_dialects": [
+        "ClassicDM"
+      ]
+    },
+    {
+      "id": "dc2fy",
+      "display_name": "D.C. II Featuring Yun2!",
+      "tier": "generic",
+      "remote_play_policy": "deny",
+      "save_format": {
+        "kind": "unverified",
+        "native_prefix": ""
+      },
+      "mes_dialects": []
+    },
+    {
+      "id": "dc3pp",
+      "display_name": "D.C. III Platinum Partner",
+      "tier": "dedicated",
+      "remote_play_policy": "allow",
+      "save_format": {
+        "kind": "profile-native",
+        "native_prefix": "DC3PP"
+      },
+      "mes_dialects": [
+        "Modern"
+      ]
+    },
+    {
+      "id": "dc3wy",
+      "display_name": "D.C. III With You",
+      "tier": "dedicated",
+      "remote_play_policy": "allow",
+      "save_format": {
+        "kind": "profile-native",
+        "native_prefix": "DC3WY"
+      },
+      "mes_dialects": [
+        "Modern"
+      ]
+    },
+    {
+      "id": "dc3dd",
+      "display_name": "D.C. III Dream Days",
+      "tier": "dedicated",
+      "remote_play_policy": "allow",
+      "save_format": {
+        "kind": "profile-native",
+        "native_prefix": "DC3DD"
+      },
+      "mes_dialects": [
+        "Modern"
+      ]
+    },
+    {
+      "id": "dc4",
+      "display_name": "D.C. 4",
+      "tier": "dedicated",
+      "remote_play_policy": "allow",
+      "save_format": {
+        "kind": "profile-native",
+        "native_prefix": "DC4"
+      },
+      "mes_dialects": [
+        "Modern"
+      ]
+    },
+    {
+      "id": "dc4ph",
+      "display_name": "D.C. 4 Plus Harmony",
+      "tier": "dedicated",
+      "remote_play_policy": "allow",
+      "save_format": {
+        "kind": "profile-native",
+        "native_prefix": "DC4PHDL"
+      },
+      "mes_dialects": [
+        "Modern"
+      ]
+    },
+    {
+      "id": "dal_segno",
+      "display_name": "Dal Segno",
+      "tier": "dedicated",
+      "remote_play_policy": "allow",
+      "save_format": {
+        "kind": "profile-native",
+        "native_prefix": "DSAO"
+      },
+      "mes_dialects": [
+        "Modern"
+      ]
+    },
+    {
+      "id": "dalsegno_steam_adult",
+      "display_name": "Dal Segno (Steam 18+)",
+      "tier": "dedicated",
+      "remote_play_policy": "allow",
+      "save_format": {
+        "kind": "profile-native",
+        "native_prefix": "DST"
+      },
+      "mes_dialects": [
+        "Modern"
+      ]
+    },
+    {
+      "id": "dalsegno_all_age",
+      "display_name": "Dal Segno (All Ages)",
+      "tier": "dedicated",
+      "remote_play_policy": "allow",
+      "save_format": {
+        "kind": "profile-native",
+        "native_prefix": "DST"
+      },
+      "mes_dialects": [
+        "Modern"
+      ]
+    },
+    {
+      "id": "dsif",
+      "display_name": "Dal Segno in Future",
+      "tier": "dedicated",
+      "remote_play_policy": "allow",
+      "save_format": {
+        "kind": "profile-native",
+        "native_prefix": "DSIF"
+      },
+      "mes_dialects": [
+        "Modern"
+      ]
+    },
+    {
+      "id": "cdcd",
+      "display_name": "C.D. Christmas Days ~Circus Disc Christmas Days~",
+      "tier": "generic",
+      "remote_play_policy": "deny",
+      "save_format": {
+        "kind": "unverified",
+        "native_prefix": ""
+      },
+      "mes_dialects": []
+    },
+    {
+      "id": "cdcd2",
+      "display_name": "Circus Disk Christmas Days 2",
+      "tier": "generic",
+      "remote_play_policy": "deny",
+      "save_format": {
+        "kind": "unverified",
+        "native_prefix": ""
+      },
+      "mes_dialects": []
+    },
+    {
+      "id": "tpsakura",
+      "display_name": "T.P. Sakura ~Time Paladin Sakura~",
+      "tier": "generic",
+      "remote_play_policy": "deny",
+      "save_format": {
+        "kind": "unverified",
+        "native_prefix": ""
+      },
+      "mes_dialects": []
+    },
+    {
+      "id": "dc",
+      "display_name": "D.C. ~Da Capo~",
+      "tier": "generic",
+      "remote_play_policy": "deny",
+      "save_format": {
+        "kind": "unverified",
+        "native_prefix": ""
+      },
+      "mes_dialects": []
+    },
+    {
+      "id": "dc2",
+      "display_name": "D.C. II ~Da Capo II~",
+      "tier": "generic",
+      "remote_play_policy": "deny",
+      "save_format": {
+        "kind": "unverified",
+        "native_prefix": ""
+      },
+      "mes_dialects": []
+    },
+    {
+      "id": "dc3",
+      "display_name": "D.C. III ~Da Capo III~",
+      "tier": "generic",
+      "remote_play_policy": "deny",
+      "save_format": {
+        "kind": "unverified",
+        "native_prefix": ""
+      },
+      "mes_dialects": []
+    },
+    {
+      "id": "dc3r",
+      "display_name": "D.C. III R ~Da Capo III R~",
+      "tier": "generic",
+      "remote_play_policy": "deny",
+      "save_format": {
+        "kind": "unverified",
+        "native_prefix": ""
+      },
+      "mes_dialects": []
+    },
+    {
+      "id": "dcdx",
+      "display_name": "D.C. Dream X'mas ~Da Capo Dream X'mas~",
+      "tier": "generic",
+      "remote_play_policy": "deny",
+      "save_format": {
+        "kind": "unverified",
+        "native_prefix": ""
+      },
+      "mes_dialects": []
+    },
+    {
+      "id": "circus_generic",
+      "display_name": "CIRCUS ADV32 (Generic)",
+      "tier": "generic",
+      "remote_play_policy": "deny",
+      "save_format": {
+        "kind": "unverified",
+        "native_prefix": ""
+      },
+      "mes_dialects": []
+    }
+  ]
+}

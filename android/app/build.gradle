@@ -94,6 +94,7 @@ android {
     }
 
     sourceSets.androidTest.assets.srcDir '../../docs/releases'
+    sourceSets.test.resources.srcDir '../../profiles'
 
     packagingOptions {
         jniLibs {

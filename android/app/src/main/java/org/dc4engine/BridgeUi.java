@@ -13,6 +13,8 @@ import com.google.mlkit.vision.barcode.common.Barcode;
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions;
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning;
 import org.dc4engine.GoogleDriveCloudClient.AccountRequiredException;
+import org.dc4engine.profile.GameProfileRegistry.RemoteProfileException;
+import org.dc4engine.profile.ProfileCatalog;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.util.ArrayList;
@@ -431,6 +433,18 @@ final class BridgeUi {
         return tr("Close the game on the PC and check its files in Bridge.", "Tutup game di PC dan periksa berkasnya di Bridge.", "PCでゲームを閉じ、Bridgeでファイルを確認してください。");
     }
     private String reason(Exception e) {
+        if (e instanceof RemoteProfileException rejected) {
+            ProfileCatalog.Entry profile = ProfileCatalog.byId(rejected.profileId);
+            if (profile == null || profile.allowsRemotePlay()) return tr(
+                    "Remote Play profile mismatch. Update Arisa32 and Bridge.",
+                    "Profil Remote Play tidak cocok. Perbarui Arisa32 dan Bridge.",
+                    "Remote Playのプロファイルが一致しません。Arisa32とBridgeを更新してください。");
+            return tr("Remote Play is unavailable for " + profile.displayName
+                            + ". Its Android profile and PC save format have not been verified.",
+                    "Remote Play belum tersedia untuk " + profile.displayName
+                            + ". Profil Android dan format save PC-nya belum diverifikasi.",
+                    profile.displayName + "のRemote Playは利用できません。AndroidプロファイルとPCセーブ形式は未検証です。");
+        }
         if (e instanceof BridgeAccount.Unavailable) return tr("Could not check Cloud Save. Check your internet connection and try again.",
                 "Cloud Save tidak dapat diperiksa. Periksa koneksi internet lalu coba lagi.", "クラウドセーブを確認できません。ネット接続を確認して再試行してください。");
         if (e instanceof BridgeClient.Rejected r) {

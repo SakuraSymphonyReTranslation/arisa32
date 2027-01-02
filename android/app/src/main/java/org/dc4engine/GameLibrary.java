@@ -106,7 +106,7 @@ final class GameLibrary {
     }
 
     static Entry remote(File filesDir, String id, String name, String profile, List<String> patches) throws IOException {
-        GameProfile registered = GameProfileRegistry.getProfileById(profile);
+        GameProfile registered = GameProfileRegistry.remoteProfile(profile);
         if (!id.matches("[a-f0-9]{64}") || !registered.getId().equals(profile)
                 || GenericCircusProfile.ID.equals(profile) || name.isEmpty() || name.length() > 100) {
             throw new IOException("Invalid Bridge game");

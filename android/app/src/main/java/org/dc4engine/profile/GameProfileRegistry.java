@@ -66,6 +66,24 @@ public final class GameProfileRegistry {
         return profile != null ? profile : GENERIC_PROFILE;
     }
 
+    public static final class RemoteProfileException extends IOException {
+        public final String profileId;
+
+        private RemoteProfileException(String id) {
+            super(ProfileCatalog.remoteRejection(id));
+            profileId = id;
+        }
+    }
+
+    public static GameProfile remoteProfile(String id) throws RemoteProfileException {
+        if (!ProfileCatalog.allowsRemotePlay(id)) throw new RemoteProfileException(id);
+        GameProfile profile = getProfileById(id);
+        if (!profile.getId().equals(id) || profile == GENERIC_PROFILE) {
+            throw new RemoteProfileException(id);
+        }
+        return profile;
+    }
+
     public static String nativeSaveProfileId(String filename) {
         if (filename == null) return null;
         String edition = DalSegnoProfile.nativeSaveEdition(filename);
