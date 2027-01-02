@@ -3,10 +3,19 @@ package org.dc4engine;
 import android.app.Instrumentation;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
 import android.graphics.Rect;
+import android.graphics.RectF;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.PixelCopy;
+import android.view.SurfaceView;
 import android.view.View;
 import android.widget.Button;
 import android.widget.FrameLayout;
@@ -34,7 +43,7 @@ final class GalleryPreviewChecks {
     }
 
     int run() throws Exception {
-        ui(() -> set("retainSession", false));
+        ui(() -> { set("retainSession", false); set("showFps", false); set("textureFilter", FrameFilter.OFF); });
         Configuration original = new Configuration(activity.getResources().getConfiguration());
         try {
             for (int version : new int[]{0xaab6, 0xabb6}) {
@@ -89,6 +98,8 @@ final class GalleryPreviewChecks {
             visible(false);
         }
         Bitmap gallery = nativeFrame();
+        SystemClock.sleep(150);
+        Bitmap gallerySurface = surfaceFrame();
         openPreview();
         Button button = (Button) get("galleryBack");
         ui(() -> {
@@ -144,7 +155,7 @@ final class GalleryPreviewChecks {
         tap(button);
         visible(false);
         check(Boolean.FALSE.equals(nativeCall("dc4GalleryPreviewActive")), "button closes CG preview");
-        await(() -> get("galleryFrame") == null, "HD bitmap released after Back");
+        awaitSurface(gallerySurface, "Back replaces the HD preview with gallery thumbnails");
         Bitmap inactive = Bitmap.createBitmap(1920,1080,Bitmap.Config.ARGB_8888);
         check(Boolean.FALSE.equals(nativeCall("dc4GalleryFrame",new Class<?>[]{Bitmap.class},inactive)),
                 "HD renderer rejects gallery thumbnails");
@@ -178,15 +189,23 @@ final class GalleryPreviewChecks {
         host.sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER);
         visible(false);
         openPreview();
+        Thread previousRenderer = (Thread) get("renderThread");
         ui(() -> call("stopRendering"));
         visible(false);
+        await(() -> !previousRenderer.isAlive() && get("renderThread") == null, "preview render thread stops");
         ui(() -> call("startRendering"));
         visible(true);
+        check(get("renderThread") != previousRenderer, "preview restarts with a new render thread");
+        Bitmap resumed = awaitCg(1270,710,0xff28d232);
+        check(first.sameAs(resumed), "preview transition finishes on the same CG after restart");
+        resumed.recycle();
+        verifyHd();
         nativeCall("dc4OpenMenu", new Class<?>[]{String.class}, "title");
         visible(false);
         ui(() -> call("leaveGame", new Class<?>[]{boolean.class}, true));
         check(button.getVisibility() == View.GONE, "button stays hidden on leaving game");
-        first.recycle(); variant.recycle(); gallery.recycle(); returned.recycle(); duplicate.recycle();
+        check(get("renderThread") == null && get("surface") == null, "leaving releases the render thread and surface");
+        first.recycle(); variant.recycle(); gallery.recycle(); gallerySurface.recycle(); returned.recycle(); duplicate.recycle();
     }
 
     private void openPreview() throws Exception {
@@ -202,37 +221,103 @@ final class GalleryPreviewChecks {
         return bitmap;
     }
 
-    @SuppressWarnings("unchecked")
     private void verifyHd() throws Exception {
         Bitmap hd = Bitmap.createBitmap(1920,1080,Bitmap.Config.ARGB_8888);
         check(Boolean.TRUE.equals(nativeCall("dc4GalleryFrame",new Class<?>[]{Bitmap.class},hd)), "HD native frame renders");
-        boolean exact = true;
-        for (int y=100;y<200;++y) for (int x=100;x<200;++x)
-            exact &= hd.getPixel(x,y) == ((x+y)%2==0 ? 0xff000000 : 0xffffffff);
-        check(exact, "original one-pixel CG detail survives at 1920x1080");
-        hd.recycle();
-        Bitmap[] displayed = new Bitmap[1];
-        CountDownLatch done = new CountDownLatch(1);
-        ((ConcurrentLinkedQueue<Runnable>) get("menuCommands")).add(() -> {
-            try { displayed[0] = ((Bitmap)get("galleryFrame")).copy(Bitmap.Config.ARGB_8888,false); }
-            catch (Exception e) { throw new RuntimeException(e); }
-            finally { done.countDown(); }
-        });
-        check(done.await(10,TimeUnit.SECONDS) && displayed[0]!=null, "render loop supplies HD bitmap");
-        Rect bounds = ((android.view.SurfaceView)get("surface")).getHolder().getSurfaceFrame();
-        android.graphics.RectF viewport = ScreenViewport.frame(bounds.width(),bounds.height(),(boolean)get("stretchToScreen"));
-        Bitmap actual = displayed[0];
-        check(actual.getWidth() >= Math.min(3840,viewport.width()) && actual.getHeight() >= Math.min(2160,viewport.height()),
-                "CG bitmap covers physical viewport resolution");
-        check(actual.getWidth()*9==actual.getHeight()*16, "CG canvas keeps source aspect ratio");
-        if (actual.getWidth()==1920 && actual.getHeight()==1080) {
-            exact=true;
-            for (int y=100;y<200;++y) for (int x=100;x<200;++x)
-                exact &= actual.getPixel(x,y)==((x+y)%2==0 ? 0xff000000 : 0xffffffff);
-            check(exact,"on-screen bitmap preserves source pixels without 720p downscale");
+        int mismatches = 0;
+        String firstMismatch = "";
+        for (int y=100;y<200;++y) for (int x=100;x<200;++x) {
+            int expected = (x+y)%2==0 ? 0xff000000 : 0xffffffff;
+            int actual = hd.getPixel(x,y);
+            if (actual == expected) continue;
+            if (mismatches++ == 0) firstMismatch = x + "," + y + " expected="
+                    + Integer.toHexString(expected) + " actual=" + Integer.toHexString(actual);
         }
-        android.util.Log.i("GalleryPreviewChecks",scenario+" CG bitmap="+actual.getWidth()+"x"+actual.getHeight());
-        actual.recycle();
+        if (mismatches != 0) {
+            File dir = new File(activity.getExternalFilesDir(null), "gallery-preview-checks");
+            dir.mkdirs();
+            try (FileOutputStream out = new FileOutputStream(new File(dir, scenario + "-native-hd-failure.png"))) {
+                hd.compress(Bitmap.CompressFormat.PNG, 100, out);
+            }
+        }
+        check(mismatches == 0, "original one-pixel CG detail survives at 1920x1080: mismatches="
+                + mismatches + " first=" + firstMismatch);
+        hd.recycle();
+        int size = (Integer) call("gallerySurfaceSize");
+        int width = size >>> 16, height = size & 0xffff;
+        Bitmap reference = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        check(Boolean.TRUE.equals(nativeCall("dc4GalleryFrame", new Class<?>[]{Bitmap.class}, reference)), "viewport-sized CG renders");
+        Bitmap low = nativeFrame();
+        Bitmap actual = surfaceFrame();
+        RectF viewport = ScreenViewport.frame(actual.getWidth(), actual.getHeight(), (boolean) get("stretchToScreen"));
+        check(actual.getPixel((int) (viewport.left + viewport.width() * .01f), (int) (viewport.top + viewport.height() * .01f)) == 0xffdc1e32
+                && actual.getPixel((int) (viewport.right - viewport.width() * .01f), (int) (viewport.bottom - viewport.height() * .01f)) == 0xff28d232,
+                "displayed surface contains opposite CG source corners");
+        Bitmap highExpected = present(reference, actual.getWidth(), actual.getHeight(), viewport);
+        Bitmap lowExpected = present(low, actual.getWidth(), actual.getHeight(), viewport);
+        Rect detail = new Rect((int) (viewport.left + 110 * viewport.width() / 1920),
+                (int) (viewport.top + 110 * viewport.height() / 1080),
+                (int) (viewport.left + 190 * viewport.width() / 1920),
+                (int) (viewport.top + 190 * viewport.height() / 1080));
+        double highError = pixelError(actual, highExpected, detail);
+        double lowError = pixelError(actual, lowExpected, detail);
+        if (viewport.width() > 1280 && viewport.height() > 720) {
+            check(lowError > 16, "one-pixel fixture distinguishes a 720p presentation");
+            check(highError < lowError * .5, "displayed CG retains more source detail than a 720p frame: HD="
+                    + highError + ", 720p=" + lowError);
+        }
+        android.util.Log.i("GalleryPreviewChecks", scenario + " CG surface=" + actual.getWidth() + "x" + actual.getHeight()
+                + " reference=" + width + "x" + height + " detail error HD=" + highError + " 720p=" + lowError);
+        actual.recycle(); reference.recycle(); low.recycle(); highExpected.recycle(); lowExpected.recycle();
+    }
+
+    private Bitmap present(Bitmap source, int width, int height, RectF viewport) {
+        Bitmap result = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(result);
+        canvas.drawColor(Color.BLACK);
+        canvas.drawBitmap(source, null, viewport, new Paint());
+        return result;
+    }
+
+    private double pixelError(Bitmap actual, Bitmap expected, Rect region) {
+        long error = 0;
+        for (int y = region.top; y < region.bottom; ++y) for (int x = region.left; x < region.right; ++x) {
+            int a = actual.getPixel(x, y), b = expected.getPixel(x, y);
+            int r = Color.red(a) - Color.red(b), g = Color.green(a) - Color.green(b), blue = Color.blue(a) - Color.blue(b);
+            error += r * r + g * g + blue * blue;
+        }
+        return error / (3.0 * region.width() * region.height());
+    }
+
+    private Bitmap surfaceFrame() throws Exception {
+        SurfaceView surface = (SurfaceView) get("surface");
+        Rect bounds = surface.getHolder().getSurfaceFrame();
+        if (Build.VERSION.SDK_INT < 26) {
+            Bitmap screen = host.getUiAutomation().takeScreenshot();
+            int[] origin = new int[2];
+            ui(() -> surface.getLocationOnScreen(origin));
+            Bitmap crop = Bitmap.createBitmap(screen, origin[0], origin[1], bounds.width(), bounds.height());
+            if (crop != screen) screen.recycle();
+            return crop;
+        }
+        Bitmap copy = Bitmap.createBitmap(bounds.width(), bounds.height(), Bitmap.Config.ARGB_8888);
+        CountDownLatch done = new CountDownLatch(1);
+        int[] status = {-1};
+        ui(() -> PixelCopy.request(surface, copy, result -> { status[0] = result; done.countDown(); },
+                new Handler(Looper.getMainLooper())));
+        check(done.await(5, TimeUnit.SECONDS) && status[0] == PixelCopy.SUCCESS, "displayed surface is readable: " + status[0]);
+        return copy;
+    }
+
+    private void awaitSurface(Bitmap expected, String message) throws Exception {
+        for (int i = 0; i < 100; ++i) {
+            Bitmap current = surfaceFrame();
+            boolean matches = expected.sameAs(current);
+            current.recycle();
+            if (matches) { ++checks; return; }
+            SystemClock.sleep(25);
+        }
+        throw new AssertionError(scenario + ": " + message);
     }
 
     private void advanceCg() throws Exception {

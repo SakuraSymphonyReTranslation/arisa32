@@ -151,7 +151,7 @@ final class CursorModeChecks {
             call("showGameSettings",new Class<?>[]{GameLibrary.Entry.class},game);
         });
         readyDialog();
-        int row = dialog().getListView().getCount()-1;
+        int row = QaSettingsRows.find(dialog(), cursorTitle(language));
         check(dialog().getListView().getAdapter().getItem(row).toString().contains(cursorTitle(language)), "localized library entry");
         tapRow(row); check(dialog().getListView().getCheckedItemPosition() == 0, "selector defaults Off");
         screenshot(language+"-off-200"); tapRow(1); SystemClock.sleep(4000);

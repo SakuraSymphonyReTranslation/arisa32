@@ -22,6 +22,10 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 final class FloatingNavigationChecks {
     private final Instrumentation host;
@@ -30,20 +34,33 @@ final class FloatingNavigationChecks {
     private View bubble, back, edge;
     private FloatingNavigation navigation;
     private int checks, gameTouches, clicks;
+    private String scenario;
 
     FloatingNavigationChecks(Instrumentation host, Arisa32Activity activity) {
         this.host = host; this.activity = activity;
     }
 
     int run() throws Exception {
-        for (GameProfile profile : GameProfileRegistry.getAllProfiles()) verify(profile);
+        Map<String, String> buttons = new LinkedHashMap<>();
+        for (String id : new String[]{"dal_segno", "dalsegno_steam_adult", "dalsegno_all_age", "dsif"})
+            buttons.put(id, "Back / Upper menu");
+        for (String id : new String[]{"dcpc", "dcws", "dcsv", "dcas", "dc2pc", "dc2sc",
+                "dc2ty", "dc2fl", "dc2dm", "dc3pp", "dc3wy", "dc3dd"})
+            buttons.put(id, "Back / Sidemenu");
+        for (String id : new String[]{"dc4", "dc4ph", "circus_generic"}) buttons.put(id, "");
+        for (GameProfile profile : GameProfileRegistry.getAllProfiles()) {
+            check(buttons.containsKey(profile.getId()), "navigation expectation exists for " + profile.getId());
+            verify(profile, buttons.remove(profile.getId()));
+        }
+        check(buttons.isEmpty(), "all navigation profile expectations were exercised: " + buttons);
         settings();
         ui(() -> { navigation.dispose(); activity.finish(); });
         return checks;
     }
 
-    private void verify(GameProfile expectedProfile) throws Exception {
+    private void verify(GameProfile expectedProfile, String expectedButton) throws Exception {
         String profile = expectedProfile.getId();
+        scenario = profile;
         ui(() -> {
             if (navigation != null) navigation.dispose();
             prefs().edit().putBoolean(FloatingNavigation.PREFERENCE, false)
@@ -52,6 +69,9 @@ final class FloatingNavigationChecks {
             GameLibrary.Entry game = new GameLibrary.Entry();
             game.title = expectedProfile.getDisplayName();
             game.path = "";
+            Field fixtureProfile = GameLibrary.Entry.class.getDeclaredField("profile");
+            fixtureProfile.setAccessible(true);
+            fixtureProfile.set(game, expectedProfile);
             check(game.profile() == expectedProfile, "navigation fixture resolves profile " + profile);
             set("selected", game);
             set("inLibrary", false); set("uiLanguage", "en");
@@ -64,11 +84,11 @@ final class FloatingNavigationChecks {
             set("gameLayout", layout); set("navigation", null);
             activity.setContentView(root);
             createControls();
-            boolean hasBack = profile.equals("dc2pc") || profile.equals("dc2sc") || profile.equals("dc2ty") || profile.equals("dc2fl") || profile.equals("dc2dm") || profile.equals("dal_segno") || profile.equals("dsif");
+            boolean hasBack = !expectedButton.isEmpty();
             check((back != null) == hasBack, "profile button policy " + profile);
-            if(profile.equals("dal_segno") || profile.equals("dsif")) check(back.getContentDescription().toString().contains("Upper menu"), "Dal Segno upper menu label");
+            if (hasBack) check(expectedButton.contentEquals(back.getContentDescription()), "profile button label " + profile);
         });
-        host.waitForIdleSync();
+        awaitLayout();
         ui(() -> {
             assertCorner();
             check(bubble.getWidth() >= dp(48) && bubble.getX() >= layout.getPaddingLeft(), "visible 48dp control clears insets");
@@ -174,8 +194,11 @@ final class FloatingNavigationChecks {
     }
 
     private void assertCorner() {
-        check(Math.abs(bubble.getX()-safeInset(true)-dp(4)) < 1, "dots at safe left corner, ignores legacy coordinates");
-        check(Math.abs(bubble.getY()-safeInset(false)-dp(4)) < 1, "dots at safe top corner");
+        String bounds = scenario + " layout=" + layout.getWidth() + "x" + layout.getHeight()
+                + " bubble=" + bubble.getX() + "," + bubble.getY()
+                + " expected=" + (safeInset(true)+dp(4)) + "," + (safeInset(false)+dp(4));
+        check(Math.abs(bubble.getX()-safeInset(true)-dp(4)) < 1, "dots at safe left corner, ignores legacy coordinates: " + bounds);
+        check(Math.abs(bubble.getY()-safeInset(false)-dp(4)) < 1, "dots at safe top corner: " + bounds);
         check(back == null || Math.abs(back.getX()-bubble.getX()) < 1
                 && Math.abs(back.getY()-bubble.getY()-dp(56)) < 1, "Back aligned below dots");
     }
@@ -187,12 +210,12 @@ final class FloatingNavigationChecks {
                         size[1] < 0 ? -1 : dp(size[1]), Gravity.CENTER));
                 layout.setPadding(dp(24), dp(10), dp(16), dp(12));
             });
-            host.waitForIdleSync();
+            awaitLayout();
             ui(this::assertCorner);
             if (size[0] < 0) capture(profile+"-full-screen-corner");
         }
         ui(() -> layout.setPadding(dp(12), dp(6), dp(12), dp(6)));
-        host.waitForIdleSync();
+        awaitLayout();
         ui(this::assertCorner);
     }
 
@@ -219,13 +242,13 @@ final class FloatingNavigationChecks {
             navigation.dispose(); layout.removeView(bubble); if (back != null) layout.removeView(back); layout.removeView(edge);
             createControls(); navigation.hide();
         });
-        host.waitForIdleSync();
+        awaitLayout();
         ui(() -> {
             check(Math.abs(edge.getY()-savedY) < 1, "new game controls reload handle position");
             assertCorner();
             layout.setLayoutParams(new FrameLayout.LayoutParams(dp(360), dp(260), Gravity.CENTER));
         });
-        host.waitForIdleSync();
+        awaitLayout();
         ui(() -> {
             float top = safeInset(false)+dp(4), bottom = layout.getHeight()-layout.getPaddingBottom()-dp(68);
             check(Math.abs(edge.getY()-(top+savedFraction*(bottom-top))) < 1, "resize preserves relative handle position");
@@ -245,7 +268,16 @@ final class FloatingNavigationChecks {
             check(bubble.getVisibility() == View.INVISIBLE && gameTouches == 0, "handle input never reaches game");
             layout.setLayoutParams(new FrameLayout.LayoutParams(dp(320), dp(180), Gravity.CENTER));
         });
+        awaitLayout();
+    }
+
+    private void awaitLayout() throws Exception {
+        CountDownLatch frames = new CountDownLatch(1);
+        ui(() -> layout.postOnAnimation(() -> layout.postOnAnimation(frames::countDown)));
+        check(frames.await(5, TimeUnit.SECONDS), "layout frames complete for " + scenario);
         host.waitForIdleSync();
+        ui(() -> check(layout.isLaidOut() && !layout.isLayoutRequested() && bubble.getWidth() > 0
+                && activity.hasWindowFocus(), "navigation layout ready for " + scenario));
     }
 
     private void gesturePath(View target, int[][] points, boolean secondPointer) throws Exception {
