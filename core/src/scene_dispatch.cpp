@@ -819,7 +819,7 @@ bool SceneRunner::ignored_command(const MesCommand& c) const {
     switch (c.opcode()) {
     case Opcode::CLEAR_CHOICES:
     case Opcode::CHECKPOINT:
-        return true; // The VM already consumed these; the host has optional work.
+        return true; // The VM consumed these commands before optional host handling.
     case Opcode::WAIT:
         return !animation_enabled_;
     case Opcode::SYSTEM_SERVICE:
