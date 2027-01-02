@@ -66,6 +66,7 @@ struct Options {
     int width = dc4scene::kScreenW, height = dc4scene::kScreenH;
     bool title = false, down = false, no_audio = false, test_audio = false;
     bool debug = false, help = false, choice = false, confirm = false, config = false;
+    bool strict_opcodes = false;
 };
 
 void usage() {
@@ -87,6 +88,7 @@ void usage() {
            "  --window-size W H   window/capture size, with 16:9 letterboxing\n"
            "  --font FILE         Japanese TrueType font or collection\n"
            "  --no-audio          run without opening an audio device\n"
+           "  --strict-opcodes    fail on unrecognized executed commands/selectors (default off)\n"
            "  --title             open the original title menu (interactive default)\n"
            "  --ui FILE           title-preview widget script override\n"
            "  --bgm FILE --voice NAME   manual audio playback override\n"
@@ -137,6 +139,7 @@ bool parse_options(int argc, char** argv, Options* o, std::string* err) {
         } else if (a == "--title") o->title = true;
         else if (a == "--down") o->down = true;
         else if (a == "--no-audio") o->no_audio = true;
+        else if (a == "--strict-opcodes") o->strict_opcodes = true;
         else if (a == "--testaudio") o->test_audio = true;
         else if (a == "--choice" || a == "--map") {
             if (o->scene.empty()) {
@@ -847,6 +850,7 @@ int run(const Options& o) {
         auto rebuilt = std::make_unique<dc4scene::SceneRunner>(data);
         rebuilt->set_use_system_menu(system_menu.loaded());
         rebuilt->set_debug(o.debug || std::getenv("DC4_DEBUG"));
+        rebuilt->set_strict_opcodes(o.strict_opcodes);
         rebuilt->set_font(&font);
         rebuilt->set_observer(observe);
         if (audio_ready) rebuilt->set_audio(&audio.engine, &voices);
@@ -1061,6 +1065,8 @@ int run(const Options& o) {
     advance_script = [&]() {
         if(!scene)return;
         if(scene->advance_to_next_text()){reset_line();return;}
+        if (o.strict_opcodes && !scene->last_error().empty())
+            throw std::runtime_error(scene->last_error());
         if (scene->dcpc_gallery_active()) auto_mode = skip_mode = false;
         sync_progress();flush_profile();
         if (scene->quit_requested()) { run_loop = false; return; }
@@ -1285,6 +1291,7 @@ int run(const Options& o) {
         if (!scene) {
             if(!load)return;
             scene=std::make_unique<dc4scene::SceneRunner>(data);scene->set_font(&font);scene->set_observer(observe);
+            scene->set_strict_opcodes(o.strict_opcodes);
             if(audio_ready)scene->set_audio(&audio.engine,&voices);
             scene->load_sheets(data+"/MES/start.mes");scene->load_ui_script(data+"/MES/"+system_menu.scene_ui_script());
         }
@@ -1815,6 +1822,9 @@ int run(const Options& o) {
             if (o.down) save_screen.pointer_down(mx, my);
         }
         if (menu_open && o.effect_ms >= 0) system_menu.update(uint32_t(o.effect_ms));
+        if (o.strict_opcodes && scene && !scene->last_error().empty()) {
+            fprintf(stderr, "%s\n", scene->last_error().c_str()); return 1;
+        }
         if (!draw()) { fprintf(stderr, "Render failed: %s\n", SDL_GetError()); return 1; }
         // The software target owns the pixels; Present only flushes SDL's queue.
         SDL_RenderPresent(ren);
@@ -2257,6 +2267,9 @@ int run(const Options& o) {
             }
             const Uint32 auto_delay=Uint32(std::max(0,21-cfg.auto_wait)*100 + scene->visible_text_length()*std::max(0,12-cfg.auto_speed)*8);
             if (auto_mode && focused && line_done && now - line_finished >= auto_delay && (!cfg.wait_for_voice || !scene->voice_playing()) && !scene->animating()) advance();
+        }
+        if (o.strict_opcodes && scene && !scene->last_error().empty()) {
+            fprintf(stderr, "%s\n", scene->last_error().c_str()); return 1;
         }
         if (!draw()) { fprintf(stderr, "Render failed: %s\n", SDL_GetError()); return 1; }
         SDL_RenderPresent(ren);

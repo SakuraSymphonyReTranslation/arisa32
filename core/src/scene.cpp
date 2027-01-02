@@ -987,7 +987,10 @@ bool SceneRunner::load_script(const std::string& mes_path, const std::string& en
     mes_ = std::move(next);
     mes_.dc2pc_story_controls = is_dc2pc_profile_ && mes_.dialect == dc4::MesDialect::ClassicDC2 &&
                                 mes_.version == 0x9969;
-    if (!vm_.bind(mes_)) { last_error_ = vm_.error(); return false; }
+    if (!vm_.bind(mes_)) {
+        last_error_ = strict_opcodes_ ? resolved + " " + vm_.error() : vm_.error();
+        return false;
+    }
     if (dc4::is_dc1_dialect(mes_.dialect) && !dcpc_settings_initialized_) {
         for (const auto& setting : kDcpcSettings) vm_.write_variable(99, setting.first, setting.second);
         dcpc_settings_initialized_ = true;

@@ -326,6 +326,7 @@ public:
         textbox_font_ = textbox_font ? textbox_font : font;
     }
     void set_debug(bool on) { debug_ = on; }
+    void set_strict_opcodes(bool on) { strict_opcodes_ = on; vm_.set_strict_opcodes(on); }
     void set_audio(dc4::AudioEngine* audio, dc4::VoiceArchive* voice);
 
     bool load_script(const std::string& mes_path, const std::string& entry_label = {});
@@ -642,7 +643,7 @@ private:
     // 0x8C: effect-layer fade (MesVM case 140 -> sub_447B00).
     void queue_sprite_effect(uint16_t w0, uint16_t w1, uint16_t w2, uint16_t w3);
     // COMU phone chat: 0xAB modes and 0x6D messages (MesVM case 171/109).
-    void comu_command(uint16_t w0, uint16_t w1, uint16_t w2, uint16_t w3);
+    bool comu_command(uint16_t w0, uint16_t w1, uint16_t w2, uint16_t w3);
     void comu_message(const std::string& str);
     void draw_comu();
     bool start_credits(uint32_t duration_ms);
@@ -850,6 +851,8 @@ private:
     bool handle_dcsv_pinball_opcode(uint16_t p1, uint16_t p2);
     void handle_dcsv_circus_status_opcode(uint16_t p2);
     bool dispatch_flow_command(const dc4::MesCommand& c, size_t& transfers);
+    bool reject_unknown_command(const dc4::MesCommand& c, const char* reason);
+    bool ignored_command(const dc4::MesCommand& c) const;
     bool dispatch_ui_chip_command(const dc4::MesCommand& c);
     bool dispatch_layer_command(const dc4::MesCommand& c);
     friend struct StateRestore;
@@ -1356,6 +1359,7 @@ private:
     dc4::AudioEngine* audio_ = nullptr;
     dc4::VoiceArchive* voice_ = nullptr;
     bool debug_ = false;
+    bool strict_opcodes_ = false;
     bool wait_marker_ = false;
     int wait_frame_ = 0;
     int pointer_x_ = -1, pointer_y_ = -1;

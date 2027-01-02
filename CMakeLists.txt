@@ -260,6 +260,16 @@ if(BUILD_TESTING)
     add_executable(mesvm_test tests/mesvm_test.cpp)
     target_link_libraries(mesvm_test PRIVATE dc4core)
     add_test(NAME mesvm_test COMMAND mesvm_test)
+    add_executable(strict_opcodes_test tests/strict_opcodes_test.cpp)
+    target_link_libraries(strict_opcodes_test PRIVATE arisa32_core)
+    add_test(NAME strict_opcodes_test COMMAND strict_opcodes_test)
+    add_test(NAME strict_opcodes_cli_test COMMAND ${CMAKE_COMMAND}
+        "-DDESKTOP=$<TARGET_FILE:arisa32_desktop>"
+        "-DFIXTURES=$<TARGET_FILE:strict_opcodes_test>"
+        "-DFONT=${CMAKE_CURRENT_SOURCE_DIR}/android/app/src/main/assets/fonts/MSGOTHIC.TTC"
+        "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/strict-opcodes-cli-test-data"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/strict_opcodes_cli_test.cmake")
+    set_tests_properties(strict_opcodes_test strict_opcodes_cli_test PROPERTIES LABELS "diagnostics")
     add_executable(dc4_route_test tests/dc4_route_test.cpp)
     target_link_libraries(dc4_route_test PRIVATE dc4core)
     add_test(NAME dc4_route_test COMMAND dc4_route_test)

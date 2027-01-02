@@ -46,6 +46,8 @@ public:
     // and apply an optional 0x51 entry label. reset() starts a fresh game.
     bool bind(const MesFile& mes);
     void reset();
+    // Runtime diagnostics stay outside snapshots and survive reset/bind.
+    void set_strict_opcodes(bool on) { strict_opcodes_ = on; }
 
     // Returns the next command for the graphics/audio/text host. False means
     // a choice, script transfer, end, or error; inspect the accessors below.
@@ -113,6 +115,7 @@ private:
     bool waiting_for_choice_ = false;
     bool transferring_ = false;
     bool ended_ = false;
+    bool strict_opcodes_ = false;
     bool pending_button_action_ = false;
     uint32_t dc4_progress_awards_ = 0;
     std::string family_name_ = "Takamura", given_name_ = "Atsuya";

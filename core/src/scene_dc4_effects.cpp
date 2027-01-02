@@ -239,6 +239,7 @@ bool SceneRunner::dispatch_dc4_effect_command(const dc4::MesCommand& c) {
     if (c.dc3pp || c.dc3wy || c.dc3dd) return dispatch_dc3_effect(c);
     if (c.ds) {
         if (is_dalsegno_profile_ && c.opcode() == dc4::Opcode::SCREEN_EFFECT) {
+            if (c.p2 > 1 && reject_unknown_command(c, "screen effect selector")) return true;
             start_screen_effect(c.p2, c.p1);
             return true;
         }
@@ -252,11 +253,14 @@ bool SceneRunner::dispatch_dc4_effect_command(const dc4::MesCommand& c) {
     } else if (!is_dc4_or_dc4ph_ ||
                (mes_.version != 0xAAB6 && mes_.version != 0xABB6)) return false;
     if (c.opcode() == dc4::Opcode::SCREEN_EFFECT) {
+        if (c.p1 > 2 && reject_unknown_command(c, "screen effect selector")) return true;
         start_screen_effect(c.p1, c.p2);
         return true;
     }
     // Petals, rain, and fairy lights share particle layers.
     if (c.p1 == 7 || c.p1 == 16) return false;
+    if (c.p1 != 0 && c.p1 != 1 && c.p1 != 9 && c.p1 != 11 && c.p1 != 13 &&
+        reject_unknown_command(c, "particle effect selector")) return true;
     clear_particle_effects();
     if (c.p1 == 13 && c.p2 % 10 != 0) {
         if (load_grp_crx("SYSTEM/EFFYOUSEI", &fairy_light_sheet_, nullptr)) {
@@ -302,6 +306,9 @@ static int dc_vivid_parameter(int raw_param) {
 bool SceneRunner::dispatch_dc3_effect(const dc4::MesCommand& c) {
     if (c.opcode() != dc4::Opcode::EFFECT_SETUP) return false;
     if (c.p1 == 7 || c.p1 == 16) return false;
+    if (c.p1 != 0 && c.p1 != 1 && c.p1 != 2 && c.p1 != 3 && c.p1 != 4 &&
+        c.p1 != 9 && c.p1 != 11 && c.p1 != 13 &&
+        reject_unknown_command(c, "particle effect selector")) return true;
     clear_particle_effects();
     if (c.p1 == 0) {
         scene_dirty_ = true;
@@ -391,6 +398,8 @@ bool SceneRunner::dispatch_classic_dc2_effect(const dc4::MesCommand& c) {
 bool SceneRunner::dispatch_dc2dm_effect(const dc4::MesCommand& c) {
     if (c.opcode() != dc4::Opcode::EFFECT_SETUP) return false;
     if (c.p1 == 7) return false;
+    if (c.p1 != 0 && c.p1 != 1 && c.p1 != 2 && c.p1 != 3 && c.p1 != 9 &&
+        reject_unknown_command(c, "particle effect selector")) return true;
     clear_particle_effects();
     if (c.p1 == 2 && c.p2 % 10 != 0) {
         rain_.active = true;
