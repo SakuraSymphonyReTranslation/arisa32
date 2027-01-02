@@ -4,10 +4,6 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.Context;
 import android.app.AlertDialog;
-import android.app.Notification;
-import android.app.NotificationChannel;
-import android.app.NotificationManager;
-import android.app.PendingIntent;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
 import android.media.AudioAttributes;
@@ -62,17 +58,11 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.widget.Toast;
 
-import java.io.BufferedReader;
-import java.net.HttpURLConnection;
-import java.net.URL;
-import org.json.JSONArray;
-import org.json.JSONObject;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
@@ -614,12 +604,10 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     private volatile boolean stretchToScreen;
     private volatile boolean autoCheckUpdate = true;
     private float currentFps = 60.0f;
-    private static boolean updateCheckedThisSession = false;
-    private boolean checkingUpdate;
     private UpdateUi updateUi;
+    private AppUpdateController appUpdateController;
     private CloudSaveUi cloudSaveUi;
-    private AlertDialog updateOffer;
-    private static final String ACTION_UPDATE = "org.dc4engine.CHECK_UPDATE";
+    private static final String ACTION_UPDATE = AppUpdateController.ACTION_UPDATE;
     private SimpleDateFormat dateFormat;
 
     // Parsed dc4Status fields.
@@ -725,6 +713,15 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
         preferences = getSharedPreferences("launcher", MODE_PRIVATE);
         uiLanguage = preferences.getString("uiLanguage", "en");
         updateUi = new UpdateUi(this);
+        appUpdateController = new AppUpdateController(this, updateUi, new AppUpdateController.Host() {
+            @Override public String appLanguage() { return uiLanguage; }
+            @Override public boolean destroyed() { return destroyed; }
+            @Override public String tr(String en, String id, String jp) { return Arisa32Activity.this.tr(en, id, jp); }
+            @Override public void notifyUser(String message) { Arisa32Activity.this.notifyUser(message); }
+            @Override public int dp(float value) { return Arisa32Activity.this.dp(value); }
+            @Override public TextView text(String label, int size, int color) { return Arisa32Activity.this.text(label, size, color); }
+            @Override public AlertDialog.Builder dialog() { return Arisa32Activity.this.dialog(); }
+        });
         cloudSaveUi = new CloudSaveUi(new CloudSaveUi.Host() {
             @Override public Arisa32Activity activity() { return Arisa32Activity.this; }
             @Override public String appLanguage() { return uiLanguage; }
@@ -4657,7 +4654,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     @Override protected void onDestroy() {
         if (updateUi != null) updateUi.destroy();
         if (cloudSaveUi != null) cloudSaveUi.dispose();
-        if (updateOffer != null) updateOffer.dismiss();
+        if (appUpdateController != null) appUpdateController.dispose();
         if (navigation != null) navigation.dispose();
         if (bridge != null) bridge.endPlayback();
         stopRendering();
@@ -4675,35 +4672,7 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     }
 
     static boolean isVersionNewer(String remoteTag, String localVersion) {
-        if (remoteTag == null || localVersion == null) return false;
-        String cleanRemote = remoteTag.trim();
-        if (cleanRemote.startsWith("v") || cleanRemote.startsWith("V")) {
-            cleanRemote = cleanRemote.substring(1);
-        }
-        String cleanLocal = localVersion.trim();
-        if (cleanLocal.startsWith("v") || cleanLocal.startsWith("V")) {
-            cleanLocal = cleanLocal.substring(1);
-        }
-        int dashRemote = cleanRemote.indexOf('-');
-        if (dashRemote > 0) cleanRemote = cleanRemote.substring(0, dashRemote);
-        int dashLocal = cleanLocal.indexOf('-');
-        if (dashLocal > 0) cleanLocal = cleanLocal.substring(0, dashLocal);
-
-        String[] rParts = cleanRemote.split("\\.");
-        String[] lParts = cleanLocal.split("\\.");
-        int length = Math.max(rParts.length, lParts.length);
-        for (int i = 0; i < length; i++) {
-            int r = 0, l = 0;
-            if (i < rParts.length) {
-                try { r = Integer.parseInt(rParts[i].replaceAll("[^0-9]", "")); } catch (Exception ignored) {}
-            }
-            if (i < lParts.length) {
-                try { l = Integer.parseInt(lParts[i].replaceAll("[^0-9]", "")); } catch (Exception ignored) {}
-            }
-            if (r > l) return true;
-            if (r < l) return false;
-        }
-        return false;
+        return AppUpdateController.isVersionNewer(remoteTag, localVersion);
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -4712,184 +4681,15 @@ public class Arisa32Activity extends Activity implements SurfaceHolder.Callback 
     }
 
     private void checkForUpdates(boolean manual) {
-        if (updateUi != null && updateUi.showIfBusy()) return;
-        if (checkingUpdate || (updateOffer != null && updateOffer.isShowing())) return;
-        if (!manual && updateCheckedThisSession) return;
-        checkingUpdate = true;
-        final String notesLanguage = ReleaseNotes.language(uiLanguage);
-        if (manual) {
-            notifyUser(tr("Checking for updates...", "Memeriksa pembaruan...", "更新を確認中..."));
-        }
-        new Thread(() -> {
-            try {
-                JSONObject release = new JSONObject(readUpdateText(
-                        "https://api.github.com/repos/SakuraSymphonyReTranslation/arisa32/releases/latest",
-                        "application/vnd.github.v3+json"));
-                String tagName = release.optString("tag_name", "");
-                String htmlUrl = release.optString("html_url", "https://github.com/SakuraSymphonyReTranslation/arisa32/releases");
-
-                JSONObject apkAsset = null;
-                JSONArray assets = release.optJSONArray("assets");
-                if (assets != null) {
-                    String[] assetNames = new String[assets.length()];
-                    for (int i = 0; i < assets.length(); i++) {
-                        assetNames[i] = assets.getJSONObject(i).optString("name", "");
-                    }
-                    int assetIndex = UpdateAssetSelection.chooseIndex(assetNames, Build.SUPPORTED_ABIS, Build.VERSION.SDK_INT);
-                    if (assetIndex >= 0) apkAsset = assets.getJSONObject(assetIndex);
-                }
-                final AppUpdate.Asset download = new AppUpdate.Asset(tagName,
-                        apkAsset == null ? null : apkAsset.optString("browser_download_url", null),
-                        apkAsset == null ? null : apkAsset.optString("url", null),
-                        apkAsset == null ? 0 : apkAsset.optLong("size", 0),
-                        apkAsset == null || apkAsset.isNull("digest") ? null : apkAsset.optString("digest", null));
-
-                boolean isNewer = isVersionNewer(tagName, BuildConfig.VERSION_NAME);
-                ReleaseNotes.Content fetchedNotes = null;
-                String notesUrl = ReleaseNotes.url(tagName, notesLanguage);
-                if (isNewer && notesUrl != null) {
-                    try {
-                        fetchedNotes = ReleaseNotes.parse(readUpdateText(notesUrl, "text/plain"), "Arisa32 " + tagName);
-                    } catch (IOException e) {
-                        Log.w(TAG, "Release notes unavailable for " + tagName + " (" + notesLanguage + ")", e);
-                    }
-                }
-                final ReleaseNotes.Content notes = fetchedNotes;
-
-                runOnUiThread(() -> {
-                    checkingUpdate = false;
-                    if (destroyed || isFinishing()) return;
-                    if (!notesLanguage.equals(ReleaseNotes.language(uiLanguage))) {
-                        checkForUpdates(manual);
-                        return;
-                    }
-                    updateCheckedThisSession = true;
-                    if (isNewer) {
-                        String releaseName = notes == null ? "Arisa32 " + tagName : notes.title;
-                        String body = notes == null ? tr(
-                                "Release notes could not be loaded. Tap View Release to read them online.",
-                                "Catatan rilis belum dapat dimuat. Ketuk Lihat Rilis untuk membacanya secara online.",
-                                "リリースノートを読み込めませんでした。「リリースを見る」からオンラインで確認できます。") : notes.body;
-                        Toast.makeText(Arisa32Activity.this,
-                                tr("New update available: " + tagName,
-                                   "Pembaruan baru tersedia: " + tagName,
-                                   "新しいアップデートがあります: " + tagName),
-                                Toast.LENGTH_LONG).show();
-                        showSystemNotification(tagName, releaseName, body);
-                        if (!updateUi.showIfBusy()) showUpdateDialog(tagName, releaseName, body, download, htmlUrl);
-                    } else if (manual) {
-                        notifyUser(tr("Arisa32 is up to date (v" + BuildConfig.VERSION_NAME + ").",
-                                "Arisa32 sudah versi terbaru (v" + BuildConfig.VERSION_NAME + ").",
-                                "Arisa32 は最新バージョンです (v" + BuildConfig.VERSION_NAME + ")。"));
-                    }
-                });
-            } catch (Exception e) {
-                Log.e(TAG, "check update failed", e);
-                runOnUiThread(() -> {
-                    checkingUpdate = false;
-                    if (manual && !destroyed && !isFinishing()) notifyUser(tr("Update check error: " + e.getMessage(),
-                            "Gagal cek pembaruan: " + e.getMessage(),
-                            "更新確認エラー: " + e.getMessage()));
-                });
-            }
-        }, "Arisa32-Updates").start();
+        appUpdateController.checkForUpdates(manual);
     }
 
     private static String readUpdateText(String address, String accept) throws IOException {
-        HttpURLConnection conn = (HttpURLConnection) new URL(address).openConnection();
-        try {
-            conn.setRequestProperty("User-Agent", "Arisa32-App/" + BuildConfig.VERSION_NAME);
-            conn.setRequestProperty("Accept", accept);
-            conn.setConnectTimeout(8000);
-            conn.setReadTimeout(8000);
-            int code = conn.getResponseCode();
-            if (code != HttpURLConnection.HTTP_OK) throw new IOException("HTTP " + code);
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
-                StringBuilder text = new StringBuilder();
-                String line;
-                while ((line = reader.readLine()) != null) text.append(line).append('\n');
-                return text.toString();
-            }
-        } finally {
-            conn.disconnect();
-        }
+        return AppUpdateController.readUpdateText(address, accept);
     }
 
     private AlertDialog showUpdateDialog(String tag, String name, String body, AppUpdate.Asset download, String releaseUrl) {
-        if (updateOffer != null) updateOffer.dismiss();
-        LinearLayout content = ArisaUi.column(this);
-        content.setPadding(dp(20), dp(4), dp(20), dp(12));
-        content.addView(ArisaUi.badge(this, tag));
-        ArisaUi.gap(content, 6);
-        TextView titleView = text(name, 18, ArisaUi.TEXT);
-        titleView.setTypeface(Typeface.create("sans-serif-bold", Typeface.BOLD));
-        content.addView(titleView);
-        ArisaUi.gap(content, 8);
-
-        String changelog = body == null || body.trim().isEmpty()
-                ? tr("No release notes were provided for this version.",
-                     "Tidak ada catatan rilis untuk versi ini.", "このバージョンのリリースノートはありません。")
-                : body.trim();
-        TextView bodyView = text(changelog, 14, ArisaUi.MUTED);
-        content.addView(bodyView);
-        ArisaUi.LimitedScroll scroll = new ArisaUi.LimitedScroll(this);
-        scroll.setFillViewport(true);
-        scroll.setVerticalScrollBarEnabled(true);
-        scroll.setScrollbarFadingEnabled(false);
-        scroll.addView(content, new ScrollView.LayoutParams(-1, -2));
-
-        updateOffer = dialog().setTitle(tr("New Version Available", "Versi Baru Tersedia", "新しいバージョンが利用可能です"))
-                .setView(scroll)
-                .setPositiveButton(tr("Update now", "Perbarui", "更新する"), (d, w) -> updateUi.start(download))
-                .setNeutralButton(tr("View Release", "Lihat Rilis", "リリースを見る"), (d, w) -> {
-                    try {
-                        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(releaseUrl)));
-                    } catch (Exception ignored) {}
-                })
-                .setNegativeButton(tr("Later", "Nanti", "後で"), null)
-                .show();
-        return updateOffer;
-    }
-
-
-    private void showSystemNotification(String tag, String name, String body) {
-        try {
-            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm == null) return;
-            String channelId = "arisa_updates";
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                NotificationChannel channel = new NotificationChannel(
-                    channelId,
-                    "Arisa32 Updates",
-                    NotificationManager.IMPORTANCE_DEFAULT
-                );
-                channel.setDescription("Notifications for new Arisa32 releases");
-                nm.createNotificationChannel(channel);
-            }
-            Intent intent = new Intent(this, Arisa32Activity.class).setAction(ACTION_UPDATE)
-                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-            PendingIntent pi = PendingIntent.getActivity(
-                this, 0, intent,
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0
-            );
-            Notification.Builder builder;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                builder = new Notification.Builder(this, channelId);
-            } else {
-                builder = new Notification.Builder(this);
-            }
-            builder.setSmallIcon(R.mipmap.ic_launcher)
-                   .setContentTitle(tr("Arisa32 Update Available: " + tag, "Pembaruan Arisa32 Tersedia: " + tag, "Arisa32 アップデート: " + tag))
-                   .setContentText(name)
-                   .setContentIntent(pi)
-                   .setAutoCancel(true);
-            if (body != null && !body.isEmpty()) {
-                builder.setStyle(new Notification.BigTextStyle().bigText(body));
-            }
-            nm.notify(1001, builder.build());
-        } catch (Throwable t) {
-            Log.w(TAG, "Could not show system notification: " + t.getMessage());
-        }
+        return appUpdateController.showUpdateDialog(tag, name, body, download, releaseUrl);
     }
 
 }
