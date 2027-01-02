@@ -23,6 +23,7 @@ set(DC4_CORE_SRC
     ${DC4_CORE}/src/audio.cpp
     ${DC4_CORE}/src/scene_audio.cpp
     ${DC4_CORE}/src/scene.cpp
+    ${DC4_CORE}/src/scene_composition.cpp
     ${DC4_CORE}/src/scene_comu.cpp
     ${DC4_CORE}/src/scene_transitions.cpp
     ${DC4_CORE}/src/scene_dc1_ui.cpp

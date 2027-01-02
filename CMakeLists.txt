@@ -31,6 +31,7 @@ add_library(arisa32_core STATIC
     core/src/circus_vq.cpp
     core/src/bgm.cpp
     core/src/scene.cpp
+    core/src/scene_composition.cpp
     core/src/scene_comu.cpp
     core/src/scene_transitions.cpp
     core/src/scene_dc1_ui.cpp
